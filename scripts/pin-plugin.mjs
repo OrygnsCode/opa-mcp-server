@@ -2,7 +2,7 @@
 /**
  * Point the Claude plugin at a published opa-mcp release.
  *
- *   node scripts/pin-plugin.mjs [version]    (default: the version in package.json)
+ *   node scripts/pin-plugin.mjs <version>    for example 0.11.2
  *
  * The plugin does not carry the server: .mcp.json runs it with npx at an exact
  * version, so the pin has to name a version already on npm, and it moves in a
@@ -25,8 +25,8 @@ function fail(msg) {
   process.exit(1);
 }
 
-const version =
-  process.argv[2] ?? JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version;
+const version = process.argv[2];
+if (version === undefined) fail('usage: node scripts/pin-plugin.mjs <version>, for example 0.11.2');
 if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`"${version}" is not an exact x.y.z version`);
 
 // Ask the registry directly rather than through a shell command built from
