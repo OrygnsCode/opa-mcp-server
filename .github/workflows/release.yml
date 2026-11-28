@@ -322,3 +322,21 @@ jobs:
           files: |
             opa-mcp.mcpb
             opa-mcp.mcpb.sha256
+
+  advance-release-branch:
+    name: Move the release branch to this tag
+    runs-on: ubuntu-latest
+    # Docker's MCP catalog builds mcp/opa-mcp from this repository's release
+    # branch, and a nightly job there moves to that branch's newest commit.
+    # Moving it only after every channel has published keeps Docker users on
+    # released versions instead of whatever main holds. A plain push refuses to
+    # move the branch backwards, so tagging an older commit fails here.
+    needs: [publish-npm, publish-docker, publish-registry, github-release]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Push the tagged commit to the release branch
+        run: git push origin "${GITHUB_SHA}:refs/heads/release"
