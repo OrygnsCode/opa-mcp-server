@@ -212,6 +212,16 @@ describe('loadConfig - blank environment values mean unset', () => {
     process.env['OPA_MCP_TIMEOUT_MS'] = '  5000  ';
     expect(loadConfig().subprocessTimeoutMs).toBe(5_000);
   });
+
+  it("reads an app's placeholder for an unsaved setting as unset", () => {
+    // Docker's MCP gateway sets a secret the user has not saved to <UNKNOWN>;
+    // sent as a bearer token it would be refused by an OPA that checks one.
+    process.env['OPA_TOKEN'] = '<UNKNOWN>';
+    process.env['OPA_URL'] = '${user_config.opa_url}';
+    const config = loadConfig();
+    expect(config.opaToken).toBeUndefined();
+    expect(config.opaUrl).toBe('http://localhost:8181');
+  });
 });
 
 describe('loadConfig - binary paths', () => {

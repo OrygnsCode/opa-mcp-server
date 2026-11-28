@@ -22,6 +22,23 @@ not part of the public surface and may change in minor releases.
 - A Claude plugin, in `plugin/`, for Claude Code and Cowork:
   `/plugin install opa-mcp --marketplace OrygnsCode/opa-mcp-server`. It starts
   a pinned opa-mcp release with npx and reads the usual environment variables.
+- `PATH_NOT_WRITABLE`: `rego_format_write`, `rego_fix`, `opa_bundle_build`,
+  `opa_bundle_sign` and `conftest_pull` report a folder they cannot write with
+  this code. It came back as `INVALID_REGO`, `INVALID_BUNDLE` or
+  `UNKNOWN_ERROR`, which pointed the client at a policy that was fine.
+
+### Fixed
+
+- Docker's MCP gateway passes a secret the user has not saved as the text
+  `<UNKNOWN>`. It now counts as unset, like a Claude Desktop extension's
+  `${user_config.…}`: `rego_playground_share` sent it to GitHub as a token, and
+  an unset `OPA_TOKEN` went to OPA as one.
+
+### Changed
+
+- In the Docker image, the errors for an OPA URL on localhost and for a path
+  under an allowed folder that nothing is mounted at say what to do in a
+  container, and `mcp_server_info` says how to turn usage stats off there.
 
 ## [0.11.2] - 2026-11-28
 

@@ -72,6 +72,21 @@ describe('rego_playground_share', () => {
     expect(env.error?.hint).toContain('https://github.com/settings/tokens');
   });
 
+  it('treats an app placeholder for an unsaved token as no token, without calling GitHub', async () => {
+    // Docker's MCP gateway sets an unsaved secret to <UNKNOWN>; a Claude
+    // Desktop extension leaves ${user_config.github_token}; a shell leaves "".
+    for (const placeholder of ['<UNKNOWN>', '${user_config.github_token}', '  ']) {
+      process.env['GITHUB_TOKEN'] = placeholder;
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const server = makeServer();
+      registerRegoPlaygroundShare(server, baseConfig);
+      const env = await callTool(server, 'rego_playground_share', { policy: POLICY });
+      expect(env.error?.code, placeholder).toBe('GITHUB_TOKEN_MISSING');
+      expect(fetchMock, placeholder).not.toHaveBeenCalled();
+    }
+  });
+
   it('creates a Gist and returns gistUrl, rawPolicyUrl, id on success', async () => {
     process.env['GITHUB_TOKEN'] = 'ghp_test_token';
     const gistBody = mockGistResponse();

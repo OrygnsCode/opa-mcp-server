@@ -16,6 +16,7 @@ import { z } from 'zod';
 
 import type { Config } from '../../config.js';
 import { err, ok } from '../../lib/errors.js';
+import { settingValue } from '../../lib/setting-value.js';
 import { withToolEnvelope } from '../../lib/tool-helpers.js';
 
 // ─── Input schema ─────────────────────────────────────────────────────────────
@@ -113,7 +114,8 @@ export function registerRegoPlaygroundShare(server: McpServer, _config: Config):
     async ({ policy, query, input, data, description, public: listed }, { signal }) => {
       return withToolEnvelope(_config, async () => {
         // ── Token check ────────────────────────────────────────────────────
-        const token = process.env['GITHUB_TOKEN'];
+        // Blank, or an app's placeholder for a token nobody saved, is no token.
+        const token = settingValue(process.env['GITHUB_TOKEN']);
         if (!token) {
           return err(
             'GITHUB_TOKEN_MISSING',

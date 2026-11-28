@@ -124,6 +124,31 @@ export function missingBinaryHint(
   return `Install ${name} (${page}) or set ${binary.toUpperCase()}_BINARY to the absolute path of the binary.`;
 }
 
+const NOT_WRITABLE_RE = /read-only file system|\bEROFS\b|permission denied|\bEACCES\b/i;
+
+/**
+ * A command that writes files (opa fmt --write, regal fix, opa build -o, opa
+ * sign, conftest pull) and failed because the target cannot be written. Left
+ * to the command's own error branch it was reported as a problem with the
+ * policy, which sent the client off rewriting a policy that was fine. Docker's
+ * MCP gateway mounts host folders read-only unless the user allows writing.
+ * Returns undefined for any other failure.
+ */
+export function notWritableFailure(
+  output: string,
+  packaged: ReturnType<typeof packagedAs> = packagedAs(),
+): ToolEnvelope<never> | undefined {
+  const line = output.split('\n').find((l) => NOT_WRITABLE_RE.test(l));
+  if (line === undefined) return undefined;
+  return err('PATH_NOT_WRITABLE', 'The server could not write the file: the folder is read-only.', {
+    hint:
+      packaged === 'docker'
+        ? "The folder is mounted read-only. Docker's MCP gateway mounts folders read-only unless you allow writing with MCP_GATEWAY_DOCKER_BIND_ALLOW_WRITABLE_PATHS set to the folder on your machine; with docker run, leave :ro off the -v mount."
+        : 'Check that the folder and file can be written by the user the server runs as.',
+    details: { error: line.trim() },
+  });
+}
+
 /**
  * Parse the last top-level JSON object in `text`, for a command that prints
  * one document per run (`opa test --coverage --count N`). Strings are

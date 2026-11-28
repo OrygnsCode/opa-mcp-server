@@ -201,9 +201,17 @@ export function validatePath(
   }
   if (options.mustExist && !location.exists) {
     if (!syntacticallyInside) return { ok: false, error: outsideRoots() };
+    // An allowed folder that is not there at all is usually a container run
+    // with nothing mounted at it, not a mistyped file name.
+    const missingRoot = resolvedRoots.find(
+      (r) => isUnderRoots(resolved, [r], WINDOWS) && !existsSync(r),
+    );
     return {
       ok: false,
       error: err('PATH_NOT_FOUND', `Path does not exist: ${inputPath}`, {
+        hint: missingRoot
+          ? `The allowed folder ${missingRoot} does not exist here, so nothing has been mounted at it. Mount your policy folder there, or pass the policy text inline as source.`
+          : undefined,
         details: { resolved },
       }),
     };

@@ -128,6 +128,9 @@ export function usageLine(sw: UsageSwitch, env: Env = process.env): string {
   if (packaged === 'plugin') {
     return "Usage stats: on. To turn them off, set OPA_MCP_TELEMETRY=off in the environment Claude runs with, for example in the env block of Claude Code's settings.json.";
   }
+  if (packaged === 'docker') {
+    return "Usage stats: on. To turn them off, set OPA_MCP_TELEMETRY=off on the container (-e OPA_MCP_TELEMETRY=off), or in Docker's MCP Toolkit turn off this server's usage stats setting.";
+  }
   return 'Usage stats: on. To turn them off, set OPA_MCP_TELEMETRY=off.';
 }
 

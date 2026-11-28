@@ -13,6 +13,7 @@ import {
   OpaUnreachableError,
   OpaUrlCredentialsError,
 } from '../../lib/opa-client.js';
+import { packagedAs } from '../../lib/usage-stats.js';
 import type { ToolEnvelope, ToolErrorCode } from '../../types.js';
 import { mentionsPreV1 } from '../_rego-version.js';
 
@@ -105,6 +106,30 @@ export function parseOpaDataPath(
   return { ok: true, apiPath, segments };
 }
 
+const UNREACHABLE_HINT =
+  'No running OPA server was found at OPA_URL. To start one locally: `opa run --server`. For production, OPA is typically deployed as a sidecar or standalone service. Verify the address with `curl $OPA_URL/health`. Set OPA_URL to the correct base URL if needed.';
+
+/**
+ * In the Docker image, localhost is the container itself, so an OPA running
+ * on the user's machine is never there; the usual address for it is
+ * host.docker.internal.
+ */
+export function unreachableHint(
+  url: string,
+  packaged: ReturnType<typeof packagedAs> = packagedAs(),
+): string {
+  let host = '';
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    // An unparseable URL gets the general hint.
+  }
+  if (packaged === 'docker' && /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(host)) {
+    return `OPA_URL points at ${host}, which inside this container is the container itself. To reach an OPA running on your machine, set OPA_URL to http://host.docker.internal:8181 (on Linux, also start the container with --add-host=host.docker.internal:host-gateway).`;
+  }
+  return UNREACHABLE_HINT;
+}
+
 /**
  * Translate an exception thrown by OpaClient into a structured error
  * envelope. `notFoundCode` lets a tool override the default 404
@@ -132,7 +157,7 @@ export function mapOpaClientError(
   }
   if (e instanceof OpaUnreachableError) {
     return err('OPA_UNREACHABLE', `OPA server unreachable at ${e.url}`, {
-      hint: 'No running OPA server was found at OPA_URL. To start one locally: `opa run --server`. For production, OPA is typically deployed as a sidecar or standalone service. Verify the address with `curl $OPA_URL/health`. Set OPA_URL to the correct base URL if needed.',
+      hint: unreachableHint(e.url),
       details: { url: e.url },
     });
   }

@@ -30,7 +30,12 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from '../../config.js';
 import { RegalCli } from '../../lib/regal-cli.js';
 import { err, ok } from '../../lib/errors.js';
-import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
+import {
+  mapSubprocessFailure,
+  notWritableFailure,
+  validatePaths,
+  withToolEnvelope,
+} from '../../lib/tool-helpers.js';
 
 const RegoFixInput = {
   paths: z
@@ -247,6 +252,8 @@ export function registerRegoFix(server: McpServer, config: Config): void {
         if (subprocessFailure) return subprocessFailure;
 
         if (result.exitCode !== 0) {
+          const notWritable = notWritableFailure(`${result.stdout}\n${result.stderr}`);
+          if (notWritable) return notWritable;
           return err('UNKNOWN_ERROR', 'regal fix failed.', {
             details: { stderr: result.stderr.trim(), exitCode: result.exitCode },
           });

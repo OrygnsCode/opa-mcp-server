@@ -17,6 +17,7 @@ import {
 import {
   mapOpaClientError,
   parseOpaDataPath,
+  unreachableHint,
 } from '../../../src/tools/server-management/_shared.js';
 
 describe('parseOpaDataPath', () => {
@@ -155,6 +156,15 @@ describe('mapOpaClientError', () => {
     expect(env.error?.hint).toMatch(/curl/);
     const details = env.error?.details as { url?: string };
     expect(details.url).toBe('http://opa.example.com');
+  });
+
+  it('in the Docker image, says localhost is the container and names host.docker.internal', () => {
+    for (const url of ['http://localhost:8181', 'http://127.0.0.1:8181', 'http://[::1]:8181']) {
+      expect(unreachableHint(url, 'docker'), url).toContain('host.docker.internal');
+    }
+    expect(unreachableHint('http://opa.internal:8181', 'docker')).toMatch(/curl/);
+    expect(unreachableHint('http://localhost:8181', undefined)).toMatch(/curl/);
+    expect(unreachableHint('not a url', 'docker')).toMatch(/curl/);
   });
 
   it('maps OpaAuthError to OPA_AUTH_FAILED with a token-related hint', () => {

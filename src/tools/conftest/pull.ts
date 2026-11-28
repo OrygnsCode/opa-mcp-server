@@ -27,7 +27,12 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from '../../config.js';
 import { ConftestCli } from '../../lib/conftest-cli.js';
 import { err, ok } from '../../lib/errors.js';
-import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
+import {
+  mapSubprocessFailure,
+  notWritableFailure,
+  validatePaths,
+  withToolEnvelope,
+} from '../../lib/tool-helpers.js';
 
 const ConftestPullInput = {
   url: z
@@ -123,6 +128,9 @@ export function registerConftestPull(server: McpServer, config: Config): void {
             policyDir,
           });
         }
+
+        const notWritable = notWritableFailure(`${result.stdout}\n${result.stderr}`);
+        if (notWritable) return notWritable;
 
         const detail = result.stderr.trim() || result.stdout.trim();
         return err(

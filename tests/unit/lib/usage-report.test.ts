@@ -161,6 +161,10 @@ describe('where and how it runs', () => {
     expect(JSON.stringify(set)).not.toContain('secret');
     expect(JSON.stringify(set)).not.toContain('someone');
   });
+
+  it('does not count a Docker MCP gateway placeholder for an unsaved secret as set', () => {
+    expect(settingsSet({ OPA_TOKEN: '<UNKNOWN>', GITHUB_TOKEN: '<UNKNOWN>' })).toEqual([]);
+  });
 });
 
 describe('firstFlags()', () => {
