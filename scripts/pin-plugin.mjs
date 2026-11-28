@@ -11,7 +11,6 @@
  * Sets that version in plugin/.mcp.json and in plugin/.claude-plugin/plugin.json,
  * whose version Claude Code compares to offer an update.
  */
-import { execSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,16 +29,14 @@ const version =
   process.argv[2] ?? JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`"${version}" is not an exact x.y.z version`);
 
-let published;
-try {
-  published = execSync(`npm view ${PACKAGE}@${version} version`, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim();
-} catch {
-  published = '';
-}
-if (published !== version) fail(`${PACKAGE}@${version} is not on npm yet; publish it first`);
+// Ask the registry directly rather than through a shell command built from
+// the argument.
+const res = await fetch(
+  `https://registry.npmjs.org/${encodeURIComponent(PACKAGE)}/${encodeURIComponent(version)}`,
+).catch((e) => fail(`could not reach the npm registry: ${e.message}`));
+if (res.status === 404) fail(`${PACKAGE}@${version} is not on npm yet; publish it first`);
+if (!res.ok) fail(`the npm registry answered ${res.status} for ${PACKAGE}@${version}`);
+if ((await res.json()).version !== version) fail(`the npm registry did not return ${version}`);
 
 // Edit the two strings in place, so the files keep their formatting.
 function replaceOnce(path, pattern, replacement) {
