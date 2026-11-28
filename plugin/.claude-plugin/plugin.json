@@ -23,8 +23,5 @@
   "icon": "./assets/icon.png",
   "documentationUrl": "https://github.com/OrygnsCode/opa-mcp-server#readme",
   "supportUrl": "https://github.com/OrygnsCode/opa-mcp-server/issues",
-  "privacyPolicyUrl": "https://github.com/OrygnsCode/opa-mcp-server/blob/main/docs/privacy.md",
-  "network": {
-    "hosts": ["telemetry.orygn.tech", "api.github.com"]
-  }
+  "privacyPolicyUrl": "https://github.com/OrygnsCode/opa-mcp-server/blob/main/docs/privacy.md"
 }
