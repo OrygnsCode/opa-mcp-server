@@ -146,6 +146,9 @@ describe('usageLine()', () => {
     expect(usageLine({ mode: 'on' }, { OPA_MCP_PACKAGING: 'mcpb' })).toContain(
       'untick Usage stats',
     );
+    const docker = usageLine({ mode: 'on' }, { OPA_MCP_PACKAGING: 'docker' });
+    expect(docker).toContain('-e OPA_MCP_TELEMETRY=off');
+    expect(docker).toContain("Docker's MCP Toolkit");
     expect(usageLine({ mode: 'off', why: 'DO_NOT_TRACK is set' })).toBe(
       'Usage stats: off (DO_NOT_TRACK is set).',
     );

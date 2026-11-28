@@ -33,6 +33,7 @@ import type { Config } from '../config.js';
 import { SERVER_VERSION } from '../constants.js';
 import { allowedRoots } from './client-roots.js';
 import { logger } from './logger.js';
+import { settingValue } from './setting-value.js';
 import {
   PACKAGE_ROOT,
   currentAppName,
@@ -190,12 +191,9 @@ export function minorVersion(version: string | null | undefined): string {
   return m ? `${m[1]!}.${m[2]!}` : 'unknown';
 }
 
-/** A Claude Desktop setting the app did not fill in reaches us as its placeholder. */
-const PLACEHOLDER_RE = /^\$\{user_config\.[^}]*\}$/;
-
+/** A setting an app did not fill in reaches us as its placeholder, which is not set. */
 function envValue(env: Env, name: string): string | undefined {
-  const v = env[name]?.trim();
-  return v && !PLACEHOLDER_RE.test(v) ? v : undefined;
+  return settingValue(env[name]);
 }
 
 /**

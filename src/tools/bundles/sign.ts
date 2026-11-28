@@ -20,7 +20,12 @@ import type { Config } from '../../config.js';
 import { isKeyOrAlgorithmError, readSignaturesSummary } from '../../lib/bundle-signatures.js';
 import { err, ok } from '../../lib/errors.js';
 import { OpaCli, type SignInput } from '../../lib/opa-cli.js';
-import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
+import {
+  mapSubprocessFailure,
+  notWritableFailure,
+  validatePaths,
+  withToolEnvelope,
+} from '../../lib/tool-helpers.js';
 
 const SIGNATURES_FILE = '.signatures.json';
 
@@ -162,6 +167,8 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
         // opa prints its own errors on stdout, so both streams are kept.
         const streams = { stderr: result.stderr.trim(), stdout: result.stdout.trim() };
         if (result.exitCode !== 0) {
+          const notWritable = notWritableFailure(`${result.stdout}\n${result.stderr}`);
+          if (notWritable) return notWritable;
           if (isKeyOrAlgorithmError(`${result.stdout}\n${result.stderr}`)) {
             return err('INVALID_INPUT', 'The signing key or algorithm could not be used.', {
               hint: 'signingKey must be a PEM private key, or for HS256, HS384 and HS512 a file holding the secret, and signingAlg one OPA supports.',

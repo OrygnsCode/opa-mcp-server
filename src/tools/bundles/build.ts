@@ -12,7 +12,12 @@ import { loadedBundleType } from '../../lib/bundle-archive.js';
 import { classifyVerificationFailure, DELTA_BUNDLE_FAILURE } from '../../lib/bundle-signatures.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
-import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
+import {
+  mapSubprocessFailure,
+  notWritableFailure,
+  validatePaths,
+  withToolEnvelope,
+} from '../../lib/tool-helpers.js';
 import { v0CompatibleField } from '../_rego-version.js';
 
 const OpaBundleBuildInput = {
@@ -193,6 +198,8 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
           );
 
         if (result.exitCode !== 0) {
+          const notWritable = notWritableFailure(`${result.stdout}\n${result.stderr}`);
+          if (notWritable) return notWritable;
           // OPA 1.21.3 and later refuse a delta bundle when asked to verify.
           if (
             resolvedVerificationKey &&

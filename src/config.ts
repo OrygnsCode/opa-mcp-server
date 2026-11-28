@@ -11,6 +11,7 @@ import { isAbsolute, join, posix, win32 } from 'node:path';
 import { z } from 'zod';
 
 import { resolveOpaBinary } from './lib/resolve-binary.js';
+import { settingValue } from './lib/setting-value.js';
 
 import { DEFAULT_MAX_OUTPUT_BYTES } from './lib/subprocess.js';
 
@@ -153,17 +154,10 @@ const ConfigSchema = z.object({
 
 export type Config = z.infer<typeof ConfigSchema>;
 
-/**
- * A Claude Desktop extension setting maps onto an environment variable as
- * `${user_config.name}`. The packaging library substitutes a setting that
- * has a value or a default and leaves any other in place as that text, which
- * would otherwise be read as a token, a URL or a folder called
- * "${user_config.allowed_paths}".
- */
-const PLACEHOLDER_RE = /^\$\{user_config\.[^}]*\}$/;
-
 function parseAllowedPaths(raw: string | undefined): string[] | undefined {
-  if (!raw || PLACEHOLDER_RE.test(raw.trim())) return undefined;
+  // An app's placeholder for an empty setting, not a folder called
+  // "${user_config.allowed_paths}".
+  if (!raw || settingValue(raw) === undefined) return undefined;
   const parts = raw
     .split(/[;,]/)
     .map((s) => s.trim())
@@ -193,13 +187,11 @@ const ENV_VAR_NAMES: Record<string, string> = {
  * A shell that expands an unset variable leaves an empty string behind, and
  * `OPA_BINARY=""` was taken as a real path: it is not the literal default
  * `opa`, so binary resolution skipped the bundled build and every tool call
- * tried to spawn nothing. Blank means "not configured" for every variable here.
+ * tried to spawn nothing. Blank means "not configured" for every variable here,
+ * and so does an app's placeholder for a setting it had no value for.
  */
 function env(name: string): string | undefined {
-  const raw = process.env[name];
-  if (raw === undefined) return undefined;
-  const trimmed = raw.trim();
-  return trimmed.length > 0 && !PLACEHOLDER_RE.test(trimmed) ? trimmed : undefined;
+  return settingValue(process.env[name]);
 }
 
 export function loadConfig(): Config {

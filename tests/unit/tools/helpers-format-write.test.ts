@@ -145,6 +145,26 @@ describe('rego_format_write tool', () => {
     expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
+  it('returns PATH_NOT_WRITABLE, not INVALID_REGO, when the folder is read-only', async () => {
+    const changedPath = fixturePath('policies', 'valid', 'rbac.rego');
+    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: changedPath + '\n' });
+    // What opa fmt --write printed in a folder Docker's MCP gateway mounted read-only.
+    mockRun.mockResolvedValueOnce({
+      ...okSpawn,
+      exitCode: 2,
+      stderr: `failed to open file for writing: open ${changedPath}: read-only file system`,
+    });
+    const server = makeServer();
+    registerRegoFormatWrite(server, baseConfig);
+    const env = await callTool(server, 'rego_format_write', {
+      paths: [fixturePath('policies', 'valid')],
+    });
+    expect(env.ok).toBe(false);
+    const error = (env as { error: { code: string; details: { error: string } } }).error;
+    expect(error.code).toBe('PATH_NOT_WRITABLE');
+    expect(error.details.error).toContain('read-only file system');
+  });
+
   it('returns OPA_NOT_FOUND when the binary is unreachable', async () => {
     mockRun.mockResolvedValueOnce(spawnUnreachable());
     const server = makeServer();

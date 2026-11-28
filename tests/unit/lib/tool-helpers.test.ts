@@ -5,6 +5,7 @@ import {
   lastJsonObject,
   mapSubprocessFailure,
   missingBinaryHint,
+  notWritableFailure,
   sanitizeInlinePath,
   sanitizeInlinePathsDeep,
   sanitizeInlineText,
@@ -367,5 +368,30 @@ describe('missingBinaryHint', () => {
     );
     expect(env?.error?.code).toBe('OPA_BINARY_NOT_FOUND');
     expect(env?.error?.hint).toBe(missingBinaryHint('opa'));
+  });
+});
+
+describe('notWritableFailure', () => {
+  // What opa fmt --write printed in a folder Docker's MCP gateway mounted read-only.
+  const readOnly = 'failed to open file for writing: open /policies/a.rego: read-only file system';
+
+  it('reports a read-only or unwritable target as PATH_NOT_WRITABLE', () => {
+    for (const output of [readOnly, 'open out.tar.gz: permission denied', 'Error: EROFS: x']) {
+      const env = notWritableFailure(`some line\n${output}\n`, undefined);
+      expect(env?.error?.code, output).toBe('PATH_NOT_WRITABLE');
+      expect((env?.error?.details as { error: string }).error, output).toBe(output);
+    }
+  });
+
+  it("in the Docker image, names the gateway's writable-folder setting", () => {
+    expect(notWritableFailure(readOnly, 'docker')?.error?.hint).toContain(
+      'MCP_GATEWAY_DOCKER_BIND_ALLOW_WRITABLE_PATHS',
+    );
+    expect(notWritableFailure(readOnly, undefined)?.error?.hint).not.toContain('MCP_GATEWAY');
+  });
+
+  it('leaves any other failure to the caller', () => {
+    expect(notWritableFailure('rego_parse_error: unexpected eof', 'docker')).toBeUndefined();
+    expect(notWritableFailure('', undefined)).toBeUndefined();
   });
 });

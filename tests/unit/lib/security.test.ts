@@ -171,6 +171,17 @@ describe('validatePath — mustExist option', () => {
     const result = validatePath(missing, [allowedRoot], { mustExist: true });
     expect(result.ok).toBe(false);
     expect(result.error?.error?.code).toBe('PATH_NOT_FOUND');
+    // The allowed folder is there, so it is only the file that is missing.
+    expect(result.error?.error?.hint).toBeUndefined();
+  });
+
+  it('says nothing is mounted when the allowed folder itself is missing', () => {
+    // A container run with no folder mounted at the allowed path.
+    const unmounted = join(allowedRoot, 'not-mounted');
+    const result = validatePath(join(unmounted, 'policy.rego'), [unmounted], { mustExist: true });
+    expect(result.error?.error?.code).toBe('PATH_NOT_FOUND');
+    expect(result.error?.error?.hint).toContain('nothing has been mounted');
+    expect(result.error?.error?.hint).toContain('inline');
   });
 
   it('passes when mustExist is true and the file exists', () => {
