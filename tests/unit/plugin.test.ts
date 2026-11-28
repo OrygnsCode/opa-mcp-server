@@ -17,7 +17,6 @@ interface Manifest {
   name: string;
   version: string;
   icon: string;
-  network: { hosts: string[] };
   userConfig?: unknown;
 }
 interface McpConfig {
@@ -72,9 +71,32 @@ describe('Claude plugin', () => {
     expect(usageSwitch({ ...env, OPA_MCP_TELEMETRY: 'off' }).mode).toBe('off');
   });
 
-  it('declares the hosts the server reaches', () => {
-    expect(manifest.network.hosts).toContain(new URL(REPORT_BASE).host);
-    expect(manifest.network.hosts).toContain('api.github.com');
+  it('uses only manifest fields the directory accepts from any publisher', () => {
+    // The directory refuses other fields (network, for one) unless the
+    // publisher's organization is Verified.
+    const allowed = [
+      'name',
+      'displayName',
+      'version',
+      'description',
+      'author',
+      'homepage',
+      'repository',
+      'license',
+      'keywords',
+      'icon',
+      'documentationUrl',
+      'supportUrl',
+      'privacyPolicyUrl',
+      'termsOfServiceUrl',
+    ];
+    expect(Object.keys(manifest).filter((key) => !allowed.includes(key))).toEqual([]);
+  });
+
+  it('names in its README the hosts the server reaches', () => {
+    const readme = readFileSync(path('plugin/README.md'), 'utf8');
+    expect(readme).toContain(new URL(REPORT_BASE).host);
+    expect(readme).toContain('api.github.com');
   });
 
   it('is listed in the repository marketplace under its own name', () => {
