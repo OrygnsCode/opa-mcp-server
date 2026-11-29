@@ -167,8 +167,13 @@ describe('rewriteLoadPaths', () => {
 });
 
 describe('spellRelativeToCommonDirectory', () => {
-  it('runs in a lone directory and passes it as .', () => {
-    expect(spellRelativeToCommonDirectory([workDir])).toEqual({ paths: ['.'], cwd: workDir });
+  // Passed as `.`, a folder matched an ignore pattern of `.*` and OPA 1.22
+  // did not find a signed folder's signature, so a folder goes by its name.
+  it('names a lone directory from its parent', () => {
+    expect(spellRelativeToCommonDirectory([workDir])).toEqual({
+      paths: [basename(workDir)],
+      cwd: dirname(workDir),
+    });
   });
 
   it('names sibling directories and files under the folder that holds them', () => {
@@ -186,10 +191,10 @@ describe('spellRelativeToCommonDirectory', () => {
     });
   });
 
-  it('passes . for a path that is the folder holding the others', () => {
+  it("names a folder and a file inside it from the folder's parent", () => {
     expect(spellRelativeToCommonDirectory([workDir, otherData])).toEqual({
-      paths: ['.', join('sub', 'more.json')],
-      cwd: workDir,
+      paths: [basename(workDir), join(basename(workDir), 'sub', 'more.json')],
+      cwd: dirname(workDir),
     });
   });
 

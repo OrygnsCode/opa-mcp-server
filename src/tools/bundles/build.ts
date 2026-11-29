@@ -2,7 +2,7 @@
  * `opa_bundle_build` -- build a deployable bundle from policy + data
  * paths via `opa build`.
  */
-import { rm, stat } from 'node:fs/promises';
+import { realpath, rm, stat } from 'node:fs/promises';
 import { z } from 'zod';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -130,7 +130,12 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
         const validation = validatePaths(inputPaths, config);
         if (!validation.ok) return validation.error;
 
-        const sourcePaths = validation.resolved.slice(0, input.paths.length);
+        // opa does not descend a linked root, so a junction or symlink to a
+        // folder built an empty bundle that still reported success. The real
+        // path is loaded instead, as opa_bundle_sign and opa_bundle_verify do.
+        const sourcePaths = await Promise.all(
+          validation.resolved.slice(0, input.paths.length).map((p) => realpath(p).catch(() => p)),
+        );
         const outputPath = validation.resolved[input.paths.length]!;
 
         // Validate auxiliary files and capture their resolved (realpath) forms.

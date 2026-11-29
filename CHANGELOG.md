@@ -94,10 +94,13 @@ These affect every earlier version.
   through. A bundle built from `/home/alice/acme/policies` carried that path,
   user name included, to every server that loaded it, where it became the
   policy id, and two machines built different archives from the same files.
-  The paths now go to opa relative to the folder holding them all, on every
-  platform, so a module is named by its place under that folder: a folder
-  `policies` built on Windows held `policies/authz.rego` and now holds
-  `authz.rego`. Rebuild a bundle to drop the old path from it.
+  The paths now go to opa relative to the folder above them, on every
+  platform, so that bundle holds `policies/authz.rego`, and a bundle folder
+  built in bundle mode with OPA 1.23 holds `authz.rego`. A linked folder is
+  built from where the link points, rather than as an empty bundle. Rebuild
+  a bundle to drop the old path from it.
+- `opa_bundle_sign` signed a delta bundle and reported success, though a
+  delta bundle cannot be verified; it now refuses one.
 - `opa_bundle_build` with `verificationKey` reported a failed signature check
   as `INVALID_REGO`. It now returns `INVALID_BUNDLE` with `details.reason`, as
   `opa_bundle_verify` does, and so does a bundle laid out in a way opa refuses.
