@@ -163,6 +163,11 @@ These affect every earlier version.
   folder with no `.rego` files, or a file conftest cannot parse, returned
   `UNKNOWN_ERROR` and is now `INVALID_INPUT`. `rego_bench` on a query with no
   value says so.
+- `rego_infer_input_schema` did not follow a function or rule written with a
+  ref head: for `a.k(x) := x.role` called as `a.k(input.user)` it found
+  `input.user` but not `input.user.role`, and `a.role := input.user.role`
+  compared with a string left the field untyped. Both now infer as their
+  one-segment forms do.
 
 ### Changed
 
