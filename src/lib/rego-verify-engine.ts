@@ -198,13 +198,12 @@ async function verifyAttempt(
       signal?.throwIfAborted();
 
       const callId = `v${_verifyCallCounter++}`;
-      const { vars: inputVars, presence: presenceVars } = createInputVars(
-        Z3,
-        walked.inputPaths,
-        typeResult.sorts,
-        callId,
-      );
-      const ctx = { Z3, inputVars, presenceVars, sorts: typeResult.sorts, callId };
+      const {
+        vars: inputVars,
+        presence: presenceVars,
+        other: otherVars,
+      } = createInputVars(Z3, walked.inputPaths, typeResult.sorts, callId);
+      const ctx = { Z3, inputVars, presenceVars, otherVars, sorts: typeResult.sorts, callId };
       // The rule's default participates in "is it true", so it must reach the
       // encoder. Consulting it only when there were no clauses at all is what made
       // `default allow := true` plus a guard clause verify as never-true.
@@ -288,6 +287,21 @@ async function verifyAttempt(
           }
         }
 
+        // And one in which every field holds a value of its own type: a
+        // witness of `{"flag": "yes"}` is real, but rarely the case meant.
+        // Kept on top of the presence preference when that held.
+        if (solverResult === 'sat' && otherVars.size > 0) {
+          solver.push();
+          for (const flags of otherVars.values()) solver.add(Z3.Not(flags.other));
+          const ownTypes = await solver.check();
+          if (ownTypes === 'sat') {
+            solverResult = ownTypes;
+          } else {
+            solver.pop();
+            solverResult = await solver.check();
+          }
+        }
+
         if (solverResult === 'unknown') {
           return inconclusive(
             property,
@@ -327,7 +341,13 @@ async function verifyAttempt(
         const model = solver.model();
         let ce: CounterexampleInput;
         try {
-          ce = extractCounterexample(model, witnessVars, typeResult.sorts, witnessPresence);
+          ce = extractCounterexample(
+            model,
+            witnessVars,
+            typeResult.sorts,
+            witnessPresence,
+            otherVars,
+          );
         } finally {
           model.release();
         }
@@ -400,7 +420,7 @@ async function verifyAttempt(
   }
 }
 
-function inconclusive(
+export function inconclusive(
   property: VerifyProperty,
   reason: string,
   unsupportedConstructs: Array<{ constructType: string; description: string }>,

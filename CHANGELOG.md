@@ -97,6 +97,17 @@ These affect every earlier version.
   as `rules.allow`; and it said a value came from the default when a rule
   had produced that same value, while missing it for an object default.
   `rego_explain_decision` left ref-head rules out of `rulesEvaluated`.
+- `rego_verify` proved claims that were false. It modelled each input field
+  as the one type its literals suggested, so `input.flag; input.flag != true`
+  was proved never true though `{"flag": 1}` makes it true. It read
+  `^admin-.*$` as a plain prefix, though `.` does not match a newline in OPA's
+  regexes, so a rule that `"admin-\nx"` reaches was proved unreachable. And it
+  read number literals as doubles, so 9007199254740993 and 9007199254740992
+  were the same number. Fields now also take values of every other type,
+  ordered the way OPA orders them; an anchored `.*` excludes a newline; such
+  a number makes the answer inconclusive; and every counterexample and
+  witness is run on OPA before it is reported, an unconfirmed one making the
+  answer inconclusive.
 - Docker's MCP gateway passes a secret the user has not saved as the text
   `<UNKNOWN>`. It now counts as unset, like a Claude Desktop extension's
   `${user_config.…}`: `rego_playground_share` sent it to GitHub as a token, and

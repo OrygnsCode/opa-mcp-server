@@ -12,10 +12,11 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
+import { impreciseNumberLiterals } from '../../lib/json-numbers.js';
 import { mapSubprocessFailure, tryParseJson, withToolEnvelope } from '../../lib/tool-helpers.js';
 import { v0CompatibleField } from '../_rego-version.js';
 import { parseProperty } from '../../lib/rego-property-parser.js';
-import { runVerify, type VerifyResult } from '../../lib/rego-verify-engine.js';
+import { inconclusive, runVerify, type VerifyResult } from '../../lib/rego-verify-engine.js';
 import type { OpaModule } from '../../lib/rego-ast-types.js';
 
 const RegoVerifyInput = {
@@ -31,6 +32,39 @@ const RegoVerifyInput = {
     ),
   v0Compatible: v0CompatibleField,
 };
+
+/**
+ * Does OPA agree with the model? true when it does, or a short reason.
+ * A counterexample to always_true must leave the rule anything but true;
+ * one to never_true, and a satisfiable witness, must make it true.
+ */
+async function checkModelOnOpa(
+  opa: OpaCli,
+  source: string,
+  ast: OpaModule,
+  rule: string,
+  kind: 'always_true' | 'never_true' | 'satisfiable',
+  input: unknown,
+  v0Compatible: boolean | undefined,
+  signal: AbortSignal | undefined,
+): Promise<true | string> {
+  const pkg = (ast.package?.path ?? [])
+    .slice(1)
+    .map((t) => JSON.stringify(String((t as { value?: unknown }).value)));
+  const query = `data${pkg.map((p) => `[${p}]`).join('')}[${JSON.stringify(rule)}]`;
+  const run = await opa.eval({ query, source, input, v0Compatible }, signal);
+  if (run.exitCode !== 0)
+    return `opa eval failed: ${(run.stderr || run.stdout).trim().slice(0, 200)}`;
+  const parsed = tryParseJson<{ result?: Array<{ expressions?: Array<{ value?: unknown }> }> }>(
+    run.stdout,
+  );
+  if (parsed === undefined) return 'opa eval printed no JSON';
+  const value = parsed.result?.[0]?.expressions?.[0]?.value;
+  const isTrue = value === true;
+  const wanted = kind !== 'always_true';
+  if (isTrue === wanted) return true;
+  return `OPA gives ${value === undefined ? 'undefined' : JSON.stringify(value)}`;
+}
 
 export function registerRegoVerify(server: McpServer, config: Config): void {
   const opa = new OpaCli(config);
@@ -85,8 +119,50 @@ export function registerRegoVerify(server: McpServer, config: Config): void {
           return err('UNKNOWN_ERROR', 'opa parse produced no parseable JSON AST.');
         }
 
+        // OPA keeps a number literal exact; read into a double, two distinct
+        // literals can become one, and `x == 9007199254740993; x !=
+        // 9007199254740992` was proved never true.
+        const imprecise = impreciseNumberLiterals(parseResult.stdout);
+        if (imprecise.length > 0) {
+          return ok<VerifyResult>(
+            inconclusive(
+              property!,
+              `The policy holds a number a double cannot store exactly (${imprecise.join(', ')}), so the solver would compare a different value than OPA does. Verification is inconclusive.`,
+              imprecise.map((n) => ({ constructType: 'imprecise_number', description: n })),
+              [],
+            ),
+          );
+        }
+
         // Run the verification pipeline
-        const result = await runVerify(ast, property!, signal);
+        let result = await runVerify(ast, property!, signal);
+
+        // A model is only as faithful as the encoding behind it, so it is run
+        // on OPA before it is reported. One OPA does not reproduce is not
+        // evidence of anything, and the answer becomes inconclusive.
+        if (result.counterexample !== undefined) {
+          const checked = await checkModelOnOpa(
+            opa,
+            source,
+            ast,
+            rule,
+            kind,
+            result.counterexample,
+            v0Compatible,
+            signal,
+          );
+          if (checked !== true) {
+            result = inconclusive(
+              property!,
+              `The solver produced ${kind === 'satisfiable' ? 'a witness' : 'a counterexample'}, ${JSON.stringify(result.counterexample)}, that OPA does not reproduce (${checked}), so neither it nor the property is reported. Verification is inconclusive.`,
+              [
+                ...result.unsupportedConstructs,
+                { constructType: 'unconfirmed_model', description: checked },
+              ],
+              result.warnings,
+            );
+          }
+        }
 
         const warnings: string[] = [...result.warnings];
         if (result.unsupportedConstructs.length > 0) {

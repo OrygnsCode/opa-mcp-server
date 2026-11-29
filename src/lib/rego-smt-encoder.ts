@@ -51,12 +51,84 @@ export interface EncoderContext {
    * undefined when a field is absent.
    */
   presenceVars: Map<string, Z3Bool>;
+  /**
+   * For each string, number or boolean input path, whether the input holds a
+   * value of another JSON type there, and if so whether that type sorts above
+   * the path's own in OPA's order (null < boolean < number < string <
+   * composite). Optional only for callers that model a single type.
+   */
+  otherVars?: Map<string, OtherFlags>;
   sorts: Map<string, Z3Sort>;
   /** Per-call unique prefix for all Z3 constant names. Prevents sort conflicts
    *  when the same input path is inferred as different sorts across calls in the
    *  same Z3 singleton context (e.g. one policy treats input.x as string, another
    *  as int). Each call gets a fresh prefix so constants never collide. */
   callId: string;
+}
+
+/**
+ * Typing a path from the literals it meets was an assumption: a rule reads
+ * whatever JSON the input holds. A value of another type makes `==` with the
+ * path's literals and its string built-ins fail, makes `!=` hold, is truthy
+ * unless it is `false`, and orders against the path's literals by type, as
+ * OPA does: `"a" > 1` is true. Modelling only the inferred type proved
+ * `input.flag; input.flag != true` never true, though `{"flag": 1}` makes it
+ * true.
+ */
+export interface OtherFlags {
+  /** The value at this path is of a type other than its inferred sort. */
+  other: Z3Bool;
+  /** That other type sorts above the inferred one. Meaningful only with `other`. */
+  above: Z3Bool;
+}
+
+let freshCounter = 0;
+
+/**
+ * A fresh Bool for a truth value the encoding leaves open, such as whether
+ * two values of other types are equal. It is free in either polarity, which
+ * keeps an UNSAT answer sound; a model that leans on it is checked against
+ * OPA before it is reported.
+ */
+function fresh(Z3: Z3Context, callId: string, _kind: 'bool'): Z3Bool {
+  return Z3.Bool.const(`${callId}__fresh${freshCounter++}`);
+}
+
+/**
+ * The input path a local variable was bound to, per clause. A local that holds
+ * an input value holds whatever type that value has, so it carries the path's
+ * flags.
+ */
+const localOrigins = new WeakMap<Map<string, Z3AnyExpr>, Map<string, string>>();
+
+function originsOf(localVars: Map<string, Z3AnyExpr>): Map<string, string> {
+  let origins = localOrigins.get(localVars);
+  if (origins === undefined) {
+    origins = new Map();
+    localOrigins.set(localVars, origins);
+  }
+  return origins;
+}
+
+/** The flags of the input path behind `value`, if it is backed by one. */
+function flagsOf(
+  value: VerifyValue,
+  ctx: EncoderContext,
+  localVars: Map<string, Z3AnyExpr>,
+): OtherFlags | undefined {
+  if (value.kind === 'input_ref') return ctx.otherVars?.get(value.path);
+  if (value.kind === 'local_var') {
+    const path = originsOf(localVars).get(value.name);
+    return path === undefined ? undefined : ctx.otherVars?.get(path);
+  }
+  return undefined;
+}
+
+/** The input path behind `value`, following local bindings. */
+function originOf(value: VerifyValue, localVars: Map<string, Z3AnyExpr>): string | undefined {
+  if (value.kind === 'input_ref') return value.path;
+  if (value.kind === 'local_var') return originsOf(localVars).get(value.name);
+  return undefined;
 }
 
 export interface EncodedRule {
@@ -84,14 +156,27 @@ export function createInputVars(
   inputPaths: Map<string, string[]>,
   sorts: Map<string, Z3Sort>,
   callId: string,
-): { vars: Map<string, Z3AnyExpr>; presence: Map<string, Z3Bool> } {
+): {
+  vars: Map<string, Z3AnyExpr>;
+  presence: Map<string, Z3Bool>;
+  other: Map<string, OtherFlags>;
+} {
   const vars = new Map<string, Z3AnyExpr>();
   const presence = new Map<string, Z3Bool>();
+  const other = new Map<string, OtherFlags>();
 
   for (const path of inputPaths.keys()) {
     const sort = sorts.get(path) ?? 'string';
     const varName = `${callId}_${pathToVarName(path)}`;
     presence.set(path, Z3.Bool.const(`${varName}__present`));
+    // An uninterpreted sort already stands for any value, so only the
+    // concrete sorts need the escape.
+    if (sort !== 'uninterpreted') {
+      other.set(path, {
+        other: Z3.Bool.const(`${varName}__other`),
+        above: Z3.Bool.const(`${varName}__above`),
+      });
+    }
 
     switch (sort) {
       case 'string':
@@ -115,7 +200,7 @@ export function createInputVars(
     }
   }
 
-  return { vars, presence };
+  return { vars, presence, other };
 }
 
 /**
@@ -381,49 +466,22 @@ function encodeExpr(
       const l = resolveValue(expr.left, ctx, localVars, localSorts, warnings);
       const r = resolveValue(expr.right, ctx, localVars, localSorts, warnings);
       if (l === null || r === null) return null;
-      return Z3.Eq(l, r);
+      return sameValue(expr.left, expr.right, l, r, ctx, localVars);
     }
     case 'neq': {
       const l = resolveValue(expr.left, ctx, localVars, localSorts, warnings);
       const r = resolveValue(expr.right, ctx, localVars, localSorts, warnings);
       if (l === null || r === null) return null;
-      return Z3.Not(Z3.Eq(l, r));
+      return Z3.Not(sameValue(expr.left, expr.right, l, r, ctx, localVars));
     }
-    case 'gt': {
-      const l = resolveValue(expr.left, ctx, localVars, localSorts, warnings);
-      const r = resolveValue(expr.right, ctx, localVars, localSorts, warnings);
-      if (l === null || r === null) return null;
-      return Z3.GT(
-        l as ReturnType<Z3Context['Int']['const']>,
-        r as ReturnType<Z3Context['Int']['const']>,
-      );
-    }
-    case 'gte': {
-      const l = resolveValue(expr.left, ctx, localVars, localSorts, warnings);
-      const r = resolveValue(expr.right, ctx, localVars, localSorts, warnings);
-      if (l === null || r === null) return null;
-      return Z3.GE(
-        l as ReturnType<Z3Context['Int']['const']>,
-        r as ReturnType<Z3Context['Int']['const']>,
-      );
-    }
-    case 'lt': {
-      const l = resolveValue(expr.left, ctx, localVars, localSorts, warnings);
-      const r = resolveValue(expr.right, ctx, localVars, localSorts, warnings);
-      if (l === null || r === null) return null;
-      return Z3.LT(
-        l as ReturnType<Z3Context['Int']['const']>,
-        r as ReturnType<Z3Context['Int']['const']>,
-      );
-    }
+    case 'gt':
+    case 'gte':
+    case 'lt':
     case 'lte': {
       const l = resolveValue(expr.left, ctx, localVars, localSorts, warnings);
       const r = resolveValue(expr.right, ctx, localVars, localSorts, warnings);
       if (l === null || r === null) return null;
-      return Z3.LE(
-        l as ReturnType<Z3Context['Int']['const']>,
-        r as ReturnType<Z3Context['Int']['const']>,
-      );
+      return ordered(expr.kind, expr.left, expr.right, l, r, ctx, localVars);
     }
     case 'startswith': {
       const str = resolveValue(expr.str, ctx, localVars, localSorts, warnings);
@@ -431,21 +489,36 @@ function encodeExpr(
       if (str === null || prefix === null) return null;
       // Z3 string API: prefix.prefixOf(str) means "prefix is a prefix of str"
       type StringExpr = ReturnType<Z3Context['String']['const']>;
-      return (prefix as StringExpr).prefixOf(str as StringExpr);
+      return asStrings(
+        [expr.str, expr.prefix],
+        (prefix as StringExpr).prefixOf(str as StringExpr),
+        ctx,
+        localVars,
+      );
     }
     case 'endswith': {
       const str = resolveValue(expr.str, ctx, localVars, localSorts, warnings);
       const suffix = resolveValue(expr.suffix, ctx, localVars, localSorts, warnings);
       if (str === null || suffix === null) return null;
       type StringExpr = ReturnType<Z3Context['String']['const']>;
-      return (suffix as StringExpr).suffixOf(str as StringExpr);
+      return asStrings(
+        [expr.str, expr.suffix],
+        (suffix as StringExpr).suffixOf(str as StringExpr),
+        ctx,
+        localVars,
+      );
     }
     case 'contains': {
       const str = resolveValue(expr.str, ctx, localVars, localSorts, warnings);
       const sub = resolveValue(expr.sub, ctx, localVars, localSorts, warnings);
       if (str === null || sub === null) return null;
       type StringExpr = ReturnType<Z3Context['String']['const']>;
-      return (str as StringExpr).contains(sub as StringExpr);
+      return asStrings(
+        [expr.str, expr.sub],
+        (str as StringExpr).contains(sub as StringExpr),
+        ctx,
+        localVars,
+      );
     }
     case 'regex_match': {
       const str = resolveValue(expr.str, ctx, localVars, localSorts, warnings);
@@ -455,7 +528,7 @@ function encodeExpr(
       if (expr.pattern.kind === 'literal_string') {
         // Walker guarantees only simple patterns reach here (see isSimpleRegexPattern).
         const simplified = tryRegexAsStringConstraint(Z3, str as StringExpr, expr.pattern.value);
-        if (simplified !== null) return simplified;
+        if (simplified !== null) return asStrings([expr.str], simplified, ctx, localVars);
         // Defensive: should not be reached in normal flow.
         warnings.push(
           `regex_match pattern '${expr.pattern.value}' bypassed walker guard; constraint skipped.`,
@@ -470,8 +543,24 @@ function encodeExpr(
     case 'bool_check': {
       const ref = resolveValue(expr.ref, ctx, localVars, localSorts, warnings);
       if (ref === null) return null;
-      // Treat as: ref == true
-      return Z3.Eq(ref, Z3.Bool.val(true));
+      const origin = originOf(expr.ref, localVars);
+      const sort =
+        origin !== undefined
+          ? ctx.sorts.get(origin)
+          : expr.ref.kind === 'local_var'
+            ? localSorts.get(expr.ref.name)
+            : undefined;
+      const flags = flagsOf(expr.ref, ctx, localVars);
+      // A bare term holds for every value except `false`.
+      if (sort === 'bool' || (sort === undefined && expr.ref.kind === 'literal_bool')) {
+        const isTrue = Z3.Eq(ref, Z3.Bool.val(true));
+        // Every non-boolean value is truthy.
+        return flags ? Z3.Or(Z3.And(Z3.Not(flags.other), isTrue), flags.other) : isTrue;
+      }
+      // A number or a string is truthy; a value of another type may be `false`.
+      return flags
+        ? Z3.Or(Z3.Not(flags.other), Z3.And(flags.other, fresh(Z3, ctx.callId, 'bool')))
+        : Z3.Bool.val(true);
     }
     case 'assign': {
       // x := value → determine the sort from the RHS, create a correctly-typed
@@ -480,11 +569,103 @@ function encodeExpr(
       const val = resolveValue(expr.value, ctx, localVars, localSorts, warnings);
       if (val === null) return null;
       const localConst = createLocalVar(Z3, expr.local, rhsSort, localVars, localSorts, ctx.callId);
+      // The local holds whatever the input holds, of whatever type.
+      const origin = originOf(expr.value, localVars);
+      if (origin !== undefined) originsOf(localVars).set(expr.local, origin);
       return Z3.Eq(localConst, val);
     }
     case 'unsupported':
       return null;
   }
+}
+
+/**
+ * `left == right` over every JSON value, not only the inferred sort. A value
+ * of another type never equals one of the path's own type. Two values that
+ * are both of another type may or may not be equal, which is left open.
+ */
+function sameValue(
+  left: VerifyValue,
+  right: VerifyValue,
+  l: Z3AnyExpr,
+  r: Z3AnyExpr,
+  ctx: EncoderContext,
+  localVars: Map<string, Z3AnyExpr>,
+): Z3Bool {
+  const { Z3 } = ctx;
+  const native = Z3.Eq(l, r);
+  const fl = flagsOf(left, ctx, localVars);
+  const fr = flagsOf(right, ctx, localVars);
+  if (fl === undefined && fr === undefined) return native;
+  if (fl === undefined) return Z3.And(Z3.Not(fr!.other), native);
+  if (fr === undefined) return Z3.And(Z3.Not(fl.other), native);
+  return Z3.Or(
+    Z3.And(Z3.Not(fl.other), Z3.Not(fr.other), native),
+    Z3.And(fl.other, fr.other, fresh(Z3, ctx.callId, 'bool')),
+  );
+}
+
+/**
+ * An order comparison over every JSON value. OPA orders values of different
+ * types by type, so a value of a type above the path's own is greater than
+ * any literal of the path's type, and one below is smaller: `"a" > 10` holds.
+ * Between two input values not both of their own type the answer is left open.
+ */
+function ordered(
+  op: 'gt' | 'gte' | 'lt' | 'lte',
+  left: VerifyValue,
+  right: VerifyValue,
+  l: Z3AnyExpr,
+  r: Z3AnyExpr,
+  ctx: EncoderContext,
+  localVars: Map<string, Z3AnyExpr>,
+): Z3Bool {
+  const { Z3 } = ctx;
+  type Num = ReturnType<Z3Context['Int']['const']>;
+  const native =
+    op === 'gt'
+      ? Z3.GT(l as Num, r as Num)
+      : op === 'gte'
+        ? Z3.GE(l as Num, r as Num)
+        : op === 'lt'
+          ? Z3.LT(l as Num, r as Num)
+          : Z3.LE(l as Num, r as Num);
+  const greater = op === 'gt' || op === 'gte';
+  const fl = flagsOf(left, ctx, localVars);
+  const fr = flagsOf(right, ctx, localVars);
+  if (fl === undefined && fr === undefined) return native;
+  if (fr === undefined) {
+    // left is the input value: left > literal exactly when its type is above.
+    const byType = greater ? fl!.above : Z3.Not(fl!.above);
+    return Z3.Or(Z3.And(Z3.Not(fl!.other), native), Z3.And(fl!.other, byType));
+  }
+  if (fl === undefined) {
+    // right is the input value: literal > right exactly when its type is below.
+    const byType = greater ? Z3.Not(fr.above) : fr.above;
+    return Z3.Or(Z3.And(Z3.Not(fr.other), native), Z3.And(fr.other, byType));
+  }
+  return Z3.Or(
+    Z3.And(Z3.Not(fl.other), Z3.Not(fr.other), native),
+    Z3.And(Z3.Or(fl.other, fr.other), fresh(Z3, ctx.callId, 'bool')),
+  );
+}
+
+/**
+ * A string built-in holds only when every operand is a string: on any other
+ * type it is an error, and the expression is undefined.
+ */
+function asStrings(
+  operands: VerifyValue[],
+  formula: Z3Bool,
+  ctx: EncoderContext,
+  localVars: Map<string, Z3AnyExpr>,
+): Z3Bool {
+  const { Z3 } = ctx;
+  const guards = operands
+    .map((v) => flagsOf(v, ctx, localVars))
+    .filter((f): f is OtherFlags => f !== undefined)
+    .map((f) => Z3.Not(f.other));
+  return guards.length === 0 ? formula : Z3.And(...guards, formula);
 }
 
 /**
@@ -671,8 +852,20 @@ type StringExpr = ReturnType<Z3Context['String']['const']>;
 
 /**
  * Try to encode a regex pattern as a cheap Z3 string predicate.
- * Returns null only if the pattern is not one of the five supported idioms.
+ * Returns null only if the pattern is not one of the supported idioms.
  * The walker guarantees only simple patterns reach here, so null is defensive.
+ *
+ * OPA's regex.match is Go's RE2: `.` matches any character but a newline,
+ * `^` and `$` mark the ends of the whole text, and a pattern without them
+ * may match anywhere. So `.*` between an anchor and the literal (or the
+ * other anchor) is a stretch with no newline in it. Reading `^admin-.*$` as
+ * plain startswith proved a rule unreachable that `"admin-\nx"` reaches: the
+ * newline is exactly what such an allow-list is there to stop. A `.*` that
+ * faces an open end can match nothing, so it adds no condition.
+ *
+ * Every stretch is cut out of the string itself rather than named by a
+ * fresh variable: a rule can reach this through a negation, and a negated
+ * formula with a free variable in it holds for the wrong reason.
  */
 function tryRegexAsStringConstraint(
   Z3: Z3Context,
@@ -682,10 +875,33 @@ function tryRegexAsStringConstraint(
   const hasStart = pattern.startsWith('^');
   const hasEnd = pattern.endsWith('$') && !pattern.endsWith('\\$');
   const core = pattern.slice(hasStart ? 1 : 0, hasEnd ? pattern.length - 1 : undefined);
+  const NL = '\n';
+  const newline = z3String(Z3, NL);
+  const noNewline = (s: StringExpr): Z3Bool => Z3.Not(s.contains(newline));
+  // Z3 counts code points, as Array.from does.
+  const lengthOf = (s: string): number => Array.from(s).length;
+  const len = str.length();
+  /** The text before the first newline, or all of it. */
+  const firstLine = (): StringExpr => {
+    const at = str.indexOf(newline);
+    const line: StringExpr = Z3.If(Z3.LT(at, 0), str, str.extract(0, at));
+    return line;
+  };
+  /** The text after the last newline, or all of it. */
+  const lastLine = (): StringExpr => {
+    const at = str.lastIndexOf(newline);
+    const line: StringExpr = Z3.If(
+      Z3.LT(at, 0),
+      str,
+      str.extract(Z3.Sum(at, 1), Z3.Sub(len, Z3.Sum(at, 1))),
+    );
+    return line;
+  };
 
-  // Pure wildcard: .* (with or without anchors) matches any string -- always true.
+  // .* alone: with both anchors the whole text has no newline; with an open
+  // end it can match nothing there.
   if (core === '.*') {
-    return Z3.Bool.val(true);
+    return hasStart && hasEnd ? noNewline(str) : Z3.Bool.val(true);
   }
 
   // ^lit$ → exact equality
@@ -693,19 +909,24 @@ function tryRegexAsStringConstraint(
     return Z3.Eq(str, z3String(Z3, core));
   }
 
-  // ^lit.* → startswith
+  // ^lit.*  → startswith;  ^lit.*$ → lit, then a tail with no newline.
   if (hasStart && core.endsWith('.*')) {
     const prefix = core.slice(0, -2);
     if (isRegexLiteral(prefix)) {
-      return z3String(Z3, prefix).prefixOf(str);
+      const starts = z3String(Z3, prefix).prefixOf(str);
+      if (!hasEnd) return starts;
+      const n = lengthOf(prefix);
+      return Z3.And(starts, noNewline(str.extract(n, Z3.Sub(len, n))));
     }
   }
 
-  // .*lit$ → endswith
-  if (hasEnd && core.startsWith('.*')) {
+  // .*lit$ → endswith;  ^.*lit$ → a head with no newline, then lit.
+  if (hasEnd && core.startsWith('.*') && !core.endsWith('.*')) {
     const suffix = core.slice(2);
     if (isRegexLiteral(suffix)) {
-      return z3String(Z3, suffix).suffixOf(str);
+      const ends = z3String(Z3, suffix).suffixOf(str);
+      if (!hasStart) return ends;
+      return Z3.And(ends, noNewline(str.extract(0, Z3.Sub(len, lengthOf(suffix)))));
     }
   }
 
@@ -727,11 +948,17 @@ function tryRegexAsStringConstraint(
     return str.contains(z3String(Z3, core));
   }
 
-  // .*lit.* → contains
-  if (core.startsWith('.*') && core.endsWith('.*')) {
+  // .*lit.* → contains, on the first line under ^, the last under $, and a
+  // text with no newline at all under both.
+  if (core.startsWith('.*') && core.endsWith('.*') && core.length >= 4) {
     const sub = core.slice(2, -2);
     if (isRegexLiteral(sub)) {
-      return str.contains(z3String(Z3, sub));
+      const lit = z3String(Z3, sub);
+      if (!hasStart && !hasEnd) return str.contains(lit);
+      // A literal holding a newline would have to straddle the lines.
+      if (sub.includes(NL)) return null;
+      if (hasStart && hasEnd) return Z3.And(str.contains(lit), noNewline(str));
+      return (hasStart ? firstLine() : lastLine()).contains(lit);
     }
   }
 
