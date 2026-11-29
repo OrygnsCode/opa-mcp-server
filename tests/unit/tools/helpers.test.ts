@@ -1924,11 +1924,16 @@ describe('rego_explain_undefined', () => {
         { name: 'allow', row: 4, body: [{ row: 5, text: 'input.user.role == "admin"' }] },
       ],
     });
+    // The trace says which clause produced the value: OPA exits it.
+    const exitedClause = {
+      explanation: [{ Op: 'Exit', Node: { head: { name: 'allow' } }, Location: { row: 4 } }],
+    };
     mockRun
       .mockResolvedValueOnce(
         spawnSuccess(JSON.stringify({ result: [{ expressions: [{ value: true }] }] })),
       )
-      .mockResolvedValueOnce(spawnSuccess(JSON.stringify(ast)));
+      .mockResolvedValueOnce(spawnSuccess(JSON.stringify(ast)))
+      .mockResolvedValueOnce(spawnSuccess(JSON.stringify(exitedClause)));
     const server = makeServer();
     registerHelperTools(server, baseConfig);
     const env = await callTool<{ queryResult: string; value: unknown; rulesFound: number }>(
@@ -1939,7 +1944,38 @@ describe('rego_explain_undefined', () => {
     expect(env.data?.queryResult).toBe('defined');
     expect(env.data?.value).toBe(true);
     expect(env.data?.rulesFound).toBe(1);
-    expect(mockRun).toHaveBeenCalledTimes(2);
+    expect(mockRun).toHaveBeenCalledTimes(3);
+  });
+
+  // `allow := false if input.blocked` gives the default's value; matching on
+  // the value said the rule fell back to its default.
+  it('stays "defined" when a clause produced the same value the default holds', async () => {
+    const ast = makeAst({
+      pkgName: 'authz',
+      rules: [
+        { name: 'allow', row: 2, isDefault: true, defaultVal: false },
+        { name: 'allow', row: 4, body: [{ row: 4, text: 'input.blocked' }] },
+      ],
+    });
+    mockRun
+      .mockResolvedValueOnce(
+        spawnSuccess(JSON.stringify({ result: [{ expressions: [{ value: false }] }] })),
+      )
+      .mockResolvedValueOnce(spawnSuccess(JSON.stringify(ast)))
+      .mockResolvedValueOnce(
+        spawnSuccess(
+          JSON.stringify({
+            explanation: [{ Op: 'Exit', Node: { head: { name: 'allow' } }, Location: { row: 4 } }],
+          }),
+        ),
+      );
+    const server = makeServer();
+    registerHelperTools(server, baseConfig);
+    const env = await callTool<{ queryResult: string }>(server, 'rego_explain_undefined', {
+      query: 'data.authz.allow',
+      source: 'package authz\ndefault allow := false',
+    });
+    expect(env.data?.queryResult).toBe('defined');
   });
 
   it('does not treat a clause as traced because another clause of the same rule was', async () => {

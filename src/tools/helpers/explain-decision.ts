@@ -37,9 +37,27 @@ export interface RegoExplainDecisionOutput {
   traceTruncated?: { shown: number; total: number };
 }
 
+/**
+ * A rule's name as written: `allow`, or a ref head such as `rules.allow`,
+ * whose trace node carries the path in `ref` and no `name`. Reading only
+ * `name` left such rules out of rulesEvaluated and rulesFired.
+ */
 function extractRuleName(node: unknown): string | undefined {
   if (!node || typeof node !== 'object' || Array.isArray(node)) return undefined;
-  return (node as { head?: { name?: string } }).head?.name;
+  const head = (
+    node as { head?: { name?: string; ref?: Array<{ type?: string; value?: unknown }> } }
+  ).head;
+  if (!head) return undefined;
+  if (Array.isArray(head.ref) && head.ref.length > 0) {
+    const [first, ...rest] = head.ref;
+    if (typeof first?.value !== 'string') return head.name;
+    const parts = [first.value];
+    for (const term of rest) {
+      parts.push(term.type === 'string' && typeof term.value === 'string' ? term.value : '[_]');
+    }
+    return parts.join('.').replace(/\.\[_\]/g, '[_]');
+  }
+  return head.name;
 }
 
 function summarizeTrace(trace: TraceEvent[] | undefined): Omit<

@@ -181,23 +181,52 @@ function extractPackagePath(ast: OpaAst): string {
   return (ast.package?.path ?? []).map((p) => String(p.value ?? '')).join('.');
 }
 
-function extractRuleHeadName(head: AstHead | undefined): string | undefined {
+/**
+ * A rule head's path under its package: `allow`, or for a ref head such as
+ * `rules.allow` every segment up to the first one that is not a literal
+ * string (`perms[k]` is `perms`). Reading only the first segment made
+ * `rules.allow` look like a rule named `rules`, so a query for it found
+ * nothing.
+ */
+function ruleKey(head: AstHead | undefined): string | undefined {
   if (!head) return undefined;
-  if (head.name) return head.name;
   if (Array.isArray(head.ref) && head.ref.length > 0) {
-    const v = head.ref[0]!.value;
-    return typeof v === 'string' ? v : '';
+    const first = head.ref[0]!.value;
+    if (typeof first !== 'string') return undefined;
+    const parts = [first];
+    for (const term of head.ref.slice(1) as Array<{ type?: string; value?: unknown }>) {
+      if (term.type !== 'string' || typeof term.value !== 'string') break;
+      parts.push(term.value);
+    }
+    return parts.join('.');
   }
-  return undefined;
+  return head.name;
 }
 
-function queryToPackageAndRule(query: string): { packagePath: string; ruleName: string } | null {
-  const parts = query.split('.');
-  if (parts.length < 2) return null;
-  return {
-    ruleName: parts[parts.length - 1]!,
-    packagePath: parts.slice(0, -1).join('.'),
-  };
+/** Is `query` the package `pkg` or a path below it? */
+function underPackage(query: string, pkg: string): boolean {
+  return query === pkg || query.startsWith(`${pkg}.`);
+}
+
+/** Forward-slash, lower-cased on Windows, for comparing file names. */
+function normalFile(file: string): string {
+  const slashed = file.replace(/\\/g, '/');
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+}
+
+/**
+ * Do a trace event's file and a rule's file name the same module? OPA
+ * reports the path it loaded, which may be relative to the folder it ran in,
+ * so one is matched as a suffix of the other. A side with no file matches:
+ * inline source is a single module.
+ */
+function sameFile(traceFile: string | undefined, ruleFile: string | undefined): boolean {
+  if (!traceFile || !ruleFile) return true;
+  const a = normalFile(traceFile);
+  const b = normalFile(ruleFile);
+  if (a === b) return true;
+  const [longer, shorter] = a.length >= b.length ? [a, b] : [b, a];
+  return longer.endsWith(shorter) && longer[longer.length - shorter.length - 1] === '/';
 }
 
 /**
@@ -215,10 +244,22 @@ function traceEventRow(ev: TraceEvent): number | undefined {
   return ev.Node?.location?.row ?? ev.Location?.row;
 }
 
-function matchesRule(ev: TraceEvent, ruleName: string, ruleRow: number | undefined): boolean {
-  if (ev.Op?.toLowerCase() !== 'enter') return false;
+/**
+ * Is this the Enter (or another `op`) of the clause at `ruleRow` in
+ * `ruleFile`? Rows are compared within the file: two files with a rule on the
+ * same row are different clauses.
+ */
+function isClauseEvent(
+  ev: TraceEvent,
+  op: 'enter' | 'exit',
+  key: string,
+  ruleRow: number | undefined,
+  ruleFile: string | undefined,
+): boolean {
+  if (ev.Op?.toLowerCase() !== op) return false;
   if (!ev.Node) return false;
-  if (extractRuleHeadName(ev.Node.head) !== ruleName) return false;
+  if (ruleKey(ev.Node.head) !== key) return false;
+  if (!sameFile(ev.Location?.file ?? ev.Node.location?.file, ruleFile)) return false;
   const row = traceEventRow(ev);
   // Disambiguate the clauses of an incremental rule by source row.
   if (ruleRow !== undefined && row !== undefined) return row === ruleRow;
@@ -226,42 +267,92 @@ function matchesRule(ev: TraceEvent, ruleName: string, ruleRow: number | undefin
 }
 
 function ruleAppearsInTrace(
-  ruleName: string,
+  key: string,
   ruleRow: number | undefined,
+  ruleFile: string | undefined,
   trace: TraceEvent[],
 ): boolean {
-  return trace.some((ev) => matchesRule(ev, ruleName, ruleRow));
+  return trace.some((ev) => isClauseEvent(ev, 'enter', key, ruleRow, ruleFile));
 }
 
-function findBlockingRowFromTrace(rule: AstRule, trace: TraceEvent[]): number | undefined {
-  const ruleName = extractRuleHeadName(rule.head);
-  const ruleRow = rule.location?.row;
-  const bodyRows = new Set(
-    (rule.body ?? []).map((e) => e.location?.row).filter((r): r is number => r !== undefined),
-  );
-  if (bodyRows.size === 0) return undefined;
-
-  // Locate the Enter event for this specific rule definition.
-  const enterIdx = trace.findIndex((ev) => matchesRule(ev, ruleName ?? '', ruleRow));
-  if (enterIdx < 0) return undefined;
-
-  // Find the first Fail event after the Enter that falls on a body expression row.
-  for (let i = enterIdx + 1; i < trace.length; i++) {
-    const ev = trace[i]!;
-    // Stop when we enter or exit the same-named rule at a different row (sibling).
-    if (
-      (ev.Op?.toLowerCase() === 'enter' || ev.Op?.toLowerCase() === 'exit') &&
-      extractRuleHeadName(ev.Node?.head) === ruleName &&
-      ruleRow !== undefined &&
-      ev.Node?.location?.row !== ruleRow
-    ) {
-      break;
+/**
+ * The body expression the clause got stuck on: of the expressions OPA reports
+ * failing, the latest in the body.
+ *
+ * A body that iterates fails once per iteration, at a different expression
+ * each time: `some x in input.items; x == "b"; input.c > 10` fails at
+ * `x == "b"` for "a" and at `input.c > 10` for "b". The first failure named a
+ * condition that held; the furthest one any iteration reached is the one
+ * that stopped the rule. Expressions are matched by row and column, so two on
+ * one line are told apart, and by file.
+ */
+function findBlockingIndexFromTrace(
+  rule: AstRule,
+  ruleFile: string | undefined,
+  trace: TraceEvent[],
+): number | undefined {
+  const body = rule.body ?? [];
+  if (body.length === 0) return undefined;
+  let deepest: number | undefined;
+  for (const ev of trace) {
+    if (ev.Op?.toLowerCase() !== 'fail' || ev.Location?.row === undefined) continue;
+    if (!sameFile(ev.Location.file, ruleFile)) continue;
+    const { row, col } = ev.Location;
+    let index = body.findIndex((e) => e.location?.row === row && e.location?.col === col);
+    // An event without a column, or one placed off the expression's start,
+    // still names its row when only one expression is on it.
+    if (index < 0) {
+      const onRow = body.flatMap((e, i) => (e.location?.row === row ? [i] : []));
+      if (onRow.length === 1) index = onRow[0]!;
     }
-    if (ev.Op?.toLowerCase() === 'fail' && ev.Location?.row !== undefined) {
-      if (bodyRows.has(ev.Location.row)) return ev.Location.row;
-    }
+    if (index >= 0 && (deepest === undefined || index > deepest)) deepest = index;
   }
-  return undefined;
+  return deepest;
+}
+
+/**
+ * Did a definition other than the default produce the value? OPA exits a
+ * clause whose body held and does not consult the default then, so an Exit
+ * of such a clause in the trace means the value came from it. Comparing the
+ * value with the default's said "falls back to its default" for
+ * `allow := false if input.blocked`, and compared an object default in AST
+ * form against JSON, so it never matched.
+ */
+function nonDefaultClauseExited(key: string, trace: TraceEvent[]): boolean {
+  return trace.some(
+    (ev) =>
+      ev.Op?.toLowerCase() === 'exit' &&
+      ruleKey(ev.Node?.head) === key &&
+      (ev.Node as { default?: boolean } | undefined)?.default !== true,
+  );
+}
+
+/** A literal AST term as the JSON value OPA would print, or undefined. */
+function termToJson(term: unknown): unknown {
+  if (typeof term !== 'object' || term === null) return undefined;
+  const t = term as { type?: string; value?: unknown };
+  switch (t.type) {
+    case 'null':
+      return null;
+    case 'boolean':
+    case 'number':
+    case 'string':
+      return t.value;
+    case 'array':
+    case 'set':
+      return Array.isArray(t.value) ? t.value.map(termToJson) : undefined;
+    case 'object':
+      return Array.isArray(t.value)
+        ? Object.fromEntries(
+            (t.value as Array<[unknown, unknown]>).map(([k, v]) => [
+              String(termToJson(k)),
+              termToJson(v),
+            ]),
+          )
+        : undefined;
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -355,7 +446,6 @@ async function evalPrefixStandalone(
   return satisfied ? { result: 'true' } : { result: 'false' };
 }
 
-/** Structural equality, enough for the scalars and small literals a default holds. */
 /** An empty set, array or object: what a multi-value rule with no matching definition gives. */
 function isEmptyCollection(v: unknown): boolean {
   if (Array.isArray(v)) return v.length === 0;
@@ -364,12 +454,6 @@ function isEmptyCollection(v: unknown): boolean {
 
 /** Most modules parsed for the per-rule analysis; each parse is an `opa` process. */
 const MAX_PARSED_MODULES = 200;
-
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
-  return JSON.stringify(a) === JSON.stringify(b);
-}
 
 function buildSummary(
   query: string,
@@ -541,13 +625,14 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
         } else if (resolvedPaths.length > 0) {
           // Directories are walked as opa walks them. Only modules declaring
           // the queried package are parsed: each parse is an `opa` process.
-          const wanted = queryToPackageAndRule(args.query)?.packagePath;
           let parsed = 0;
           for (const filePath of await expandRegoPaths(resolvedPaths)) {
             try {
               const src = await readFile(filePath, 'utf8');
               const declared = declaredPackage(src);
-              if (wanted !== undefined && declared !== undefined && declared !== wanted) continue;
+              // A ref head puts part of the rule path after the package, so a
+              // module of any package the query starts with may hold the rule.
+              if (declared !== undefined && !underPackage(args.query, declared)) continue;
               if (parsed >= MAX_PARSED_MODULES) {
                 parseNote = `Analysed the first ${MAX_PARSED_MODULES} modules of the queried package; pass the module files to analyse others.`;
                 break;
@@ -574,7 +659,7 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
         }
 
         // ── Step 3: find matching rules ───────────────────────────────────
-        const queryParsed = queryToPackageAndRule(args.query);
+
         const matchedRules: AstRule[] = [];
         /** Package and imports of each matched rule, index-aligned with matchedRules. */
         const matchedPackages: string[] = [];
@@ -583,10 +668,10 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
 
         for (const [astIndex, ast] of asts.entries()) {
           const pkgPath = extractPackagePath(ast);
-          if (queryParsed && pkgPath !== queryParsed.packagePath) continue;
+          if (!underPackage(args.query, pkgPath) || args.query === pkgPath) continue;
+          const wantedKey = args.query.slice(pkgPath.length + 1);
           for (const rule of ast.rules ?? []) {
-            const name = extractRuleHeadName(rule.head);
-            if (!queryParsed || name === queryParsed.ruleName) {
+            if (ruleKey(rule.head) === wantedKey) {
               matchedRules.push(rule);
               matchedPackages.push(pkgPath);
               matchedImports.push(moduleImports(ast));
@@ -600,10 +685,26 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
         // the shape most policies are written in. When the value came from the
         // default and nothing else matched, the interesting question is unchanged.
         const defaultRule = matchedRules.find((r) => r.default === true);
+
+        // The trace answers whether the value came from the default, so it is
+        // read before that question whenever there is a default to ask about,
+        // and skipped only for a value a definition plainly produced.
+        const mayBeEmpty = matchedRules.length > 0 && isEmptyCollection(definedValue);
+        let trace: TraceEvent[] = [];
+        if (!isDefined || defaultRule !== undefined || mayBeEmpty) {
+          const traceResult = await opa.eval({ ...evalBase, explain: 'full' }, signal);
+          const traceSpawnErr = mapSubprocessFailure(traceResult, 'opa');
+          if (traceSpawnErr) return traceSpawnErr;
+          trace =
+            tryParseJson<{ explanation?: TraceEvent[] }>(traceResult.stdout)?.explanation ?? [];
+        }
+
+        const queryKey = defaultRule ? ruleKey(defaultRule.head) : undefined;
         const viaDefault =
           isDefined &&
           defaultRule !== undefined &&
-          deepEqual(defaultRule.head?.value?.value, definedValue);
+          queryKey !== undefined &&
+          !nonDefaultClauseExited(queryKey, trace);
 
         // A multi-value rule is defined even when no definition matched: it is
         // the empty set. That is the "why was this not denied" question, so it
@@ -626,14 +727,6 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
           });
         }
 
-        // ── Step 4: eval with --explain=full ──────────────────────────────
-        const traceResult = await opa.eval({ ...evalBase, explain: 'full' }, signal);
-        const traceSpawnErr = mapSubprocessFailure(traceResult, 'opa');
-        if (traceSpawnErr) return traceSpawnErr;
-
-        const traceJson = tryParseJson<{ explanation?: TraceEvent[] }>(traceResult.stdout);
-        const trace = traceJson?.explanation ?? [];
-
         // ── Step 5: analyse each rule ─────────────────────────────────────
         let defaultValue: unknown;
         const rules: RuleAnalysis[] = [];
@@ -647,7 +740,8 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
           };
 
           if (rule.default) {
-            defaultValue = rule.head?.value?.value;
+            // As OPA prints it, not as the AST holds it.
+            defaultValue = termToJson(rule.head?.value) ?? rule.head?.value?.value;
             rules.push({
               ruleIndex,
               isDefault: true,
@@ -659,7 +753,11 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
             continue;
           }
 
-          const ruleName = extractRuleHeadName(rule.head) ?? '';
+          const key = ruleKey(rule.head) ?? '';
+          // The real path for a module read from a file; inline source is one
+          // module, parsed and evaluated through different temp files, so its
+          // events are not matched by file.
+          const ruleFile = matchedFiles[ruleIndex];
           const bodyExprs = rule.body ?? [];
 
           const conditions: ConditionResult[] = bodyExprs.map((expr, i) => ({
@@ -670,19 +768,17 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
             result: 'unevaluable' as const,
           }));
 
-          const inTrace = ruleAppearsInTrace(ruleName, rule.location?.row, trace);
+          const inTrace = ruleAppearsInTrace(key, rule.location?.row, ruleFile, trace);
 
           if (inTrace) {
             // Trace-based: find first Fail event that hits a body row.
-            const blockingRow = findBlockingRowFromTrace(rule, trace);
-            let seenBlocking = false;
-            for (const cond of conditions) {
-              if (!seenBlocking && blockingRow !== undefined && cond.row === blockingRow) {
-                cond.result = 'false';
-                seenBlocking = true;
-              } else if (!seenBlocking && cond.row > 0 && blockingRow !== undefined) {
-                // Conditions before the blocking one successfully passed.
-                cond.result = 'true';
+            const blockingIndex = findBlockingIndexFromTrace(rule, ruleFile, trace);
+            if (blockingIndex !== undefined) {
+              for (const cond of conditions) {
+                // Every condition before the one the rule got stuck on held,
+                // at least for the iteration that got furthest.
+                if (cond.index < blockingIndex) cond.result = 'true';
+                else if (cond.index === blockingIndex) cond.result = 'false';
               }
             }
             const blockingCondition = conditions.find((c) => c.result === 'false') ?? null;
