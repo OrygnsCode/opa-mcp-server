@@ -17,6 +17,10 @@ not part of the public surface and may change in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- The Claude plugin runs opa-mcp 0.12.0.
+
 ## [0.12.0] - 2026-11-29
 
 ### Security

@@ -2,7 +2,7 @@
   "mcpServers": {
     "opa": {
       "command": "npx",
-      "args": ["-y", "@orygn/opa-mcp@0.11.2"],
+      "args": ["-y", "@orygn/opa-mcp@0.12.0"],
       "env": {
         "OPA_MCP_PACKAGING": "plugin"
       }
