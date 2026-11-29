@@ -445,6 +445,111 @@ deny_reason := sprintf(
 
 ---
 
+## 7. AI agent tool calls
+
+**When to use:** an agent host (an MCP client, an agent framework) asks
+OPA before it runs each tool call the model makes. The tool name and its
+arguments come from the model; who the agent acts for and what that
+person approved come from the host.
+
+\`\`\`rego
+package agent.tools
+
+import rego.v1
+
+# input.tool:    the tool, qualified by its server, e.g. "files.write"
+# input.args:    its arguments, exactly as the model produced them
+# input.session: from the host, never the model:
+#   {"user": "alice", "workspace": "/work/alice", "domain": "acme.com",
+#    "approved": ["files.write"]}
+
+# Tools that only read run without approval.
+read_only := {"files.read", "github.get_issue", "github.search_code"}
+
+# Tools that change something run only once the user approved them.
+needs_approval := {"files.write", "github.create_issue", "mail.send"}
+
+default allow := false
+
+allow if {
+    permitted
+    count(deny) == 0
+}
+
+permitted if input.tool in read_only
+
+permitted if {
+    input.tool in needs_approval
+    input.tool in input.session.approved
+}
+
+# Each deny negates a rule that reads the argument itself. Negating
+# inside_workspace(input.args.path) instead would let a call with no path
+# through: the missing argument leaves the whole deny undefined.
+deny contains "the path is outside the workspace" if {
+    startswith(input.tool, "files.")
+    not inside_workspace
+}
+
+deny contains "mail.send needs a list of recipients" if {
+    input.tool == "mail.send"
+    not recipients_listed
+}
+
+deny contains sprintf("%v is outside %v", [to, input.session.domain]) if {
+    input.tool == "mail.send"
+    some to in input.args.to
+    not in_domain(to)
+}
+
+recipients_listed if is_array(input.args.to)
+
+# Compared segment by segment: a string prefix would let /work/alice-old
+# through, and . or .. segments would climb out.
+inside_workspace if {
+    path := input.args.path
+    is_string(path)
+    parts := split(path, "/")
+    root := split(input.session.workspace, "/")
+    count(parts) > count(root)
+    array.slice(parts, 0, count(root)) == root
+    not unsafe_segment(parts)
+}
+
+unsafe_segment(parts) if {
+    some i, part in parts
+    i > 0
+    part in {"", ".", ".."}
+}
+
+in_domain(address) if {
+    is_string(address)
+    parts := split(lower(address), "@")
+    count(parts) == 2
+    parts[0] != ""
+    parts[1] == lower(input.session.domain)
+}
+\`\`\`
+
+**Pitfalls:**
+- A prompt injection controls the tool name and the arguments, so treat
+  them as untrusted input: exact names, checked types. Who approved what
+  has to come from the host; an \`approved\` field inside \`input.args\`
+  would let the model approve itself.
+- A deny that never fires allows the call, and two shapes of argument
+  stop one firing without an error. \`not f(input.args.path)\` is not
+  true when \`path\` is missing: the missing argument leaves the whole
+  rule undefined, so negate a rule that reads the argument itself. And
+  \`some to in input.args.to\` over a string iterates nothing, so check
+  the type first, as \`recipients_listed\` does. Test each argument
+  absent, null and of the wrong type.
+- Decide on the path the host will actually open, after it resolves
+  symlinks; this policy sees only the string.
+- \`endswith(to, "@acme.com")\` accepts \`eve@evil.com,ceo@acme.com\`.
+  Split the address and compare the domain whole.
+
+---
+
 ## Where these patterns came from
 
 Each is distilled from production policy code, and this server's

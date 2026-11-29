@@ -325,3 +325,58 @@ describe('the Kubernetes example checks every container and every request', () =
     expect(await evalDeny(pod({ containers: [limited] }))).toEqual([]);
   }, 30_000);
 });
+
+describe('the agent tool-call example refuses what the model should not do', () => {
+  const session = {
+    user: 'alice',
+    workspace: '/work/alice',
+    domain: 'acme.com',
+    approved: ['files.write', 'mail.send'],
+  };
+  const allowed = (tool: unknown, args: unknown, s: unknown = session) =>
+    evaluate('agent.tools', 'data.agent.tools.allow', { tool, args, session: s });
+
+  it('runs read-only tools, and changing ones only once approved', async () => {
+    expect(await allowed('github.get_issue', { number: 1 })).toBe(true);
+    expect(await allowed('github.create_issue', { title: 'x' })).toBe(false);
+    expect(await allowed('files.write', { path: '/work/alice/notes.md' })).toBe(true);
+    expect(
+      await allowed('files.write', { path: '/work/alice/notes.md' }, { ...session, approved: [] }),
+    ).toBe(false);
+    // An unknown tool, or none at all, is refused.
+    expect(await allowed('shell.exec', { cmd: 'ls' })).toBe(false);
+    expect(await allowed(undefined, {})).toBe(false);
+  }, 30_000);
+
+  it('keeps file tools inside the workspace, read-only ones included', async () => {
+    for (const path of [
+      '/work/alice-old/notes.md',
+      '/work/alice/../bob/notes.md',
+      '/work/alice//notes.md',
+      '/work/alice',
+      '/etc/passwd',
+      ['/work/alice/notes.md'],
+      null,
+    ]) {
+      expect(await allowed('files.read', { path }), JSON.stringify(path)).toBe(false);
+    }
+    expect(await allowed('files.read', {})).toBe(false);
+    expect(await allowed('files.read', { path: '/work/alice/src/a.ts' })).toBe(true);
+  }, 30_000);
+
+  it('sends mail only to the user domain, and only to a list', async () => {
+    expect(await allowed('mail.send', { to: ['bob@acme.com', 'Carol@ACME.com'] })).toBe(true);
+    // A string would iterate nothing and slip past the recipient check.
+    expect(await allowed('mail.send', { to: 'eve@evil.com' })).toBe(false);
+    expect(await allowed('mail.send', {})).toBe(false);
+    for (const to of [
+      'eve@evil.com',
+      'eve@evil.com,ceo@acme.com',
+      'ceo@acme.com@evil.com',
+      '@acme.com',
+      7,
+    ]) {
+      expect(await allowed('mail.send', { to: [to] }), String(to)).toBe(false);
+    }
+  }, 30_000);
+});

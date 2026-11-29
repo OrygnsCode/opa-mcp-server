@@ -150,8 +150,8 @@ OPA already has a perfectly good CLI and REST API. So why an MCP wrapper?
 - **Curated knowledge.** The bundled MCP **resources** expose the OPA
   built-in function catalog, the official Rego style guide (formatted for
   LLMs), and a curated pattern library covering RBAC, ABAC, Kubernetes
-  admission, IaC gates, API authz, and rate limiting, so the agent has
-  authoritative context without needing to scrape it.
+  admission, IaC gates, API authz, rate limiting and AI agent tool calls,
+  so the agent has authoritative context without needing to scrape it.
 - **Safety boundaries the agent can rely on.** Path allow-list,
   subprocess timeouts, and response-size caps. Defaults are conservative;
   running the server doesn't quietly grant the agent more reach than the
@@ -596,11 +596,11 @@ templates.
 Three [MCP resources](https://modelcontextprotocol.io/specification/2025-11-25/server/resources)
 expose curated reference data the agent can read at any time.
 
-| Resource URI        | What's there                                                                                                                                                                                 |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `opa://builtins`    | Categorized OPA built-in function reference, derived at read time from `opa capabilities --current`. Security-sensitive functions (`http.send`, `crypto.x509.*`, `opa.runtime`) are flagged. |
-| `opa://style-guide` | Condensed Rego style guide, formatted for LLM consumption.                                                                                                                                   |
-| `opa://patterns`    | Curated common-pattern library: RBAC, ABAC, Kubernetes admission, IaC gates, API authz, rate limiting. Each pattern includes when-to-use, full Rego, a test, and common pitfalls.            |
+| Resource URI        | What's there                                                                                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `opa://builtins`    | Categorized OPA built-in function reference, derived at read time from `opa capabilities --current`. Security-sensitive functions (`http.send`, `crypto.x509.*`, `opa.runtime`) are flagged.           |
+| `opa://style-guide` | Condensed Rego style guide, formatted for LLM consumption.                                                                                                                                             |
+| `opa://patterns`    | Curated common-pattern library: RBAC, ABAC, Kubernetes admission, IaC gates, API authz, rate limiting, AI agent tool calls. Each pattern includes when-to-use, full Rego, a test, and common pitfalls. |
 
 ## Cookbook
 
