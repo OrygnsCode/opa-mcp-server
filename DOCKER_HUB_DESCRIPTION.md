@@ -18,17 +18,12 @@ CLI text.
 ## Why use this image
 
 This image is multi-arch (`linux/amd64`, `linux/arm64`), runs as a non-root user, and bundles
-pinned versions of `opa` and `regal` inside the container. No host install of OPA or Regal is
-required.
+pinned versions of `opa`, `regal` and `conftest` inside the container. No host install of OPA,
+Regal or Conftest is required.
 
 That is the main reason to use this image over `npm install -g @orygn/opa-mcp` -- you get a
 self-contained runtime with pinned, digest-checked binaries and no
 version-skew risk.
-
-> **Note on conftest:** The `conftest_*` tools (policy testing for Kubernetes, Terraform, Helm,
-> Dockerfile, and other configuration formats) require the `conftest` binary. It is **not**
-> bundled in this image. To use those tools, either mount a `conftest` binary into the container
-> or extend this image and install it.
 
 ---
 
@@ -74,7 +69,7 @@ All configuration is via environment variables. Every variable is optional.
 | `OPA_MCP_LOG_LEVEL`            | `info`                       | One of `debug`, `info`, `warn`, `error`.                                                                                                                                                                                                                                                               |
 | `OPA_MCP_MAX_RESPONSE_BYTES`   | `100000`                     | Cap on a single tool response.                                                                                                                                                                                                                                                                         |
 | `OPA_MCP_TIMEOUT_MS`           | `30000`                      | Hard timeout for any spawned subprocess.                                                                                                                                                                                                                                                               |
-| `CONFTEST_BINARY`              | `conftest`                   | Path to the conftest binary. Only relevant if you extend this image to include conftest.                                                                                                                                                                                                               |
+| `CONFTEST_BINARY`              | `conftest`                   | Path to the conftest binary. The image ships one on `PATH`.                                                                                                                                                                                                                                            |
 | `OPA_MCP_HTTP_TIMEOUT_MS`      | `15000`                      | Timeout for HTTP requests to the OPA REST API.                                                                                                                                                                                                                                                         |
 | `OPA_MCP_LOG_FILE`             | `<tmpdir>/orygn-opa-mcp.log` | Path the server appends logs to. The server never writes to stdout; that channel is reserved for the MCP protocol.                                                                                                                                                                                     |
 | `OPA_MCP_TELEMETRY`            | `on`                         | `off` turns off the anonymous daily usage report: tool names, error codes and versions, never policies, inputs or paths. `log` writes it to stderr instead of sending it. `DO_NOT_TRACK=1` also turns it off. [What it holds](https://github.com/OrygnsCode/opa-mcp-server/blob/main/docs/privacy.md). |
@@ -107,7 +102,6 @@ inside the container.
   `rego_verify`, `rego_playground_share`
 - **Meta** -- `mcp_server_info`
 - **Conftest** -- `conftest_test`, `conftest_verify`, `conftest_pull`, `conftest_push`
-  _(requires conftest binary -- not bundled; see note above)_
 
 **Three MCP prompts** and **three resources** (built-in function catalog, Rego style guide,
 curated pattern library).
@@ -122,8 +116,8 @@ curated pattern library).
 - Subprocesses run with `shell: false` and a hard timeout.
 - File tools refuse paths outside `OPA_MCP_ALLOWED_PATHS`.
 - `OPA_TOKEN` is never echoed in tool responses or log output.
-- Image is built from the committed Dockerfile; `opa` and `regal` are pinned
-  and checked against their published digests.
+- Image is built from the committed Dockerfile; `opa`, `regal` and `conftest` are
+  pinned and checked against their published digests.
 
 ---
 

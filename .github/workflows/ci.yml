@@ -13,10 +13,9 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # The suites start the real server, which pings the telemetry collector on
-  # startup. CI is not an install: every runner has a fresh home directory and
-  # would mint a new id per job, inflating the install count and spending the
-  # collector's daily write budget on ourselves.
+  # The suites start the real server, which sends usage stats on its first
+  # tool call of the day. CI is not a use, and every runner has a fresh home
+  # directory, so each job would count as a new install.
   OPA_MCP_NO_TELEMETRY: '1'
 
 concurrency:
@@ -121,7 +120,7 @@ jobs:
     env:
       OPA_VERSION: '1.22.4'
       REGAL_VERSION: '0.43.0'
-      CONFTEST_VERSION: '0.70.1'
+      CONFTEST_VERSION: '0.71.1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -162,7 +161,7 @@ jobs:
     env:
       OPA_VERSION: '1.22.4'
       REGAL_VERSION: '0.43.0'
-      CONFTEST_VERSION: '0.70.1'
+      CONFTEST_VERSION: '0.71.1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -215,6 +214,25 @@ jobs:
         working-directory: workers
       - run: npm test
         working-directory: workers
+
+  docker-image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    # The release builds and pushes the image only when a tag lands, so a
+    # broken Dockerfile or a bad binary pin would first fail there. This
+    # builds it for amd64 and runs it the way a client does.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: opa-mcp:ci
+      - run: node scripts/test-docker.mjs opa-mcp:ci
 
   claude-plugin:
     name: Claude plugin (${{ matrix.os }})

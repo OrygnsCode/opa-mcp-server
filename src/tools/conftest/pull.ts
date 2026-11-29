@@ -136,7 +136,14 @@ export function registerConftestPull(server: McpServer, config: Config): void {
         return err(
           'UNKNOWN_ERROR',
           `conftest pull failed with exit code ${result.exitCode}: ${detail}`,
-          { details: { exitCode: result.exitCode, stderr: result.stderr.trim() } },
+          {
+            // conftest fetches Git URLs, github.com ones included, by running
+            // the git command, so a host without it fails every one of them.
+            ...(/git must be available/i.test(detail) && {
+              hint: 'conftest pulls Git URLs with the git command, and the server cannot find git on its PATH. Install git, or pull from an OCI registry (oci://...) instead.',
+            }),
+            details: { exitCode: result.exitCode, stderr: result.stderr.trim() },
+          },
         );
       });
     },

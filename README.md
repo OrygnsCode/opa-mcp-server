@@ -287,8 +287,8 @@ docker run --rm -i \
 ```
 
 The image is multi-arch (`linux/amd64`, `linux/arm64`), bundles pinned
-versions of `opa` and `regal`, and runs as a non-root user. No host
-install of OPA or Regal is required.
+versions of `opa`, `regal` and `conftest`, and runs as a non-root user.
+No host install of OPA, Regal or Conftest is required.
 
 ### ⚠ If every tool call returns `OPA_BINARY_NOT_FOUND`
 
@@ -296,9 +296,8 @@ The npm package carries its own `opa` for the five platforms it is built
 for, so a client `PATH` without `opa` on it does not matter there. The MCPB
 has no bundled copy, and on any other platform neither does npm: then the
 server boots but every tool call returns `OPA_BINARY_NOT_FOUND`. Neither the
-npm package nor the MCPB bundles `regal` or `conftest`, and the Docker image
-ships `regal` but not `conftest`, so their tools need a `PATH` entry or an
-explicit path either way.
+npm package nor the MCPB bundles `regal` or `conftest`, so their tools need
+a `PATH` entry or an explicit path there.
 
 **Fix:** add `OPA_BINARY` and `REGAL_BINARY` env entries to your client
 config with the absolute path to each binary. Find the real paths with:
@@ -311,8 +310,8 @@ which opa && which regal                                    # macOS / Linux
 Get-Command opa, regal | Select-Object Source              # Windows
 ```
 
-This does not affect the **Docker** install path, which ships `opa` and
-`regal` in the image and bypasses `PATH` entirely. The **MCPB** bundle
+This does not affect the **Docker** install path, which ships `opa`,
+`regal` and `conftest` in the image and bypasses `PATH` entirely. The **MCPB** bundle
 carries neither, and unlike the npm install has no bundled fallback: set
 `OPA_BINARY` or put `opa` on `PATH`.
 See [Troubleshooting](#troubleshooting) for full detail.
