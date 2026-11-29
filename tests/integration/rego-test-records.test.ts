@@ -142,6 +142,36 @@ describe('rego_test counts a test OPA could not evaluate', () => {
   }, 30_000);
 });
 
+describe('rego_test with strictBuiltinErrors', () => {
+  // test_deny_low passes without the flag: to_number("ten") errors, allow is
+  // undefined, so deny holds. The pass says nothing about the limit check.
+  const POLICY =
+    'package sbe\n\nlimit := to_number(input.limit)\n\nallow if limit > 10\n\ndeny if not allow\n';
+  const TESTS =
+    'package sbe_test\n\nimport data.sbe\n\ntest_deny_low if sbe.deny with input as {"limit": "ten"}\n\ntest_allow_high if sbe.allow with input as {"limit": "20"}\n';
+
+  it('reports a test that passed only because a built-in errored, or says the OPA is too old', async () => {
+    const dir = join(workDir, 'strict-builtins');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'p.rego'), POLICY);
+    await writeFile(join(dir, 'p_test.rego'), TESTS);
+
+    const lax = await runTest({ paths: [dir] });
+    expect(lax.data).toMatchObject({ total: 2, passed: 2, errored: 0 });
+
+    const strict = await runTest({ paths: [dir], strictBuiltinErrors: true });
+    if (!strict.ok) {
+      // opa test gained the flag in OPA 1.23.
+      expect(strict.error?.code).toBe('OPA_VERSION_UNSUPPORTED');
+      return;
+    }
+    expect(strict.data).toMatchObject({ total: 2, passed: 1, errored: 1 });
+    const errored = strict.data!.results.find((r) => r.name === 'test_deny_low');
+    expect(errored?.error?.code).toBe('eval_builtin_error');
+    expect(errored?.error?.message).toMatch(/to_number/);
+  }, 30_000);
+});
+
 describe('rego_test_multiroot counts errored tests across roots', () => {
   it('aggregates errored separately from passed', async () => {
     const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {

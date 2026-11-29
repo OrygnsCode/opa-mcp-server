@@ -35,6 +35,11 @@ not part of the public surface and may change in minor releases.
 - `conftest_test` takes the `codeowners` parser for CODEOWNERS files, new in
   conftest 0.71. An older conftest's "unknown parser" now comes back as
   `INVALID_INPUT` saying so, not `UNKNOWN_ERROR`.
+- `rego_test` and `rego_test_multiroot` take `strictBuiltinErrors`, OPA 1.23's
+  `--strict-builtin-errors`: a test stops at its first built-in error and is
+  reported as errored. Without it, `to_number("ten")` leaves a rule undefined,
+  and a test expecting a deny passes for that reason alone. An earlier OPA
+  returns `OPA_VERSION_UNSUPPORTED`.
 - The Docker image ships Conftest 0.71.1 and git, so the four `conftest_*`
   tools work there without extending the image. The image grows by about
   115 MB uncompressed.

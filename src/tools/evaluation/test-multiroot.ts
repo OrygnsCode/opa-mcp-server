@@ -34,7 +34,12 @@ import {
 import { mentionsPreV1, PRE_V1_HINT, v0CompatibleField } from '../_rego-version.js';
 import type { SpawnResult } from '../../lib/subprocess.js';
 import type { ToolErrorCode } from '../../types.js';
-import type { CoverageReport, TestRecord } from './test.js';
+import {
+  STRICT_BUILTIN_ERRORS_DESCRIPTION,
+  strictBuiltinErrorsUnsupported,
+  type CoverageReport,
+  type TestRecord,
+} from './test.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -216,6 +221,7 @@ const RegoTestMultirootInput = {
       'Include local variable bindings in trace output (`--var-values`). Only useful with `verbose: true`.',
     ),
   v0Compatible: v0CompatibleField,
+  strictBuiltinErrors: z.boolean().optional().describe(STRICT_BUILTIN_ERRORS_DESCRIPTION),
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -476,6 +482,7 @@ export function registerRegoTestMultiroot(server: McpServer, config: Config): vo
         threshold,
         varValues,
         v0Compatible,
+        strictBuiltinErrors,
       },
       { signal },
     ) => {
@@ -589,7 +596,7 @@ export function registerRegoTestMultiroot(server: McpServer, config: Config): vo
           const paths = [root.path, ...root.include];
 
           const result = await opa.test(
-            { paths, verbose, runPattern, varValues, v0Compatible },
+            { paths, verbose, runPattern, varValues, v0Compatible, strictBuiltinErrors },
             signal,
           );
 
@@ -605,6 +612,9 @@ export function registerRegoTestMultiroot(server: McpServer, config: Config): vo
           // added next. Cancellation is handled above, so it never reaches here.
           const failure = mapSubprocessFailure(result, 'opa');
           if (failure) return failure;
+          // The same opa runs every root, so a missing flag fails them all.
+          const tooOld = strictBuiltinErrorsUnsupported(result.stderr);
+          if (tooOld) return tooOld;
 
           let outcome = processRootOutput(result, v0Compatible);
 
@@ -616,7 +626,7 @@ export function registerRegoTestMultiroot(server: McpServer, config: Config): vo
               outcome = { ...outcome, note: COVERAGE_SKIPPED };
             } else {
               const coverageRun = await opa.test(
-                { paths, coverage: true, runPattern, threshold, v0Compatible },
+                { paths, coverage: true, runPattern, threshold, v0Compatible, strictBuiltinErrors },
                 signal,
               );
               if (coverageRun.aborted) {
