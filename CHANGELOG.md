@@ -26,6 +26,9 @@ not part of the public surface and may change in minor releases.
   `opa_bundle_sign` and `conftest_pull` report a folder they cannot write with
   this code. It came back as `INVALID_REGO`, `INVALID_BUNDLE` or
   `UNKNOWN_ERROR`, which pointed the client at a policy that was fine.
+- The Docker image ships Conftest 0.71.1 and git, so the four `conftest_*`
+  tools work there without extending the image. The image grows by about
+  115 MB uncompressed.
 
 ### Fixed
 
@@ -39,6 +42,8 @@ not part of the public surface and may change in minor releases.
 - In the Docker image, the errors for an OPA URL on localhost and for a path
   under an allowed folder that nothing is mounted at say what to do in a
   container, and `mcp_server_info` says how to turn usage stats off there.
+- `conftest_pull` says to install git, or use an `oci://` URL, when conftest
+  cannot fetch a Git URL because git is missing.
 
 ## [0.11.2] - 2026-11-28
 

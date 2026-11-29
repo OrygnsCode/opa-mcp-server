@@ -26,13 +26,14 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 # ----------------------------------------------------------------------
-# OPA + Regal binary stage
+# OPA, Regal and Conftest binary stage
 # ----------------------------------------------------------------------
 # Pinned versions. Bumped via Dependabot or manual PR.
 FROM alpine:3.24 AS binaries
 
 ARG OPA_VERSION=1.22.4
 ARG REGAL_VERSION=0.43.0
+ARG CONFTEST_VERSION=0.71.1
 ARG TARGETARCH
 
 RUN apk add --no-cache curl ca-certificates
@@ -70,6 +71,24 @@ RUN set -eux; \
     chmod +x /usr/local/bin/regal; \
     /usr/local/bin/regal version
 
+# Conftest, checked against the release's checksums.txt. The digest covers the
+# archive, so it is checked before the binary is unpacked.
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) CONFTEST_ASSET="conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"; \
+             CONFTEST_SHA256="c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985" ;; \
+      arm64) CONFTEST_ASSET="conftest_${CONFTEST_VERSION}_Linux_arm64.tar.gz"; \
+             CONFTEST_SHA256="218c682e110ae7e826dc14a746a6f9b43eb782643dbe730b771fd305634e3f47" ;; \
+      *) echo "Unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/conftest.tar.gz \
+      "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/${CONFTEST_ASSET}"; \
+    echo "${CONFTEST_SHA256}  /tmp/conftest.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/conftest.tar.gz -C /usr/local/bin conftest; \
+    rm /tmp/conftest.tar.gz; \
+    chmod +x /usr/local/bin/conftest; \
+    /usr/local/bin/conftest --version
+
 # ----------------------------------------------------------------------
 # Runtime stage: minimal Node + bundled binaries
 # ----------------------------------------------------------------------
@@ -87,6 +106,9 @@ LABEL org.opencontainers.image.vendor="Orygn LLC"
 # the OCI entry in server.json with HTTP 400.
 LABEL io.modelcontextprotocol.server.name="io.github.OrygnsCode/opa-mcp"
 
+# conftest pull fetches Git URLs, github.com ones included, by running git.
+RUN apk add --no-cache git
+
 # Run as non-root.
 RUN addgroup -g 1001 -S app && adduser -u 1001 -S app -G app
 
@@ -97,6 +119,7 @@ COPY --from=build --chown=app:app /app/node_modules ./node_modules
 COPY --from=build --chown=app:app /app/package.json ./
 COPY --from=binaries /usr/local/bin/opa /usr/local/bin/opa
 COPY --from=binaries /usr/local/bin/regal /usr/local/bin/regal
+COPY --from=binaries /usr/local/bin/conftest /usr/local/bin/conftest
 
 USER app
 

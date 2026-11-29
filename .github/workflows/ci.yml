@@ -121,7 +121,7 @@ jobs:
     env:
       OPA_VERSION: '1.22.4'
       REGAL_VERSION: '0.43.0'
-      CONFTEST_VERSION: '0.70.1'
+      CONFTEST_VERSION: '0.71.1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -162,7 +162,7 @@ jobs:
     env:
       OPA_VERSION: '1.22.4'
       REGAL_VERSION: '0.43.0'
-      CONFTEST_VERSION: '0.70.1'
+      CONFTEST_VERSION: '0.71.1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

@@ -1081,6 +1081,28 @@ describe('conftest_pull', () => {
 
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
     expect(env.error?.message).toMatch(/exit code 1/);
+    expect(env.error?.hint).toBeUndefined();
+  });
+
+  it('says git is missing when conftest cannot fetch a Git URL without it', async () => {
+    // The text conftest 0.71.1 prints for a github.com URL on a host without git.
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(
+        1,
+        "Error: download policies: client get: error downloading 'https://github.com/org/repo.git': git must be available and on the PATH",
+      ),
+    );
+
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    const env = await callTool(server, 'conftest_pull', {
+      url: 'github.com/org/repo//policy',
+      policy: policyDir,
+    });
+
+    expect(env.error?.code).toBe('UNKNOWN_ERROR');
+    expect(env.error?.hint).toMatch(/Install git/);
+    expect(env.error?.hint).toMatch(/oci:\/\//);
   });
 
   it('maps timeout to TIMEOUT', async () => {
