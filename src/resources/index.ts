@@ -4,7 +4,7 @@
  * - opa://builtins      -- derived at read-time from `opa capabilities`.
  * - opa://style-guide   -- curated Rego style guide content.
  * - opa://patterns      -- pattern library: RBAC, ABAC, K8s admission,
- *                         IaC gates, API authz, rate limiting.
+ *                         IaC gates, API authz, rate limiting, agent tool calls.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -148,7 +148,7 @@ export function registerResources(server: McpServer, config: Config): void {
     {
       title: 'Rego pattern library',
       description:
-        'Curated Rego patterns: RBAC, ABAC, Kubernetes admission, IaC gates, API authorization, rate limiting. Each pattern includes when to use it, a full working example, a test, and common pitfalls.',
+        'Curated Rego patterns: RBAC, ABAC, Kubernetes admission, IaC gates, API authorization, rate limiting, AI agent tool calls. Each pattern includes when to use it, a full working example, a test, and common pitfalls.',
       mimeType: 'text/markdown',
     },
     (uri) =>

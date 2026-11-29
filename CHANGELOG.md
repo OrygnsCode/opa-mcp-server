@@ -40,6 +40,10 @@ not part of the public surface and may change in minor releases.
   reported as errored. Without it, `to_number("ten")` leaves a rule undefined,
   and a test expecting a deny passes for that reason alone. An earlier OPA
   returns `OPA_VERSION_UNSUPPORTED`.
+- `opa://patterns` has a pattern for AI agent tool calls: read-only tools
+  run, changing ones need the user's approval, file tools stay inside the
+  workspace and mail goes only to the user's domain. Its pitfalls cover two
+  ways a deny silently never fires on a missing or mistyped argument.
 - The Docker image ships Conftest 0.71.1 and git, so the four `conftest_*`
   tools work there without extending the image. The image grows by about
   115 MB uncompressed.
