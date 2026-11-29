@@ -15,9 +15,11 @@ and \`some ... in\` keywords without an import. \`import rego.v1\` is
 accepted and changes nothing on OPA 1.x; it is only needed to write v1
 syntax for OPA 0.59 to 0.69.
 
-Two places are not v1 by default: a Gatekeeper ConstraintTemplate's
-\`rego:\` field is Rego v0, and so are policies written for OPA before
-1.0. Convert those with \`opa fmt --v0-v1\` (or \`rego_migrate_v1\`).
+Two places are not v1 by default. Policies written for OPA before 1.0 are
+v0: convert them with \`opa fmt --v0-v1\` (or \`rego_migrate_v1\`). And
+Gatekeeper reads a ConstraintTemplate's \`rego:\` field as v0, so
+converting it in place breaks the template; Gatekeeper 3.19 and later take
+v1 under \`code[].source\` with \`version: "v1"\` instead.
 
 ## Write rules that fail closed
 
