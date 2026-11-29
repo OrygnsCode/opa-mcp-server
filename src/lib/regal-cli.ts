@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import type { Config } from '../config.js';
+import { usableCwd } from './opa-paths.js';
 import { runBinary, type SpawnResult } from './subprocess.js';
 
 /**
@@ -111,7 +112,9 @@ export class RegalCli {
         return undefined;
       }
     }
-    return dirs.size === 1 ? [...dirs][0] : undefined;
+    // Config discovery walks up from here, so an ancestor Windows can run a
+    // child in still finds a project config above the targets.
+    return dirs.size === 1 ? usableCwd([...dirs][0]!) : undefined;
   }
 
   /**

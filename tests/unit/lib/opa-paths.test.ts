@@ -12,7 +12,11 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { rewriteLoadPaths, spellRelativeToCommonDirectory } from '../../../src/lib/opa-paths.js';
+import {
+  rewriteLoadPaths,
+  spellRelativeToCommonDirectory,
+  usableCwd,
+} from '../../../src/lib/opa-paths.js';
 
 const WINDOWS = process.platform === 'win32';
 
@@ -213,5 +217,27 @@ describe('spellRelativeToCommonDirectory', () => {
     const out = spellRelativeToCommonDirectory([workDir, other]);
     expect(out.conflict?.drives).toHaveLength(2);
     expect(out.cwd).toBeUndefined();
+  });
+});
+
+describe('usableCwd', () => {
+  // Windows will not start a child in a folder of 259 characters or more, and
+  // Node reports that as ENOENT, which read as a missing opa binary.
+  it.runIf(WINDOWS)('climbs to the nearest ancestor Windows can run a child in', () => {
+    let deep = 'C:\\work';
+    while (deep.length <= 300) deep = join(deep, 'segment_xxxxxxxxxxxx');
+    const cwd = usableCwd(deep);
+    expect(cwd.length).toBeLessThanOrEqual(258);
+    expect(join(cwd, 'segment_xxxxxxxxxxxx').length).toBeGreaterThan(258);
+    expect(deep.startsWith(cwd)).toBe(true);
+  });
+
+  it('keeps a folder short enough to use', () => {
+    expect(usableCwd(workDir)).toBe(workDir);
+  });
+
+  it.runIf(!WINDOWS)('never changes a folder elsewhere', () => {
+    const deep = '/work/' + 'segment_xxxxxxxxxxxx/'.repeat(20);
+    expect(usableCwd(deep)).toBe(deep);
   });
 });

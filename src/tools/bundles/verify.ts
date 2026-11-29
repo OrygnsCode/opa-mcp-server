@@ -9,7 +9,7 @@
  * wrong key from a tampered file.
  */
 import { realpath, stat } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { dirname, relative } from 'node:path';
 import { z } from 'zod';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -18,6 +18,7 @@ import type { Config } from '../../config.js';
 import { classifyVerificationFailure, DELTA_BUNDLE_FAILURE } from '../../lib/bundle-signatures.js';
 import { err, ok } from '../../lib/errors.js';
 import { OpaCli, type BundleVerifyInput } from '../../lib/opa-cli.js';
+import { usableCwd } from '../../lib/opa-paths.js';
 import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
 import { opaWarnings, rerootedAt } from './_warnings.js';
 
@@ -104,11 +105,12 @@ export function registerOpaBundleVerify(server: McpServer, config: Config): void
         const realBundle = await realpath(resolvedBundle!);
         const isDirectory = (await stat(realBundle)).isDirectory();
 
+        const cwd = usableCwd(dirname(realBundle));
         const verifyInput: BundleVerifyInput = {
-          bundle: isDirectory ? basename(realBundle) : realBundle,
+          bundle: isDirectory ? relative(cwd, realBundle) : realBundle,
           verificationKey: resolvedKey!,
         };
-        if (isDirectory) verifyInput.cwd = dirname(realBundle);
+        if (isDirectory) verifyInput.cwd = cwd;
         if (input.verificationKeyId !== undefined) {
           verifyInput.verificationKeyId = input.verificationKeyId;
         }
