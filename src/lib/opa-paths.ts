@@ -169,8 +169,11 @@ function isDirectory(path: string): boolean {
  * through. Handed absolute paths, it wrote the builder's directory layout,
  * home directory and user name into the archive, where they become the policy
  * ids on every server that loads it, and two machines built different archives
- * from the same files. A directory is its own anchor, so a lone bundle
- * directory becomes `.`; a file is anchored at the directory holding it.
+ * from the same files. Each path is anchored at the folder holding it, so a
+ * lone folder goes by its own name from its parent, as `opa sign` and the
+ * verify path already pass one. Passed as `.` instead, a folder matched an
+ * ignore pattern of `.*`, which then dropped every file, and OPA 1.22 did
+ * not find the signature of a signed folder loaded that way.
  *
  * Every path is respelled or none is: a relative path would resolve against
  * the new working directory. Paths that do not exist, UNC paths, and a path
@@ -186,7 +189,7 @@ export function spellRelativeToCommonDirectory(paths: readonly string[]): Relati
   const drives = [...new Set(paths.map((p) => parse(p).root.toLowerCase()))];
   if (drives.length > 1) return { ...unchanged, conflict: { drives } };
 
-  const cwd = commonAncestor(paths.map((p) => (isDirectory(p) ? p : dirname(p))));
+  const cwd = commonAncestor(paths.map((p) => dirname(p)));
   if (cwd === undefined || !isDirectory(cwd)) return unchanged;
 
   const spelled: string[] = [];

@@ -776,6 +776,19 @@ describe('opa_compile_query with a data filter target', () => {
     expect(body.options.targetDialects).toEqual(['ucast+prisma', 'sql+postgresql']);
   });
 
+  it('says a multitarget filter matches nothing when OPA returns an empty result', async () => {
+    // What OPA 1.23 answers: {"result": {}}, not a missing result.
+    fetchMock.mockResolvedValueOnce(filterResponse('multitarget', { result: {} }));
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const env = await callTool(server, 'opa_compile_query', {
+      target: 'multitarget',
+      path: 'filters/include',
+      dialects: ['sql+postgresql', 'ucast+all'],
+    });
+    expect(env.data).toEqual({ target: 'multitarget', matchesNothing: true });
+  });
+
   it('says when OPA returned no filter, which is no matching row or no rule', async () => {
     fetchMock.mockResolvedValueOnce(filterResponse('sql.mysql', {}));
     const server = makeServer();

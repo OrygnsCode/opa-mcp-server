@@ -790,9 +790,42 @@ describe('bundle roots against the real opa', () => {
       const env = await build({ paths: [dir], output, bundle });
       expect(env.ok, JSON.stringify(env.error)).toBe(true);
       const names = (await tarGzFileNames(output)).map((n) => n.replace(/\\/g, '/'));
-      expect(names, names.join(', ')).toContain('/policy.rego');
+      // By the folder's name, or relative to the bundle root on OPA 1.23 in
+      // bundle mode; never through the folders above it.
+      const expected =
+        bundle && rootRelativeNames() ? '/policy.rego' : `/${basename(dir)}/policy.rego`;
+      expect(names, names.join(', ')).toContain(expected);
       expect(names.join('\n')).not.toContain(basename(workDir));
     }
+  });
+
+  it('keeps a folder whose files an ignore pattern of .* does not match', async () => {
+    const dir = await makeBundle();
+    const output = join(workDir, `ignored-${bundleCounter++}.tar.gz`);
+    const env = await build({ paths: [dir], output, bundle: true, ignore: ['.*'] });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    const names = (await tarGzFileNames(output)).join('\n');
+    expect(names).toMatch(/policy\.rego/);
+  });
+
+  it('builds the folder a link points at, not an empty bundle', async (ctx) => {
+    const dir = await makeBundle();
+    const link = join(workDir, `link-${bundleCounter++}`);
+    if (!(await linkDirectory(link, dir))) {
+      ctx.skip();
+      return;
+    }
+    const output = join(workDir, `linked-${bundleCounter++}.tar.gz`);
+    const env = await build({ paths: [link], output, bundle: true });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect((await tarGzFileNames(output)).join('\n')).toMatch(/policy\.rego/);
+  });
+
+  it('re-verifies a single signed folder during a build', async () => {
+    const dir = await makeSignedBundle();
+    const output = join(workDir, `reverified-${bundleCounter++}.tar.gz`);
+    const env = await build({ paths: [dir], output, verificationKey: keys.rsaPublic });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
   });
 
   it('refuses to sign a directory OPA 1.23 roots at a nested .manifest', async (ctx) => {

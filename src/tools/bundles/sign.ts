@@ -17,7 +17,11 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { Config } from '../../config.js';
-import { isKeyOrAlgorithmError, readSignaturesSummary } from '../../lib/bundle-signatures.js';
+import {
+  DELTA_BUNDLE_FAILURE,
+  isKeyOrAlgorithmError,
+  readSignaturesSummary,
+} from '../../lib/bundle-signatures.js';
 import { err, ok } from '../../lib/errors.js';
 import { OpaCli, type SignInput } from '../../lib/opa-cli.js';
 import {
@@ -86,6 +90,16 @@ async function lstatOrUndefined(path: string): Promise<Stats | undefined> {
   }
 }
 
+/** Does the folder hold a patch.json with operations at its root? */
+async function isDeltaBundle(dir: string): Promise<boolean> {
+  try {
+    const patch = JSON.parse(await readFile(join(dir, 'patch.json'), 'utf8')) as { data?: unknown };
+    return Array.isArray(patch.data) && patch.data.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function registerOpaBundleSign(server: McpServer, config: Config): void {
   const opa = new OpaCli(config);
 
@@ -133,6 +147,20 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
             {
               hint: 'Build a signed archive with opa_bundle_build and signingKey, or sign the directory and build the archive from it.',
               details: { bundle: input.bundle },
+            },
+          );
+        }
+        // A delta bundle carries data patches and cannot be signed: opa signed
+        // one and reported success, and verifying it then failed. OPA counts a
+        // bundle as delta only when its patch.json holds operations; an empty
+        // one, or one opa cannot read, is left to opa.
+        if (await isDeltaBundle(realBundle)) {
+          return err(
+            'INVALID_BUNDLE',
+            'The folder is a delta bundle (it holds a patch.json), which cannot be signed.',
+            {
+              hint: DELTA_BUNDLE_FAILURE.hint,
+              details: { bundle: input.bundle, reason: DELTA_BUNDLE_FAILURE.reason },
             },
           );
         }

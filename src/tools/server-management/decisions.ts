@@ -288,7 +288,16 @@ async function compileFilter(
       headers: { Accept: `application/vnd.opa.${target}+json` },
       signal,
     });
-    if (data.result === undefined) return ok<CompileFilterOutput>({ target, matchesNothing: true });
+    // A multitarget answer for a filter that matches nothing is an empty
+    // result, not a missing one; read as a per-dialect query of undefined, it
+    // could pass for the empty SQL query, which matches every row.
+    const empty =
+      data.result === undefined ||
+      (target === 'multitarget' &&
+        typeof data.result === 'object' &&
+        data.result !== null &&
+        Object.keys(data.result).length === 0);
+    if (empty) return ok<CompileFilterOutput>({ target, matchesNothing: true });
     return ok<CompileFilterOutput>({ target, result: data.result });
   } catch (e) {
     if (e instanceof OpaHttpError && e.status === 400) {

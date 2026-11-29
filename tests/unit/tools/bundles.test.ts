@@ -162,8 +162,9 @@ describe('opa_bundle_build', () => {
       output: outputBundle,
     });
     const lone = mockRun.mock.calls[0]![1];
-    expect(lone.args.slice(lone.args.indexOf('--') + 1)).toEqual(['.']);
-    expect(lone.cwd).toBe(fixturePath('policies', 'valid'));
+    // By name from its parent: as `.`, an ignore pattern of `.*` dropped it.
+    expect(lone.args.slice(lone.args.indexOf('--') + 1)).toEqual(['valid']);
+    expect(lone.cwd).toBe(fixturePath('policies'));
 
     mockRun.mockResolvedValueOnce(spawnSuccess(''));
     await callTool(server, 'opa_bundle_build', {
@@ -676,6 +677,21 @@ describe('opa_bundle_sign', () => {
     });
     expect(env.error?.code).toBe('INVALID_BUNDLE');
     expect(await readFile(signatures, 'utf8')).toBe('{"signatures":["earlier"]}');
+  });
+
+  // opa signs one and reports success; verifying it then fails.
+  it('refuses a delta bundle without running opa', async () => {
+    await writeFile(
+      join(bundleDir, 'patch.json'),
+      '{"data":[{"op":"upsert","path":"/x","value":1}]}',
+    );
+    const env = await callTool(serverWithWorkDir(), 'opa_bundle_sign', {
+      bundle: bundleDir,
+      signingKey,
+    });
+    expect(env.error?.code).toBe('INVALID_BUNDLE');
+    expect((env.error?.details as { reason: string }).reason).toBe('delta_bundle');
+    expect(mockRun).not.toHaveBeenCalled();
   });
 
   it('refuses an archive without running opa, pointing at opa_bundle_build', async () => {
