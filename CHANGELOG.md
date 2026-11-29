@@ -55,13 +55,15 @@ not part of the public surface and may change in minor releases.
   `${user_config.…}`: `rego_playground_share` sent it to GitHub as a token, and
   an unset `OPA_TOKEN` went to OPA as one.
 - `opa_bundle_build` wrote the absolute path of every module into the bundle
-  on Linux and macOS, and in the Docker image, because opa names a module by
-  the path it was loaded through. A bundle built from
-  `/home/alice/acme/policies` carried that path, user name included, to every
-  server that loaded it, where it became the policy id, and two machines built
-  different archives from the same files. The paths now go to opa relative to
-  the folder holding them all, on every platform. Rebuild a bundle to drop the
-  path from it.
+  on Linux, macOS and in the Docker image, and on Windows for a `.rego` file
+  given by path, because opa names a module by the path it was loaded
+  through. A bundle built from `/home/alice/acme/policies` carried that path,
+  user name included, to every server that loaded it, where it became the
+  policy id, and two machines built different archives from the same files.
+  The paths now go to opa relative to the folder holding them all, on every
+  platform, so a module is named by its place under that folder: a folder
+  `policies` built on Windows held `policies/authz.rego` and now holds
+  `authz.rego`. Rebuild a bundle to drop the old path from it.
 - `opa_bundle_build` with `verificationKey` reported a failed signature check
   as `INVALID_REGO`. It now returns `INVALID_BUNDLE` with `details.reason`, as
   `opa_bundle_verify` does, and so does a bundle laid out in a way opa refuses.
