@@ -31,8 +31,9 @@ Suggested package: ${packageName}
 Workflow:
 1. Pin down the input and the decision.
    - What does \`input\` look like? Ask the user, or find an example.
-   - Where will it run? OPA 1.x and conftest take Rego v1; a Gatekeeper
-     ConstraintTemplate \`rego:\` field is Rego v0.
+   - Where will it run? OPA 1.x and conftest take Rego v1. Gatekeeper reads
+     a ConstraintTemplate's \`rego:\` field as Rego v0, and takes v1 only
+     under \`code[].source\` with \`version: "v1"\` (Gatekeeper 3.19 and later).
    - Is the decision a boolean (\`allow\`) or a set (\`deny\`)?
 2. For every field a rule reads, decide what a missing, null or
    wrong-typed value must do, and write the rule so that happens: start
