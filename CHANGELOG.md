@@ -117,6 +117,11 @@ These affect every earlier version.
 - `opa_bundle_build` with `verificationKey` reported a failed signature check
   as `INVALID_REGO`. It now returns `INVALID_BUNDLE` with `details.reason`, as
   `opa_bundle_verify` does, and so does a bundle laid out in a way opa refuses.
+- On Windows, a policy folder whose path ran past 258 characters returned
+  `OPA_BINARY_NOT_FOUND`, `REGAL_NOT_FOUND` or `CONFTEST_NOT_FOUND` from
+  every tool that reads it, since Windows will not start a program in such a
+  folder. The tools now run from the nearest folder above it that Windows
+  accepts, so a file name in their output starts there.
 
 ### Changed
 

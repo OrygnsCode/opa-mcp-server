@@ -18,10 +18,10 @@
  */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 import type { Config } from '../config.js';
-import { rewriteLoadPaths } from './opa-paths.js';
+import { rewriteLoadPaths, usableCwd } from './opa-paths.js';
 import { runBinary, type SpawnResult } from './subprocess.js';
 
 // ─── Shared output types ──────────────────────────────────────────────────────
@@ -278,8 +278,10 @@ function relativeToParent(
   policy: string | undefined,
 ): { parent: string; name: string } | undefined {
   if (!policy) return undefined;
-  const parent = dirname(policy);
-  const name = basename(policy);
+  // The nearest ancestor Windows can run a child in, when the parent's path
+  // is too long for a working directory.
+  const parent = usableCwd(dirname(policy));
+  const name = relative(parent, policy);
   // A root such as `C:\\` or `/` has nothing to descend into.
   if (name.length === 0 || parent === policy) return undefined;
   return { parent, name };

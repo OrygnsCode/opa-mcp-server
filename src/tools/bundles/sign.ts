@@ -11,7 +11,7 @@
  */
 import type { Stats } from 'node:fs';
 import { lstat, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { z } from 'zod';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -24,6 +24,7 @@ import {
 } from '../../lib/bundle-signatures.js';
 import { err, ok } from '../../lib/errors.js';
 import { OpaCli, type SignInput } from '../../lib/opa-cli.js';
+import { usableCwd } from '../../lib/opa-paths.js';
 import {
   mapSubprocessFailure,
   notWritableFailure,
@@ -183,11 +184,14 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
         const previous = before ? await readFile(signaturesPath) : undefined;
         const startedAt = Date.now();
 
+        // By name from its parent, or from the nearest ancestor Windows can
+        // run a child in when the parent's path is too long.
+        const cwd = usableCwd(dirname(realBundle));
         const signInput: SignInput = {
-          bundle: basename(realBundle),
+          bundle: relative(cwd, realBundle),
           signingKey: resolvedKey!,
           outputDir,
-          cwd: dirname(realBundle),
+          cwd,
         };
         if (input.signingAlg !== undefined) signInput.signingAlg = input.signingAlg;
         if (resolvedClaims !== undefined) signInput.claimsFile = resolvedClaims;

@@ -121,8 +121,9 @@ export function rewriteLoadPaths(
   // The ancestor is taken over the containing directories, never the paths
   // themselves: the ancestor of a single file would be that file, and a file
   // cannot be a working directory.
-  const cwd = commonAncestor(anchors.map(dirname));
-  if (cwd === undefined || !existsSync(cwd)) return { args };
+  const ancestor = commonAncestor(anchors.map(dirname));
+  if (ancestor === undefined || !existsSync(ancestor)) return { args };
+  const cwd = usableCwd(ancestor);
 
   if (options.respell === false) return { args, cwd };
 
@@ -189,8 +190,9 @@ export function spellRelativeToCommonDirectory(paths: readonly string[]): Relati
   const drives = [...new Set(paths.map((p) => parse(p).root.toLowerCase()))];
   if (drives.length > 1) return { ...unchanged, conflict: { drives } };
 
-  const cwd = commonAncestor(paths.map((p) => dirname(p)));
-  if (cwd === undefined || !isDirectory(cwd)) return unchanged;
+  const ancestor = commonAncestor(paths.map((p) => dirname(p)));
+  if (ancestor === undefined || !isDirectory(ancestor)) return unchanged;
+  const cwd = usableCwd(ancestor);
 
   const spelled: string[] = [];
   for (const p of paths) {
@@ -201,4 +203,27 @@ export function spellRelativeToCommonDirectory(paths: readonly string[]): Relati
     spelled.push(rel === '' ? '.' : rel);
   }
   return { paths: spelled, cwd };
+}
+
+/**
+ * Windows refuses a working directory of 259 characters or more: the child
+ * never starts, and Node reports that as ENOENT, which reads as a missing
+ * binary. Measured: 258 works, 259 does not.
+ */
+const MAX_WINDOWS_CWD = 258;
+
+/**
+ * `dir`, or on Windows its nearest ancestor short enough to run a child in.
+ * A path given relative to the result is longer but still opens: the limit
+ * is on the working directory, not on the paths the child is handed.
+ */
+export function usableCwd(dir: string): string {
+  if (process.platform !== 'win32') return dir;
+  let current = dir;
+  while (current.length > MAX_WINDOWS_CWD) {
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return current;
 }
