@@ -27,6 +27,9 @@ import {
 import type { ToolEnvelope } from '../../types.js';
 import { mentionsPreV1, PRE_V1_HINT, v0CompatibleField } from '../_rego-version.js';
 
+export const STRICT_BUILTIN_ERRORS_DESCRIPTION =
+  'Report a test as errored at its first built-in function error (`--strict-builtin-errors`, OPA 1.23 and later). Without it an erroring built-in, such as `to_number("ten")`, leaves its rule undefined, so a test that expects a deny can pass for that reason alone.';
+
 const RegoTestInput = {
   paths: z
     .array(z.string())
@@ -101,6 +104,7 @@ const RegoTestInput = {
     .optional()
     .describe('Opt in to OPA v1.0-compatible behaviors (`--v1-compatible`).'),
   v0Compatible: v0CompatibleField,
+  strictBuiltinErrors: z.boolean().optional().describe(STRICT_BUILTIN_ERRORS_DESCRIPTION),
 };
 
 export interface TestRecord {
@@ -246,6 +250,7 @@ export function registerRegoTest(server: McpServer, config: Config): void {
         explain,
         v1Compatible,
         v0Compatible,
+        strictBuiltinErrors,
       },
       { signal },
     ) => {
@@ -273,6 +278,7 @@ export function registerRegoTest(server: McpServer, config: Config): void {
             timeout,
             v1Compatible,
             v0Compatible,
+            strictBuiltinErrors,
           };
 
           const result = await opa.test(
@@ -282,6 +288,8 @@ export function registerRegoTest(server: McpServer, config: Config): void {
 
           const subprocessFailure = mapSubprocessFailure(result, 'opa');
           if (subprocessFailure) return subprocessFailure;
+          const tooOld = strictBuiltinErrorsUnsupported(result.stderr);
+          if (tooOld) return tooOld;
 
           const tested = handleTestRecordsMode(
             result.stdout,
@@ -362,6 +370,19 @@ export const shrinkTraces: Shrink<RegoTestOutput> = (data, fits) => {
   });
   return candidate;
 };
+
+/** An opa before 1.23, asked for `--strict-builtin-errors` on `opa test`. */
+export function strictBuiltinErrorsUnsupported(stderr: string): ToolEnvelope<never> | undefined {
+  if (!/unknown flag: --strict-builtin-errors/.test(stderr)) return undefined;
+  return err(
+    'OPA_VERSION_UNSUPPORTED',
+    '`strictBuiltinErrors` needs OPA 1.23 or later for opa test, and this opa does not have it.',
+    {
+      hint: 'Point OPA_BINARY at OPA 1.23 or later, or leave strictBuiltinErrors off. rego_eval takes strictBuiltinErrors on earlier versions too.',
+      details: { stderr: stderr.trim() },
+    },
+  );
+}
 
 /** opa never reached the tests: the policies under the paths did not load or compile. */
 function loadFailure(stderr: string, v0Compatible: boolean | undefined): ToolEnvelope<never> {

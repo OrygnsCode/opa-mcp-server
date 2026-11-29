@@ -1378,6 +1378,31 @@ describe('rego_test', () => {
     expect(args[args.indexOf('--count') + 1]).toBe('5');
   });
 
+  it('passes --strict-builtin-errors only when strictBuiltinErrors is set', async () => {
+    mockRun.mockResolvedValue(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    await callTool(server, 'rego_test', { paths: [validRegoPath()], strictBuiltinErrors: true });
+    expect(mockRun.mock.calls[0]![1].args).toContain('--strict-builtin-errors');
+    await callTool(server, 'rego_test', { paths: [validRegoPath()] });
+    expect(mockRun.mock.calls[1]![1].args).not.toContain('--strict-builtin-errors');
+  });
+
+  it('says an opa before 1.23 has no --strict-builtin-errors for opa test', async () => {
+    // What OPA 1.22.4 prints.
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(1, 'Error: unknown flag: --strict-builtin-errors\nUsage:\n  opa test <path>'),
+    );
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const env = await callTool(server, 'rego_test', {
+      paths: [validRegoPath()],
+      strictBuiltinErrors: true,
+    });
+    expect(env.error?.code).toBe('OPA_VERSION_UNSUPPORTED');
+    expect(env.error?.message).toMatch(/1\.23/);
+  });
+
   it('does not emit --count when count is omitted', async () => {
     mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
     const server = makeServer();

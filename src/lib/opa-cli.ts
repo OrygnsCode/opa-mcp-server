@@ -219,6 +219,11 @@ export interface TestInput {
   v1Compatible?: boolean;
   /** Read the policy as Rego v0 (`--v0-compatible`). */
   v0Compatible?: boolean;
+  /**
+   * Report a test as errored at its first built-in error
+   * (`--strict-builtin-errors`, OPA 1.23 and later).
+   */
+  strictBuiltinErrors?: boolean;
 }
 
 /** Input for `opa bench`. */
@@ -621,6 +626,7 @@ export class OpaCli {
     if (input.explain) args.push('--explain', input.explain);
     if (input.v1Compatible) args.push('--v1-compatible');
     if (input.v0Compatible) args.push('--v0-compatible');
+    if (input.strictBuiltinErrors) args.push('--strict-builtin-errors');
     args.push(...input.paths);
     return this.run(args, undefined, signal, input.paths);
   }
