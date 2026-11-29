@@ -226,7 +226,7 @@ describe('rego_generate_test_skeleton', () => {
     expect(env.data?.testFile).toContain('actual == true');
   });
 
-  it('asserts only definedness for a computed head, and reads a dotted name as a value rule', async () => {
+  it('writes a type-neutral check for a computed head, and reads a dotted name as a value rule', async () => {
     const ast = {
       package: {
         path: [
@@ -259,7 +259,12 @@ describe('rego_generate_test_skeleton', () => {
     expect(env.ok).toBe(true);
     const file = env.data!.testFile;
     expect(file).toContain('actual := data.p.msg with input as');
-    expect(file).toContain('actual != null');
+    // `actual != null` failed the type check for an object or array value;
+    // json.marshal takes any type and fails until the line is replaced.
+    expect(file).toContain('json.marshal(actual) == "TODO"');
+    expect(file).not.toContain('actual != null');
+    // An empty array head is a ground literal, so it is the expected value.
+    expect(file).toContain('actual == []');
     // A computed head has no assertion to offer, so its stub is a todo that
     // opa test skips instead of a green placeholder.
     expect(file).toContain('todo_test_msg if {');

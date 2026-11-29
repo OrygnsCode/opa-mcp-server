@@ -122,6 +122,19 @@ These affect every earlier version.
   every tool that reads it, since Windows will not start a program in such a
   folder. The tools now run from the nearest folder above it that Windows
   accepts, so a file name in their output starts there.
+- `rego_generate_test_skeleton` wrote test files that did not compile, or
+  that tested the wrong document. A quoted package (`x["my-pkg"]`) gave
+  `package x.my-pkg_test`; an input key holding a quote broke the input
+  literal; a function was called with null arguments its body's types
+  reject; and a computed object or array value was compared with `null`.
+  `users[name].role := ...` was tested as `data.t.users.name.role`, a key
+  named `name`, and `a.b := 2` was tested as an object named `a`. Each rule
+  is now named by its ref up to the first variable, quoted where Rego needs
+  it, and number literals keep their exact value. A long placeholder input
+  is written once as `todo_input`: repeated in every stub, it made a policy
+  with 120 rules over 60 fields return a 247 KB file, over the response cap.
+  A plain-style function stub now writes the call out in a comment for you
+  to complete.
 
 ### Changed
 
