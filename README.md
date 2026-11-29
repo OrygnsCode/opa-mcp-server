@@ -46,63 +46,13 @@ in Claude Code, step by step: [2 min walkthrough](https://youtu.be/GhuMid9tNl0).
 > that cannot write its output returns `PATH_NOT_WRITABLE` where it returned
 > `INVALID_REGO`, `INVALID_BUNDLE` or `UNKNOWN_ERROR`.
 
-> **Upgrading to 0.11.0:** the startup ping is gone. Instead, once a day after
-> the first tool call, opa-mcp sends an anonymous report of the tools used,
-> their error codes and the versions in use, with no install ID and nothing
-> from your policies or files. [docs/privacy.md](docs/privacy.md) lists every
-> field. `OPA_MCP_TELEMETRY=off` or `DO_NOT_TRACK=1` turns it off, and
-> `OPA_MCP_TELEMETRY=log` shows what would be sent. The Claude Desktop
-> extension now starts with **Allowed Paths** left empty.
+> Upgrading from an earlier version? What changed in each release, and what
+> you may have to act on, is in the [CHANGELOG](CHANGELOG.md).
 
-> **Upgrading to 0.10.0:** with `OPA_MCP_ALLOWED_PATHS` unset, file tools now
-> use the folders your client shares as MCP roots instead of staying off;
-> set `OPA_MCP_NO_CLIENT_ROOTS=1` to keep them off. `rego_test` with
-> `verbose` or `explain: "fails"` now traces failing tests only; use
-> `explain: "full"` for every test.
-
-> **Upgrading to 0.9.2:** `opa_bundle_verify` refuses delta bundles, which
-> cannot be signed. The bundled OPA is now 1.22: a signed bundle holding
-> another file whose name ends in `signatures.json` no longer verifies until
-> it is signed again. If you supply your own binary via `OPA_BINARY` or
-> `PATH`, the OPA change applies only from OPA 1.22.
-
-> **Upgrading to 0.9.0:** a tool refuses an argument it does not declare,
-> and the error names it; it used to be dropped. A policy or query that does
-> not compile is `INVALID_REGO` in every tool that runs opa, where several
-> returned `EVAL_ERROR`. `rego_explain_decision` returns the trace as
-> readable lines, not OPA's raw events. `conftest_test` reports a run that
-> evaluated no rule as `passed: false`, and `rego_generate_test_skeleton`
-> writes `todo_test_` stubs, which `opa test` skips until they are filled in.
-> Responses are compact JSON.
-
-> **Upgrading to 0.8.0:** `opa_exec` loads `dataPaths` as `opa eval --data`
-> does, so a directory that also holds test fixtures, or JSON and YAML that
-> is not data, can now fail to load; pass it as `bundle` to load it as
-> before. A policy that does not load is `INVALID_REGO` in `opa_exec` and
-> the conftest tools, where it was `EVAL_ERROR` and `UNKNOWN_ERROR`.
-
-> **Upgrading to 0.7.0:** Node.js 22 or later is required. The bundled OPA
-> is 1.21, which reads YAML against the 1.2 schema: bare `yes`, `no`, `on`
-> and `off` in data files are strings now, not booleans. If you supply your
-> own binary via `OPA_BINARY` or `PATH`, only the Node requirement applies.
-
-> **Upgrading to 0.6.0:** `rego_bench` reports `iterations`, `nsPerOp`,
-> `allocsPerOp` and `bytesPerOp`. The fields opa prints (`N`, `T`, `Bytes`,
-> `MemAllocs`, `MemBytes`, `Extra`) were top-level and now sit under `raw`
-> for a single run, so anything that read them from the top level has to
-> look there. With `count` above one, `raw` is omitted: every document is in
-> `runs`, and `fastest` indexes the one the top-level figures come from.
-
-> **Upgrading to 0.4.0:** subprocesses no longer inherit the server's
-> environment. A policy that read a variable through `opa.runtime().env`
-> will no longer see it; name the variable in `OPA_MCP_PASSTHROUGH_ENV` if
-> it is genuinely needed. See the security section for why.
-
-> **Upgrading to 0.3.0:** the bundled OPA is now 1.19, so Rego v0 policies
-> no longer parse (`if` is required before a rule body, `contains` before a
-> partial set). Run `rego_migrate_v1` to convert them, or pass
-> `v0Compatible: true` to load one as it is. If you supply your own binary via
-> `OPA_BINARY` or `PATH`, nothing changes.
+> opa-mcp sends an anonymous daily report of the tools used, their error codes
+> and the versions in use, never policies, inputs or paths.
+> `OPA_MCP_TELEMETRY=off` or `DO_NOT_TRACK=1` turns it off;
+> [docs/privacy.md](docs/privacy.md) lists every field.
 
 ---
 
