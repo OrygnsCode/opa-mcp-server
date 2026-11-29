@@ -2,6 +2,7 @@ import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
 
 import {
+  inputParseFailure,
   lastJsonObject,
   mapSubprocessFailure,
   missingBinaryHint,
@@ -393,5 +394,23 @@ describe('notWritableFailure', () => {
   it('leaves any other failure to the caller', () => {
     expect(notWritableFailure('rego_parse_error: unexpected eof', 'docker')).toBeUndefined();
     expect(notWritableFailure('', undefined)).toBeUndefined();
+  });
+});
+
+describe('inputParseFailure', () => {
+  // OPA 1.23.0's words for an input file it cannot read, on stderr for
+  // `opa eval` and inside the `errors` array for `opa bench`.
+  it('turns OPA input parse errors into INVALID_INPUT, wherever OPA put them', () => {
+    const text = "unable to parse input: yaml: line 1: did not find expected ',' or '}'";
+    const fromStderr = inputParseFailure(text);
+    expect(fromStderr?.error?.code).toBe('INVALID_INPUT');
+    expect(fromStderr?.error?.message).toContain('line 1');
+    const fromErrors = inputParseFailure('', [{ message: text }]);
+    expect(fromErrors?.error?.code).toBe('INVALID_INPUT');
+  });
+
+  it('leaves any other failure alone', () => {
+    expect(inputParseFailure('rego_parse_error: unexpected eof', '')).toBeUndefined();
+    expect(inputParseFailure(undefined)).toBeUndefined();
   });
 });

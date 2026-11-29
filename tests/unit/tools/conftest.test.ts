@@ -659,6 +659,34 @@ describe('conftest_test', () => {
     expect(env.error?.message).toMatch(/exit code 2/);
   });
 
+  // conftest 0.71.1's words for a policy folder with no .rego in it, and for
+  // a file it cannot parse; both used to come back as UNKNOWN_ERROR.
+  it('reports an empty policy folder and an unparseable file as INVALID_INPUT', async () => {
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(1, 'Error: running test: load: loading policies: no policies found in [policy]'),
+    );
+    const empty = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
+    expect(empty.error?.code).toBe('INVALID_INPUT');
+    expect(empty.error?.hint).toContain('no .rego files');
+
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(
+        1,
+        "Error: running test: parse configurations: parser unmarshal: unmarshal json: invalid character 'b' looking for beginning of object key string, path: bad.json",
+      ),
+    );
+    const unparsed = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
+    expect(unparsed.error?.code).toBe('INVALID_INPUT');
+  });
+
   it('says a parser is newer than the conftest it runs', async () => {
     // What conftest 0.70.1 prints for the parser 0.71 added.
     mockRun.mockResolvedValueOnce(

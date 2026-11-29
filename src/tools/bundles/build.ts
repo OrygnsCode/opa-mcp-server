@@ -126,8 +126,11 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
             '`v0Compatible` and `v1Compatible` ask for opposite Rego versions; set one.',
           );
         }
-        const inputPaths = [...input.paths, input.output];
-        const validation = validatePaths(inputPaths, config);
+        // A missing source reached opa, whose load error came back as
+        // INVALID_REGO. The output need not exist yet.
+        const sources = validatePaths(input.paths, config, { mustExist: true });
+        if (!sources.ok) return sources.error;
+        const validation = validatePaths([...input.paths, input.output], config);
         if (!validation.ok) return validation.error;
 
         // opa does not descend a linked root, so a junction or symlink to a

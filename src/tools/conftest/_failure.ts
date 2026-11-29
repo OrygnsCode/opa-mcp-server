@@ -42,5 +42,21 @@ export function conftestFailure(
       details,
     });
   }
+  // A policy folder with no .rego files in it.
+  if (/no policies found/.test(detail)) {
+    return err('INVALID_INPUT', message, {
+      hint: 'The policy folder holds no .rego files. Point `policy` at the folder that does, or pass the policy inline.',
+      details,
+    });
+  }
+  // A file to test that conftest cannot parse as the format it was given
+  // (conftest 0.71.1: "parse configurations: parser unmarshal: unmarshal json:
+  // ..., path: bad.json").
+  if (/parse configurations: parser unmarshal/.test(detail)) {
+    return err('INVALID_INPUT', message, {
+      hint: 'conftest could not read a file as the format its extension names; the message says which file and where. Set `parser` if the extension does not match the content.',
+      details,
+    });
+  }
   return err('UNKNOWN_ERROR', message, { details });
 }

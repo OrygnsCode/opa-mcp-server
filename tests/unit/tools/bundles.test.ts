@@ -119,6 +119,21 @@ describe('opa_bundle_build', () => {
     }
   });
 
+  // opa's load error for a missing source came back as INVALID_REGO.
+  it('reports a missing source path as PATH_NOT_FOUND without running opa', async () => {
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    const env = await callTool(server, 'opa_bundle_build', {
+      paths: [join(workDir, 'no-such-folder')],
+      output: outputBundle,
+    });
+    expect(env.error?.code).toBe('PATH_NOT_FOUND');
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
   it('builds with the expected argv and reports the output bytes', async () => {
     mockRun.mockResolvedValueOnce(spawnSuccess(''));
     const server = makeServer();

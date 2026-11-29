@@ -7,6 +7,8 @@
  * tool repeats so each tool file can stay focused on its own logic.
  */
 
+import { statSync } from 'node:fs';
+
 import type { Config } from '../config.js';
 import { allowedRoots, awaitClientRoots } from './client-roots.js';
 import { err } from './errors.js';
@@ -242,6 +244,54 @@ function messagesFor(
       hint: 'Open a folder in the client, or set OPA_MCP_ALLOWED_PATHS to a comma-separated list of directories the server may read or write.',
     },
   };
+}
+
+/**
+ * Validate an `inputPath`: allowed, present, and a file. OPA reads a folder
+ * given as the input document and fails with the operating system's text
+ * ("read pol: Incorrect function." on Windows, "is a directory" elsewhere),
+ * which reached the caller as an evaluation error.
+ */
+export function validateInputFile(
+  path: string,
+  config: Config,
+): { ok: true; resolved: string } | { ok: false; error: ToolEnvelope<never> } {
+  const validation = validatePaths([path], config, { mustExist: true });
+  if (!validation.ok) return validation;
+  const resolved = validation.resolved[0]!;
+  let folder = false;
+  try {
+    folder = statSync(resolved).isDirectory();
+  } catch {
+    // Gone since it was checked: let OPA report it.
+  }
+  if (folder) {
+    return {
+      ok: false,
+      error: err('INVALID_INPUT', `\`inputPath\` is a folder: ${resolved}`, {
+        hint: 'Give the path of one JSON or YAML file holding the input document.',
+      }),
+    };
+  }
+  return { ok: true, resolved };
+}
+
+/**
+ * OPA's report of an input document it could not parse, as an
+ * `INVALID_INPUT` envelope, or undefined when `text` holds none. OPA reads
+ * input as YAML, of which JSON is a part, so the message names YAML.
+ */
+export function inputParseFailure(...texts: unknown[]): ToolEnvelope<never> | undefined {
+  for (const text of texts) {
+    const s = typeof text === 'string' ? text : JSON.stringify(text ?? '');
+    const m = /unable to parse input:\s*([^"\n]*)/.exec(s);
+    if (m) {
+      return err('INVALID_INPUT', `The input document is not valid JSON or YAML: ${m[1]!.trim()}`, {
+        hint: 'Fix the input file, or pass the document inline as `input`.',
+      });
+    }
+  }
+  return undefined;
 }
 
 /**
