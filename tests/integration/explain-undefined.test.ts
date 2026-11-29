@@ -398,3 +398,68 @@ describe('rego_explain_undefined with a default rule', () => {
     expect(env.data?.rules).toEqual([]);
   }, 60_000);
 });
+
+describe('rego_explain_undefined names the condition that actually stopped the rule', () => {
+  const explain = async (query: string, source: string, input: unknown) => {
+    const server = makeServer();
+    registerRegoExplainUndefined(server, config);
+    const env = await callTool<ExplainOutput>(server, 'rego_explain_undefined', {
+      query,
+      source,
+      input,
+    });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    return env.data!;
+  };
+  const blocker = (out: ExplainOutput) =>
+    out.rules.find((r) => !r.isDefault)?.blockingCondition?.text;
+
+  it('blames the furthest condition an iteration reached, not the first failure', async () => {
+    // "a" fails at x == "b"; "b" gets past it and fails at input.c > 10.
+    const out = await explain(
+      'data.eu.allow',
+      'package eu\n\nallow if {\n\tsome x in input.items\n\tx == "b"\n\tinput.c > 10\n}\n',
+      { items: ['a', 'b'], c: 1 },
+    );
+    expect(blocker(out)).toBe('input.c > 10');
+  }, 60_000);
+
+  it('tells two conditions on one line apart', async () => {
+    const out = await explain(
+      'data.eu.allow',
+      'package eu\n\nallow if { input.a > 0; input.b > 5 }\n',
+      { a: 1, b: 3 },
+    );
+    expect(blocker(out)).toBe('input.b > 5');
+  }, 60_000);
+
+  it('finds a rule written with a ref head', async () => {
+    const out = await explain(
+      'data.eu.rules.allow',
+      'package eu\n\nrules.allow if input.role == "admin"\n',
+      { role: 'user' },
+    );
+    expect(out.rulesFound).toBe(1);
+    expect(blocker(out)).toBe('input.role == "admin"');
+  }, 60_000);
+
+  it('says an object default was the fallback, and breaks down the rule', async () => {
+    const out = await explain(
+      'data.eu.decision',
+      'package eu\n\ndefault decision := {"allow": false, "reason": "none"}\n\ndecision := {"allow": true, "reason": "admin"} if input.user == "admin"\n',
+      { user: 'bob' },
+    );
+    expect(out.queryResult).toBe('default');
+    expect(out.defaultValue).toEqual({ allow: false, reason: 'none' });
+    expect(blocker(out)).toBe('input.user == "admin"');
+  }, 60_000);
+
+  it('does not call a value a rule produced the default because they are equal', async () => {
+    const out = await explain(
+      'data.eu.allow',
+      'package eu\n\ndefault allow := false\n\nallow := false if input.blocked\n\nallow if input.admin\n',
+      { blocked: true },
+    );
+    expect(out.queryResult).toBe('defined');
+  }, 60_000);
+});

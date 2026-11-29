@@ -90,6 +90,13 @@ These affect every earlier version.
   it read numbers as doubles, so 9007199254740993 and 9007199254740992
   matched. The bindings are now part of each result, and numbers are compared
   by exact value.
+- `rego_explain_undefined` named the wrong blocking condition. In a body that
+  iterates it named the first failure, often a condition a later iteration
+  got past; it took two conditions on one line, and rules on the same row of
+  two files, for one another; it found no rule written with a ref head such
+  as `rules.allow`; and it said a value came from the default when a rule
+  had produced that same value, while missing it for an object default.
+  `rego_explain_decision` left ref-head rules out of `rulesEvaluated`.
 - Docker's MCP gateway passes a secret the user has not saved as the text
   `<UNKNOWN>`. It now counts as unset, like a Claude Desktop extension's
   `${user_config.…}`: `rego_playground_share` sent it to GitHub as a token, and
