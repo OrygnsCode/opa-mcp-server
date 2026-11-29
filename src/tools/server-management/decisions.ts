@@ -10,6 +10,12 @@ import type { Config } from '../../config.js';
 import { OpaClient, OpaHttpError } from '../../lib/opa-client.js';
 import { err, ok } from '../../lib/errors.js';
 import { coerceJsonArg } from '../../lib/json-coerce.js';
+import {
+  checkPartialInput,
+  overlapWarnings,
+  WHOLE_INPUT_IGNORED,
+  WHOLE_INPUT_IGNORED_HINT,
+} from '../../lib/partial-input.js';
 import { withToolEnvelope } from '../../lib/tool-helpers.js';
 import { mapOpaClientError, parseOpaDataPath } from './_shared.js';
 
@@ -111,7 +117,12 @@ export function registerDecisionTools(server: McpServer, config: Config): void {
           .describe(
             'Rego query to compile, e.g. "data.rbac.allow == true". Required without `target`; not used with it.',
           ),
-        input: z.unknown().optional().describe('Optional partial input document.'),
+        input: z
+          .unknown()
+          .optional()
+          .describe(
+            'The known part of the input. OPA does not use a value at or under an unknown, so with the default `unknowns` of ["input"] an input is refused: name the unknown parts instead, e.g. ["input.region"].',
+          ),
         unknowns: z
           .array(z.string())
           .optional()
@@ -175,17 +186,23 @@ export function registerDecisionTools(server: McpServer, config: Config): void {
         if (query === undefined) {
           return err('INVALID_INPUT', 'Pass `query`, or `target` with `path`.');
         }
+        const given = input === undefined ? undefined : coerceJsonArg(input);
+        const used = unknowns?.length ? unknowns : ['input'];
+        const check = checkPartialInput(given, used);
+        if (check.wholeInputIgnored) {
+          return err('INVALID_INPUT', WHOLE_INPUT_IGNORED, { hint: WHOLE_INPUT_IGNORED_HINT });
+        }
         try {
           const body: Record<string, unknown> = { query };
-          if (input !== undefined) body['input'] = coerceJsonArg(input);
-          body['unknowns'] = unknowns?.length ? unknowns : ['input'];
+          if (given !== undefined) body['input'] = given;
+          body['unknowns'] = used;
           const data = await opa.request<{ result: unknown }>({
             method: 'POST',
             path: '/v1/compile',
             body,
             signal,
           });
-          return ok({ result: data.result });
+          return ok({ result: data.result }, overlapWarnings(check.overlaps));
         } catch (e) {
           return mapOpaClientError(e);
         }
@@ -275,8 +292,16 @@ async function compileFilter(
   if (args.dialects) options['targetDialects'] = args.dialects;
   if (args.tableMappings) options['targetSQLTableMappings'] = coerceJsonArg(args.tableMappings);
   if (args.maskRule) options['maskRule'] = args.maskRule;
+  const given = args.input === undefined ? undefined : coerceJsonArg(args.input);
+  // Without `unknowns` they come from the rule's annotation, which is not
+  // read here, so only unknowns named in the call are checked.
+  const check = checkPartialInput(given, args.unknowns ?? []);
+  if (check.wholeInputIgnored) {
+    return err('INVALID_INPUT', WHOLE_INPUT_IGNORED, { hint: WHOLE_INPUT_IGNORED_HINT });
+  }
+  const warnings = overlapWarnings(check.overlaps);
   const body: Record<string, unknown> = {};
-  if (args.input !== undefined) body['input'] = coerceJsonArg(args.input);
+  if (given !== undefined) body['input'] = given;
   if (args.unknowns?.length) body['unknowns'] = args.unknowns;
   if (Object.keys(options).length > 0) body['options'] = options;
 
@@ -297,8 +322,8 @@ async function compileFilter(
         typeof data.result === 'object' &&
         data.result !== null &&
         Object.keys(data.result).length === 0);
-    if (empty) return ok<CompileFilterOutput>({ target, matchesNothing: true });
-    return ok<CompileFilterOutput>({ target, result: data.result });
+    if (empty) return ok<CompileFilterOutput>({ target, matchesNothing: true }, warnings);
+    return ok<CompileFilterOutput>({ target, result: data.result }, warnings);
   } catch (e) {
     if (e instanceof OpaHttpError && e.status === 400) {
       const body = (e.body ?? {}) as { code?: string; message?: string; errors?: unknown[] };

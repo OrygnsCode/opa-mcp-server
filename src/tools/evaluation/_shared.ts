@@ -7,11 +7,19 @@
  * returns an envelope; each tool's handler is a thin adapter that
  * preps inputs and forwards.
  */
+import { readFileSync } from 'node:fs';
+
 import { z } from 'zod';
 
 import type { Config } from '../../config.js';
 import { err, ok } from '../../lib/errors.js';
 import type { OpaCli, EvalInput } from '../../lib/opa-cli.js';
+import {
+  checkPartialInput,
+  overlapWarnings,
+  WHOLE_INPUT_IGNORED,
+  WHOLE_INPUT_IGNORED_HINT,
+} from '../../lib/partial-input.js';
 import {
   mapSubprocessFailure,
   sanitizeInlinePathsDeep,
@@ -264,7 +272,36 @@ export async function runEval(
 ): Promise<ToolEnvelope<RegoEvalOutput>> {
   const prepared = prepareEval(config, args, flags);
   if (!prepared.ok) return prepared.error;
-  return executeEval(opa, prepared.evalInput, signal);
+  if (!args.partial) return executeEval(opa, prepared.evalInput, signal);
+
+  // opa eval --partial treats `input` as unknown when no unknowns are named.
+  const given =
+    args.input !== undefined ? args.input : inputFileDocument(prepared.evalInput.inputPath);
+  const check = checkPartialInput(given, args.unknowns?.length ? args.unknowns : ['input']);
+  if (check.wholeInputIgnored) {
+    return err('INVALID_INPUT', WHOLE_INPUT_IGNORED, { hint: WHOLE_INPUT_IGNORED_HINT });
+  }
+  const envelope = await executeEval(opa, prepared.evalInput, signal);
+  const warnings = overlapWarnings(check.overlaps);
+  if (!envelope.ok || warnings.length === 0) return envelope;
+  return { ...envelope, warnings: [...(envelope.warnings ?? []), ...warnings] };
+}
+
+/** Stands for an input file whose fields cannot be read here. */
+const UNREAD_INPUT = { '(unread input file)': true };
+
+/**
+ * An input file's document, to see what partial evaluation will ignore. A
+ * file that is not JSON, such as YAML, still counts as an input given, but
+ * none of its fields can be checked.
+ */
+function inputFileDocument(path: string | undefined): unknown {
+  if (path === undefined) return undefined;
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  } catch {
+    return UNREAD_INPUT;
+  }
 }
 
 /** Most inputs one `rego_eval` call evaluates. */
