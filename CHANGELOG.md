@@ -143,6 +143,13 @@ These affect every earlier version.
   showed in neither `rootsWithErrors` nor `rootsWithFailures`; it is now
   counted in `rootsWithErroredTests`, and a new `allPassed` is true only when
   every root ran and passed every test.
+- `rego_compile_query`, `rego_eval` with `partial` and `opa_compile_query`
+  took an `input` and, with the default `unknowns` of `["input"]`, returned
+  a residual that ignored it: given `{"role": "admin"}`, it still asked for
+  `input.role == "admin"`. OPA does not use an input value at, under or
+  above an unknown. Such a call is now refused with a hint to name only the
+  unknown fields, and a value given for a field that is also unknown gets a
+  warning naming it.
 
 ### Changed
 
