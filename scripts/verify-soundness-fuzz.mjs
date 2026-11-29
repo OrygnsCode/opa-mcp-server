@@ -320,6 +320,23 @@ const bad = [];
 let done = 0;
 
 /**
+ * Why a verdict was inconclusive, in a few words. An inconclusive verdict is
+ * never unsound, so a run in which Z3 never started, or ran out of time or
+ * memory on every policy, reports UNSOUND: 0 while checking nothing. The
+ * causes are counted so such a run shows, and it exits non-zero.
+ */
+const causes = new Map();
+const SOLVER_CAUSES = new Set(['z3_unavailable', 'solver_unknown']);
+function inconclusiveCause(res) {
+  const message = res.message ?? '';
+  if (/Z3 (is unavailable|became unusable)/.test(message)) return 'z3_unavailable';
+  if (/Z3 solver returned "unknown"/.test(message)) return 'solver_unknown';
+  if (/not found in the provided policy/.test(message)) return 'rule_not_found';
+  const last = res.unsupportedConstructs?.at(-1)?.constructType;
+  return last ?? message.replace(/^INCONCLUSIVE: /, '').slice(0, 50);
+}
+
+/**
  * Z3 runs in a WASM worker, and a fault there (a heap abort, a call-stack
  * overflow, an out-of-bounds access) arrives as an uncaught exception rather
  * than a rejected promise, so no try/catch around the solve can see it. It is
@@ -375,6 +392,8 @@ for (const p of policies) {
     const v = res.verdict;
     if (v === 'inconclusive') {
       inconc++;
+      const why = inconclusiveCause(res);
+      causes.set(why, (causes.get(why) ?? 0) + 1);
       continue;
     }
 
@@ -417,5 +436,19 @@ if (bad.length) {
   }
   if (bad.length > 40) console.log(`    ...and ${bad.length - 40} more`);
 }
+if (causes.size) {
+  console.log('\n  inconclusive because:');
+  for (const [why, n] of [...causes].sort((a, b) => b[1] - a[1])) {
+    console.log(`    ${String(n).padStart(5)}  ${why}`);
+  }
+}
+const solverFailures = [...causes].filter(([why]) => SOLVER_CAUSES.has(why));
+const solverFailed = solverFailures.reduce((sum, [, n]) => sum + n, 0);
 rmSync(dir, { recursive: true, force: true });
+if (unsound === 0 && solverFailed > 0) {
+  console.log(
+    `\n  ${solverFailed} verdicts were inconclusive because Z3 was unavailable or hit its limits, so this run does not show those policies are verified soundly. Run with fewer shards at once.`,
+  );
+  process.exit(254);
+}
 process.exit(Math.min(unsound, 250));
