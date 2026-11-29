@@ -135,6 +135,10 @@ These affect every earlier version.
   with 120 rules over 60 fields return a 247 KB file, over the response cap.
   A plain-style function stub now writes the call out in a comment for you
   to complete.
+- `rego_describe_policy` named rules the same wrong way: `a.b := 2` and
+  `a.c := 3` were one rule `a` with two clauses, `a["b-c"]` was `a`, and
+  `users[name].role` was `users.name.role`. They are now `a.b`, `a.c`,
+  `a["b-c"]` and `users`.
 - `rego_test_multiroot` with `verbose` kept the trace OPA attaches to passing
   tests, so four tests over one input came to 4.5 MB and the response was cut
   to a truncation notice with no counts in it. Passing tests' traces are now

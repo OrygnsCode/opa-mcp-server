@@ -816,6 +816,66 @@ describe('rego_generate_test_skeleton', () => {
 // ─── rego_describe_policy ─────────────────────────────────────────────────
 
 describe('rego_describe_policy', () => {
+  // Heads as OPA 1.23.0 parses them: `a.b := 2` and `a.c := 3` both carry
+  // name "a", and `users[name].role` carries no name at all.
+  it('names a ref-head rule by its ref, up to the first variable', async () => {
+    const ast = {
+      package: { path: [{ value: 'data' }, { value: 't' }] },
+      rules: [
+        {
+          head: {
+            name: 'a',
+            ref: [
+              { type: 'var', value: 'a' },
+              { type: 'string', value: 'b' },
+            ],
+          },
+          body: [],
+        },
+        {
+          head: {
+            name: 'a',
+            ref: [
+              { type: 'var', value: 'a' },
+              { type: 'string', value: 'c' },
+            ],
+          },
+          body: [],
+        },
+        {
+          head: {
+            ref: [
+              { type: 'var', value: 'users' },
+              { type: 'var', value: 'name' },
+              { type: 'string', value: 'role' },
+            ],
+          },
+          body: [],
+        },
+        {
+          head: {
+            name: 'a',
+            ref: [
+              { type: 'var', value: 'a' },
+              { type: 'string', value: 'b-c' },
+            ],
+          },
+          body: [],
+        },
+      ],
+    };
+    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify(ast)));
+    const server = makeServer();
+    registerHelperTools(server, baseConfig);
+    const env = await callTool<{ rules: Array<{ name: string; clauseCount: number }> }>(
+      server,
+      'rego_describe_policy',
+      { source: 'package t' },
+    );
+    expect(env.data?.rules.map((r) => r.name)).toEqual(['a.b', 'a.c', 'users', 'a["b-c"]']);
+    expect(env.data?.rules.every((r) => r.clauseCount === 1)).toBe(true);
+  });
+
   it('summarizes package, imports, and rules with annotations', async () => {
     const ast = {
       package: { path: [{ value: 'data' }, { value: 'rbac' }] },
