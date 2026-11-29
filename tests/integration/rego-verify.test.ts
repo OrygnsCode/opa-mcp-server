@@ -788,3 +788,64 @@ allow if {
     expect(serialized).not.toMatch(/\n\s+at \w/);
   });
 });
+
+// ─── Values of other types, RE2 newlines, exact numbers ──────────────────────
+
+describe('rego_verify models what OPA does with any JSON value', () => {
+  // Each was proved never true; OPA makes it true on the input named.
+  const falseProofs: Array<[string, string, Record<string, unknown>]> = [
+    [
+      'a truthy field that is not true',
+      'package t\n\nallow if {\n\tinput.flag\n\tinput.flag != true\n}\n',
+      { flag: 1 },
+    ],
+    [
+      'a field that is neither boolean',
+      'package t\n\nallow if {\n\tinput.flag != true\n\tinput.flag != false\n}\n',
+      { flag: 'yes' },
+    ],
+    [
+      'a newline past an anchored .* under a default-true helper',
+      'package t\n\ndefault safe_name := true\n\nsafe_name := false if regex.match("^admin-.*$", input.name)\n\nallow if {\n\tsafe_name\n\tstartswith(input.name, "admin-")\n}\n',
+      { name: 'admin-\nx' },
+    ],
+  ];
+
+  for (const [label, source, witness] of falseProofs) {
+    it(`does not prove never_true for ${label}, ${JSON.stringify(witness)} being true in OPA`, async () => {
+      const result = await verify(source, 'allow', 'never_true');
+      expect(result?.verdict, JSON.stringify(result)).not.toBe('proven');
+      // A counterexample, when given, has been run on OPA.
+      if (result?.verdict === 'counterexample') expect(result.counterexample).toBeDefined();
+    }, 60_000);
+  }
+
+  it('still proves a range no value of any type can be in', async () => {
+    const result = await verify(
+      'package t\n\nallow if {\n\tinput.n > 10\n\tinput.n < 5\n}\n',
+      'allow',
+      'never_true',
+    );
+    expect(result?.verdict).toBe('proven');
+  }, 60_000);
+
+  it('answers inconclusive for a number literal a double cannot hold exactly', async () => {
+    const result = await verify(
+      'package t\n\nallow if {\n\tinput.x == 9007199254740993\n\tinput.x != 9007199254740992\n}\n',
+      'allow',
+      'never_true',
+    );
+    expect(result?.verdict).toBe('inconclusive');
+    expect(result?.unsupportedConstructs[0]?.constructType).toBe('imprecise_number');
+  }, 60_000);
+
+  it('keeps an exact decimal such as 0.5 or 1.0 verifiable', async () => {
+    const result = await verify(
+      'package t\n\nallow if {\n\tinput.x == 0.5\n\tinput.x != 1.0\n}\n',
+      'allow',
+      'satisfiable',
+    );
+    expect(result?.verdict).toBe('proven');
+    expect(result?.counterexample).toEqual({ x: 0.5 });
+  }, 60_000);
+});

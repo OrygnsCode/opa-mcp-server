@@ -37,8 +37,11 @@ export function extractCounterexample(
   inputVars: Map<string, Z3AnyExpr>,
   sorts: Map<string, Z3Sort>,
   presenceVars?: Map<string, Z3AnyExpr>,
+  otherVars?: Map<string, { other: Z3AnyExpr; above: Z3AnyExpr }>,
 ): CounterexampleInput {
   const flat: Record<string, unknown> = {};
+  // eslint-disable-next-line @typescript-eslint/no-base-to-string
+  const holds = (e: Z3AnyExpr): boolean => model.eval(e, true).toString() === 'true';
 
   for (const [path, varExpr] of inputVars) {
     // A field the model chose to leave ABSENT must be omitted, not given a
@@ -54,6 +57,16 @@ export function extractCounterexample(
     }
 
     const sort = sorts.get(path) ?? 'string';
+
+    // The model put a value of another type here. Any value of a type on the
+    // chosen side of the path's own does: it fails every equality and string
+    // built-in on the path and orders against its literals only by type.
+    const flags = otherVars?.get(path);
+    if (flags !== undefined && holds(flags.other)) {
+      flat[path] = valueOfOtherType(sort, holds(flags.above));
+      continue;
+    }
+
     const evaluated = model.eval(varExpr, true); // true = model completion
 
     let value: unknown;
@@ -94,6 +107,25 @@ export function extractCounterexample(
   }
 
   return buildNestedObject(flat);
+}
+
+/**
+ * A value whose type sorts above or below `sort` in OPA's order: null,
+ * boolean, number, string, then the composites. Each is truthy, which is what
+ * the encoding assumes of a non-boolean value.
+ */
+function valueOfOtherType(sort: Z3Sort, above: boolean): unknown {
+  if (!above) return null;
+  switch (sort) {
+    case 'bool':
+      return 'yes';
+    case 'real':
+      return 'not a number';
+    case 'string':
+      return {};
+    case 'uninterpreted':
+      return null;
+  }
 }
 
 /**

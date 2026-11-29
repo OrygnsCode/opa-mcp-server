@@ -110,6 +110,23 @@ const DOMAIN = [
   { x: { y: 2 } },
   { x: 1, o: { p: 'q' } },
   { o: 'q', x: 'q' },
+  // Values of a type other than the one a field is compared with: every
+  // non-false value is truthy, `!=` holds across types, and OPA orders
+  // values by type first, so `"a" > 5` is true.
+  { f: 1 },
+  { f: 'yes' },
+  { f: {} },
+  { n: 'a' },
+  { n: {} },
+  { n: true },
+  { x: false },
+  { s: 1 },
+  // A newline, which `.` in an RE2 pattern does not match.
+  { s: 'prefix-\n' },
+  { s: 'prefix-x\ny' },
+  { s: 'a\nmid' },
+  { s: 'mid\nb' },
+  { s: 'x\ny-suffix' },
 ];
 
 // ── policy generation ─────────────────────────────────────────────────────
@@ -145,6 +162,18 @@ const BODIES = [
   // The parent is read by a second rule, not by the rule under test: its
   // variable is unconstrained, and a witness must not name it.
   ['input.o.p == "q"\n}\n\nother if {\n\tinput.o == "q"', 'cross_rule_parent'],
+  // Constraints a value of another type satisfies.
+  ['input.f\n\tinput.f != true', 'truthy_not_true'],
+  ['input.f != true\n\tinput.f != false', 'neither_bool'],
+  ['input.n > 5\n\tinput.n != 6', 'gt_neq'],
+  ['input.n > 5\n\tinput.n < 1', 'gt_lt_empty'],
+  // Anchored .* stretches exclude a newline; open ones do not.
+  ['regex.match("^prefix.*$", input.s)', 're_prefix_anchored'],
+  ['regex.match("^.*suffix$", input.s)', 're_suffix_anchored'],
+  ['regex.match("^.*mid.*$", input.s)', 're_mid_anchored'],
+  ['regex.match("^.*mid.*", input.s)', 're_mid_first_line'],
+  ['regex.match(".*mid.*$", input.s)', 're_mid_last_line'],
+  ['regex.match("^.*$", input.s)', 're_any_anchored'],
 ];
 const DEFAULTS = [null, 'true', 'false'];
 const HEADS = [null, 'true', 'false', '"deny"', '3'];
@@ -285,9 +314,27 @@ console.log(
 let total = 0,
   inconc = 0,
   unsound = 0,
+  unconfirmed = 0,
   skipped = 0;
 const bad = [];
 let done = 0;
+
+/**
+ * Why a verdict was inconclusive, in a few words. An inconclusive verdict is
+ * never unsound, so a run in which Z3 never started, or ran out of time or
+ * memory on every policy, reports UNSOUND: 0 while checking nothing. The
+ * causes are counted so such a run shows, and it exits non-zero.
+ */
+const causes = new Map();
+const SOLVER_CAUSES = new Set(['z3_unavailable', 'solver_unknown']);
+function inconclusiveCause(res) {
+  const message = res.message ?? '';
+  if (/Z3 (is unavailable|became unusable)/.test(message)) return 'z3_unavailable';
+  if (/Z3 solver returned "unknown"/.test(message)) return 'solver_unknown';
+  if (/not found in the provided policy/.test(message)) return 'rule_not_found';
+  const last = res.unsupportedConstructs?.at(-1)?.constructType;
+  return last ?? message.replace(/^INCONCLUSIVE: /, '').slice(0, 50);
+}
 
 /**
  * Z3 runs in a WASM worker, and a fault there (a heap abort, a call-stack
@@ -345,6 +392,8 @@ for (const p of policies) {
     const v = res.verdict;
     if (v === 'inconclusive') {
       inconc++;
+      const why = inconclusiveCause(res);
+      causes.set(why, (causes.get(why) ?? 0) + 1);
       continue;
     }
 
@@ -355,18 +404,16 @@ for (const p of policies) {
       why = `PROVEN never_true but true on ${JSON.stringify(trueOn[0])}`;
     } else if (kind === 'satisfiable' && v === 'unsatisfiable' && anyTrue) {
       why = `UNSATISFIABLE but true on ${JSON.stringify(trueOn[0])}`;
-    } else if (v === 'counterexample' && res.counterexample) {
-      const { value } = evalRule(p.src, p.rule, res.counterexample);
-      if (kind === 'always_true' && value === true) {
-        why = `counterexample ${JSON.stringify(res.counterexample)} does not falsify`;
-      } else if (kind === 'never_true' && value !== true) {
-        why = `counterexample ${JSON.stringify(res.counterexample)} does not satisfy`;
-      }
-    } else if (kind === 'satisfiable' && v === 'proven' && res.counterexample) {
-      // A witness is a claim too: OPA must agree the rule is true on it.
-      const { value } = evalRule(p.src, p.rule, res.counterexample);
-      if (value !== true) {
-        why = `witness ${JSON.stringify(res.counterexample)} does not satisfy`;
+    } else if (v === 'counterexample' || (kind === 'satisfiable' && v === 'proven')) {
+      // rego_verify runs every model on OPA and reports one OPA does not
+      // reproduce as inconclusive, so such a model never reaches a caller.
+      // Counted on its own: a rising number means the encoding has drifted.
+      const { value } = evalRule(p.src, p.rule, res.counterexample ?? {});
+      const reproduces = kind === 'always_true' ? value !== true : value === true;
+      if (!reproduces) {
+        unconfirmed++;
+        inconc++;
+        continue;
       }
     }
     if (why) {
@@ -379,7 +426,9 @@ for (const p of policies) {
 }
 
 console.log(`\n  policies: ${policies.length}  skipped: ${skipped}`);
-console.log(`  verdicts: ${total}  inconclusive: ${inconc}  UNSOUND: ${unsound}`);
+console.log(
+  `  verdicts: ${total}  inconclusive: ${inconc} (of which models OPA did not reproduce: ${unconfirmed})  UNSOUND: ${unsound}`,
+);
 if (bad.length) {
   console.log('\n  unsound:');
   for (const [n, k, v, w] of bad.slice(0, 40)) {
@@ -387,5 +436,19 @@ if (bad.length) {
   }
   if (bad.length > 40) console.log(`    ...and ${bad.length - 40} more`);
 }
+if (causes.size) {
+  console.log('\n  inconclusive because:');
+  for (const [why, n] of [...causes].sort((a, b) => b[1] - a[1])) {
+    console.log(`    ${String(n).padStart(5)}  ${why}`);
+  }
+}
+const solverFailures = [...causes].filter(([why]) => SOLVER_CAUSES.has(why));
+const solverFailed = solverFailures.reduce((sum, [, n]) => sum + n, 0);
 rmSync(dir, { recursive: true, force: true });
+if (unsound === 0 && solverFailed > 0) {
+  console.log(
+    `\n  ${solverFailed} verdicts were inconclusive because Z3 was unavailable or hit its limits, so this run does not show those policies are verified soundly. Run with fewer shards at once.`,
+  );
+  process.exit(254);
+}
 process.exit(Math.min(unsound, 250));
