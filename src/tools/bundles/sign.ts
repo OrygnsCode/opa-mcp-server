@@ -10,7 +10,7 @@
  * Success is reported only after the file is observed on disk.
  */
 import type { Stats } from 'node:fs';
-import { lstat, readlink, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 
@@ -26,6 +26,7 @@ import {
   validatePaths,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
+import { opaWarnings, rerootedAt } from './_warnings.js';
 
 const SIGNATURES_FILE = '.signatures.json';
 
@@ -94,7 +95,8 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
       title: 'Sign OPA bundle',
       description:
         'Sign a bundle directory with `opa sign`. ' +
-        'A directory is signed in place: `.signatures.json` is written into it and files are recorded as `<directory name>/<file>`, so the signed directory verifies wherever it is placed as long as its name is unchanged, with `opa_bundle_verify` or with `opa build` or `opa run --bundle <name>` from its parent. ' +
+        'A directory is signed in place: `.signatures.json` is written into it. OPA 1.23 and later name the files relative to the bundle root, the folder holding `.manifest`, so the directory can be moved or renamed; earlier versions name them `<directory name>/<file>`, so it must keep its name. Either way it verifies with `opa_bundle_verify`, or with `opa build` or `opa run --bundle <name>` from its parent, under an OPA on the same side of 1.23 as the one that signed it. ' +
+        'A directory whose `.manifest` sits in a subfolder is refused under OPA 1.23 and later, which roots the bundle there. ' +
         'An archive is refused: OPA reads the signature from inside it, so a signed archive comes from `opa_bundle_build` with `signingKey`. ' +
         'The key is a PEM private key (RSA or ECDSA); for HMAC algorithms pass a file holding the secret. Extra claims such as `keyid` and `scope` come from `claimsFile`. ' +
         'Returns the path written, the algorithm, and the number of files covered.',
@@ -149,6 +151,8 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
             { details: { signaturesPath } },
           );
         }
+        // Kept so a sign this tool refuses after opa ran can be undone.
+        const previous = before ? await readFile(signaturesPath) : undefined;
         const startedAt = Date.now();
 
         const signInput: SignInput = {
@@ -199,6 +203,25 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
           return err('UNKNOWN_ERROR', `opa sign exited 0 but did not write ${SIGNATURES_FILE}.`, {
             details: { signaturesPath, ...streams },
           });
+        }
+
+        // OPA 1.23 and later sign the directory holding the bundle's
+        // .manifest, which may be below the one given, and still write the
+        // signature where they were told. OPA reads it only at the bundle
+        // root, so that signature never verifies.
+        const rootedAt = rerootedAt(opaWarnings(result.stdout, result.stderr));
+        if (rootedAt !== undefined) {
+          if (previous === undefined) await rm(signaturesPath, { force: true });
+          else await writeFile(signaturesPath, previous);
+          const root = join(dirname(realBundle), rootedAt);
+          return err(
+            'INVALID_BUNDLE',
+            `opa roots this bundle at ${root}, the folder holding its .manifest, so the signature would cover only the files there and sit where opa does not read it. ${SIGNATURES_FILE} was left as it was.`,
+            {
+              hint: 'Sign the folder that holds .manifest, or move that .manifest out if it does not belong to this bundle, such as a test fixture.',
+              details: { root, ...streams },
+            },
+          );
         }
 
         let summary;

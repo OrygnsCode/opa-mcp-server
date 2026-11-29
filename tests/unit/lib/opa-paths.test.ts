@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { rewriteLoadPaths } from '../../../src/lib/opa-paths.js';
+import { rewriteLoadPaths, spellRelativeToCommonDirectory } from '../../../src/lib/opa-paths.js';
 
 const WINDOWS = process.platform === 'win32';
 
@@ -163,5 +163,50 @@ describe('rewriteLoadPaths', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('spellRelativeToCommonDirectory', () => {
+  it('runs in a lone directory and passes it as .', () => {
+    expect(spellRelativeToCommonDirectory([workDir])).toEqual({ paths: ['.'], cwd: workDir });
+  });
+
+  it('names sibling directories and files under the folder that holds them', () => {
+    const sub = join(workDir, 'sub');
+    expect(spellRelativeToCommonDirectory([sub, dataFile])).toEqual({
+      paths: ['sub', 'data.json'],
+      cwd: workDir,
+    });
+  });
+
+  it('anchors a lone file at the directory holding it', () => {
+    expect(spellRelativeToCommonDirectory([otherData])).toEqual({
+      paths: ['more.json'],
+      cwd: join(workDir, 'sub'),
+    });
+  });
+
+  it('passes . for a path that is the folder holding the others', () => {
+    expect(spellRelativeToCommonDirectory([workDir, otherData])).toEqual({
+      paths: ['.', join('sub', 'more.json')],
+      cwd: workDir,
+    });
+  });
+
+  it('leaves every path as given when one is relative or missing', () => {
+    expect(spellRelativeToCommonDirectory([workDir, 'rel'])).toEqual({ paths: [workDir, 'rel'] });
+    const missing = join(workDir, 'not-here');
+    expect(spellRelativeToCommonDirectory([missing])).toEqual({ paths: [missing] });
+    expect(spellRelativeToCommonDirectory([])).toEqual({ paths: [] });
+  });
+
+  it.runIf(WINDOWS)('reports paths on two drives as a conflict', () => {
+    // The system drive always exists; a second one may not, so the check
+    // runs only where both resolve.
+    const other = ['D:\\', 'E:\\'].find((d) => existsSync(d) && !workDir.startsWith(d[0]!));
+    if (other === undefined) return;
+    const out = spellRelativeToCommonDirectory([workDir, other]);
+    expect(out.conflict?.drives).toHaveLength(2);
+    expect(out.cwd).toBeUndefined();
   });
 });

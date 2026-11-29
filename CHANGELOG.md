@@ -36,8 +36,29 @@ not part of the public surface and may change in minor releases.
   `<UNKNOWN>`. It now counts as unset, like a Claude Desktop extension's
   `${user_config.…}`: `rego_playground_share` sent it to GitHub as a token, and
   an unset `OPA_TOKEN` went to OPA as one.
+- `opa_bundle_build` wrote the absolute path of every module into the bundle
+  on Linux and macOS, and in the Docker image, because opa names a module by
+  the path it was loaded through. A bundle built from
+  `/home/alice/acme/policies` carried that path, user name included, to every
+  server that loaded it, where it became the policy id, and two machines built
+  different archives from the same files. The paths now go to opa relative to
+  the folder holding them all, on every platform. Rebuild a bundle to drop the
+  path from it.
+- `opa_bundle_build` with `verificationKey` reported a failed signature check
+  as `INVALID_REGO`. It now returns `INVALID_BUNDLE` with `details.reason`, as
+  `opa_bundle_verify` does, and so does a bundle laid out in a way opa refuses.
 
 ### Changed
+
+- The bundle tools follow OPA 1.23, which roots a bundle at the folder holding
+  its `.manifest` and names a directory's signed files from there:
+  `opa_bundle_sign` refuses a directory whose `.manifest` is in a subfolder,
+  where the signature would never be read, and leaves `.signatures.json` as it
+  was; `opa_bundle_build` returns what opa warns about in `warnings`, such as
+  the files that leaves out; and `opa_bundle_verify` reads 1.23's messages. A
+  directory signed on one side of 1.23 does not verify on the other, and the
+  hint for a file reported added or missing now says how the OPA in use names
+  them.
 
 - In the Docker image, the errors for an OPA URL on localhost and for a path
   under an allowed folder that nothing is mounted at say what to do in a

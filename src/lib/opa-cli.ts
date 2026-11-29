@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import type { Config } from '../config.js';
 import { loadedBundleType } from './bundle-archive.js';
 import { coerceJsonArg } from './json-coerce.js';
-import { rewriteLoadPaths } from './opa-paths.js';
+import { rewriteLoadPaths, spellRelativeToCommonDirectory } from './opa-paths.js';
 import { runBinary, type SpawnResult } from './subprocess.js';
 
 /** Input for the formatter. */
@@ -376,6 +376,21 @@ export interface BundleVerifyResult extends SpawnResult {
  * caller-side bugs (e.g. an empty `paths` array passed where one is
  * required), since those represent contract violations.
  */
+/** The result for load paths that no single working directory can serve. */
+function driveConflict(drives: string[]): SpawnResult {
+  return {
+    exitCode: 1,
+    stdout: '',
+    stderr:
+      `load paths span more than one drive (${drives.join(', ')}). ` +
+      'opa reads an absolute path as prefix:path, so on Windows it can load documents ' +
+      'from only one drive at a time. Use paths on a single drive.',
+    timedOut: false,
+    aborted: false,
+    durationMs: 0,
+  };
+}
+
 export class OpaCli {
   constructor(private readonly config: Config) {}
 
@@ -655,9 +670,15 @@ export class OpaCli {
     for (const pat of input.ignore ?? []) args.push('--ignore', pat);
     if (input.verificationKey) args.push('--verification-key', input.verificationKey);
     if (input.verificationKeyId) args.push('--verification-key-id', input.verificationKeyId);
-    // After `--`, a path that starts with a dash is still a path.
-    args.push('--', ...input.paths);
-    return this.run(args, undefined, signal, input.paths);
+    // opa build names each module in the archive by the path it was loaded
+    // through, so the paths go relative to their common directory; absolute,
+    // they put the builder's home directory into the bundle. See
+    // lib/opa-paths.ts. After `--`, a path that starts with a dash is still
+    // a path.
+    const spelled = spellRelativeToCommonDirectory(input.paths);
+    if (spelled.conflict) return driveConflict(spelled.conflict.drives);
+    args.push('--', ...spelled.paths);
+    return this.run(args, undefined, signal, [], spelled.cwd);
   }
 
   /**
@@ -760,19 +781,7 @@ export class OpaCli {
     cwd?: string,
   ): Promise<SpawnResult> {
     const rewritten = rewriteLoadPaths(args, loadPaths);
-    if (rewritten.conflict) {
-      return {
-        exitCode: 1,
-        stdout: '',
-        stderr:
-          `load paths span more than one drive (${rewritten.conflict.drives.join(', ')}). ` +
-          'opa reads an absolute path as prefix:path, so on Windows it can load documents ' +
-          'from only one drive at a time. Use paths on a single drive.',
-        timedOut: false,
-        aborted: false,
-        durationMs: 0,
-      };
-    }
+    if (rewritten.conflict) return driveConflict(rewritten.conflict.drives);
 
     const opts: Parameters<typeof runBinary>[1] = {
       args: rewritten.args,

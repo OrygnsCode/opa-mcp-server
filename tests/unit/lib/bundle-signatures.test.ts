@@ -191,10 +191,39 @@ describe('classifyVerificationFailure', () => {
     expect(failure.hint).toMatch(/no scope if it was signed without one/);
   });
 
-  it('explains the directory-name binding on file_added', () => {
-    expect(classifyVerificationFailure('file y not included in bundle signature').hint).toMatch(
-      /different name than it was signed with/,
+  it("explains how this OPA names a directory's files on file_added", () => {
+    const added = 'file y not included in bundle signature';
+    expect(classifyVerificationFailure(added, '1.22.4').hint).toMatch(
+      /another name than it was signed with/,
     );
+    expect(classifyVerificationFailure(added, '1.23.0').hint).toMatch(/signed by OPA before 1\.23/);
+    expect(classifyVerificationFailure(added, '2.0.0').hint).toMatch(/signed by OPA before 1\.23/);
+    // Version not known: both namings are described.
+    expect(classifyVerificationFailure(added).hint).toMatch(/before 1\.23.*1\.23 and later/);
+    expect(classifyVerificationFailure(added, 'not a version').hint).toMatch(/1\.23 and later/);
+  });
+
+  it('allows that a file reported missing may be a naming mismatch', () => {
+    const hint = classifyVerificationFailure(
+      'file(s) [b/data.json] specified in bundle signatures but not found in the target bundle',
+      '1.23.0',
+    ).hint;
+    expect(hint).toMatch(/^If no file was removed/);
+    expect(hint).toMatch(/signed by OPA before 1\.23/);
+  });
+
+  it('recognises a .signatures.json or patch.json below the bundle root (OPA 1.23+)', () => {
+    // The text OPA 1.23.0 prints, with its Go-quoted Windows path.
+    const sigs = classifyVerificationFailure(
+      'error: load error: bundle b1: bundle file "b1\\\\sub\\\\.signatures.json" must be at the bundle root',
+    );
+    expect(sigs.reason).toBe('signatures_malformed');
+    expect(sigs.summary).toMatch(/below its root/);
+    const patch = classifyVerificationFailure(
+      'error: load error: bundle p1: bundle file "p1/sub/patch.json" must be at the bundle root',
+    );
+    expect(patch.reason).toBe('bundle_load_error');
+    expect(patch.summary).toMatch(/patch\.json below its root/);
   });
 
   it('tells an HMAC user to pass signingAlg on key_invalid', () => {
