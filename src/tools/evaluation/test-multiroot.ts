@@ -34,9 +34,12 @@ import {
 import { mentionsPreV1, PRE_V1_HINT, v0CompatibleField } from '../_rego-version.js';
 import type { SpawnResult } from '../../lib/subprocess.js';
 import type { ToolErrorCode } from '../../types.js';
+import type { Shrink } from '../../lib/output.js';
 import {
+  isErrored,
   STRICT_BUILTIN_ERRORS_DESCRIPTION,
   strictBuiltinErrorsUnsupported,
+  withoutTrace,
   type CoverageReport,
   type TestRecord,
 } from './test.js';
@@ -97,8 +100,19 @@ export interface MultiRootTestOutput {
   totalErrored: number;
   totalTests: number;
   rootsRun: number;
+  /**
+   * Every root ran, loaded, and passed every test it has, with none failed,
+   * errored or skipped. A root whose tests all errored has no failures, so
+   * the root counts alone said nothing was wrong.
+   */
+  allPassed: boolean;
+  /** Roots whose policies did not load, or that missed the coverage threshold. */
   rootsWithErrors: number;
   rootsWithFailures: number;
+  /** Roots with a test OPA could not evaluate. */
+  rootsWithErroredTests: number;
+  /** Traces removed to keep the response under OPA_MCP_MAX_RESPONSE_BYTES. */
+  tracesOmitted?: number;
   overallCoveragePct?: number;
   ancestorSkipped?: string[];
 }
@@ -193,7 +207,12 @@ const RegoTestMultirootInput = {
     .describe(
       'Additional directory name patterns to skip during scan (e.g., ["vendor", "*.generated"]). Supports `*` wildcards. Only used with `scanDir`.',
     ),
-  verbose: z.boolean().optional().describe('Emit per-test pass/fail details for each root.'),
+  verbose: z
+    .boolean()
+    .optional()
+    .describe(
+      'Add the evaluation trace (`opa test -v`) to each failing or erroring test. Pass/fail for every test is reported without it. OPA traces passing tests too, which runs to megabytes, so those traces are dropped; over the response cap the rest go before any result does, and `tracesOmitted` counts them.',
+    ),
   coverage: z
     .boolean()
     .optional()
@@ -436,9 +455,14 @@ function processRootOutput(result: SpawnResult, v0Compatible: boolean | undefine
 
   // `error` marks a test OPA could not evaluate; OPA sets it instead of
   // `fail`, so it has to come out of the total alongside failures and skips.
+  // With -v or --var-values OPA traces passing tests wherever a
+  // sub-expression failed: four of them over one input came to 4.5 MB, and
+  // the response was then cut to nothing. A trace explains a failure.
+  records = records.map((r) => (r.fail === true || isErrored(r) ? r : withoutTrace(r)));
+
   const failed = records.filter((r) => r.fail).length;
   const skipped = records.filter((r) => r.skip).length;
-  const errored = records.filter((r) => r.error !== undefined && r.error !== null).length;
+  const errored = records.filter(isErrored).length;
   const passed = records.length - failed - skipped - errored;
   return { passed, failed, skipped, errored, total: records.length, results: records };
 }
@@ -486,211 +510,269 @@ export function registerRegoTestMultiroot(server: McpServer, config: Config): vo
       },
       { signal },
     ) => {
-      return withToolEnvelope<MultiRootTestOutput>(config, async () => {
-        // Exactly one of roots or scanDir is required.
-        const hasRoots = roots !== undefined && roots.length > 0;
-        const hasScanDir = scanDir !== undefined && scanDir.length > 0;
+      return withToolEnvelope<MultiRootTestOutput>(
+        config,
+        async () => {
+          // Exactly one of roots or scanDir is required.
+          const hasRoots = roots !== undefined && roots.length > 0;
+          const hasScanDir = scanDir !== undefined && scanDir.length > 0;
 
-        if (!hasRoots && !hasScanDir) {
-          return err('INVALID_INPUT', 'rego_test_multiroot requires either `roots` or `scanDir`.', {
-            hint: 'Provide an explicit root list via `roots` or a top-level scan directory via `scanDir`.',
-          });
-        }
-        if (hasRoots && hasScanDir) {
-          return err(
-            'INVALID_INPUT',
-            'rego_test_multiroot accepts either `roots` or `scanDir`, not both.',
-          );
-        }
-
-        const coverageMode = coverage === true || threshold !== undefined;
-        const warnings: string[] = [];
-        let resolvedRoots: ResolvedRoot[];
-        let mode: 'explicit' | 'scan';
-        let ancestorSkippedPaths: string[] | undefined;
-
-        if (hasRoots) {
-          // Explicit mode: validate each root path and its include paths.
-          mode = 'explicit';
-          resolvedRoots = [];
-          for (const root of roots) {
-            const pathValidation = validatePaths([root.path], config, { mustExist: true });
-            if (!pathValidation.ok) return pathValidation.error;
-            const resolvedPath = pathValidation.resolved[0]!;
-
-            const resolvedIncludes: string[] = [];
-            if (root.include?.length) {
-              const includeValidation = validatePaths(root.include, config, { mustExist: true });
-              if (!includeValidation.ok) return includeValidation.error;
-              resolvedIncludes.push(...includeValidation.resolved);
-            }
-
-            resolvedRoots.push({ path: resolvedPath, name: root.name, include: resolvedIncludes });
-          }
-        } else {
-          // Scan mode: validate scanDir and sharedPaths, then discover leaf roots.
-          mode = 'scan';
-
-          const scanDirValidation = validatePaths([scanDir!], config, { mustExist: true });
-          if (!scanDirValidation.ok) return scanDirValidation.error;
-          const resolvedScanDir = scanDirValidation.resolved[0]!;
-
-          const resolvedSharedPaths: string[] = [];
-          if (sharedPaths?.length) {
-            const spValidation = validatePaths(sharedPaths, config, { mustExist: true });
-            if (!spValidation.ok) return spValidation.error;
-            resolvedSharedPaths.push(...spValidation.resolved);
-          }
-
-          const effectiveMaxRoots = maxRoots ?? 50;
-          const discovery = await discoverLeafTestRoots(resolvedScanDir, {
-            maxDepth: maxDepth ?? 10,
-            maxRoots: effectiveMaxRoots,
-            ignorePatterns: ignorePatterns ?? [],
-            sharedPathsResolved: resolvedSharedPaths,
-          });
-
-          if (discovery.tooMany) {
+          if (!hasRoots && !hasScanDir) {
             return err(
               'INVALID_INPUT',
-              `Scan found more than ${effectiveMaxRoots} test roots in ${scanDir}. Narrow the scan with a more specific scanDir, sharedPaths, or ignorePatterns, or raise maxRoots.`,
-              { hint: 'Use explicit roots mode to enumerate roots manually.' },
-            );
-          }
-
-          if (discovery.roots.length === 0) {
-            return err(
-              'NO_TESTS_FOUND',
-              `No test roots found under ${scanDir}. Ensure *_test.rego files exist.`,
+              'rego_test_multiroot requires either `roots` or `scanDir`.',
               {
-                hint: 'Tests live in *_test.rego files with rules named test_*. If shared libraries hold tests, list them explicitly with `roots`.',
+                hint: 'Provide an explicit root list via `roots` or a top-level scan directory via `scanDir`.',
               },
             );
           }
-
-          if (discovery.ancestorSkipped.length > 0) {
-            const count = discovery.ancestorSkipped.length;
-            warnings.push(
-              `${count} director${count === 1 ? 'y has' : 'ies have'} test files alongside subdirectories that also have test files and were skipped to avoid double-running: ${discovery.ancestorSkipped.join(', ')}. Use explicit roots mode with per-root include paths to run these.`,
+          if (hasRoots && hasScanDir) {
+            return err(
+              'INVALID_INPUT',
+              'rego_test_multiroot accepts either `roots` or `scanDir`, not both.',
             );
-            ancestorSkippedPaths = discovery.ancestorSkipped;
           }
 
-          resolvedRoots = discovery.roots.map((r) => ({
-            path: r,
-            include: resolvedSharedPaths,
-          }));
-        }
+          const coverageMode = coverage === true || threshold !== undefined;
+          const warnings: string[] = [];
+          let resolvedRoots: ResolvedRoot[];
+          let mode: 'explicit' | 'scan';
+          let ancestorSkippedPaths: string[] | undefined;
 
-        // Sequential per-root execution.
-        const rootResults: RootTestResult[] = [];
-        let abortedAt: number | undefined;
+          if (hasRoots) {
+            // Explicit mode: validate each root path and its include paths.
+            mode = 'explicit';
+            resolvedRoots = [];
+            for (const root of roots) {
+              const pathValidation = validatePaths([root.path], config, { mustExist: true });
+              if (!pathValidation.ok) return pathValidation.error;
+              const resolvedPath = pathValidation.resolved[0]!;
 
-        for (let i = 0; i < resolvedRoots.length; i++) {
-          if (signal?.aborted) {
-            abortedAt = i;
-            break;
-          }
-
-          const root = resolvedRoots[i]!;
-          const paths = [root.path, ...root.include];
-
-          const result = await opa.test(
-            { paths, verbose, runPattern, varValues, v0Compatible, strictBuiltinErrors },
-            signal,
-          );
-
-          // Client cancellation: break loop and return partial results with a warning.
-          if (result.aborted) {
-            abortedAt = i;
-            break;
-          }
-          // Systemic failures (binary missing, timeout, output over the capture
-          // limit) abort the entire run. Share the ladder in mapSubprocessFailure
-          // rather than repeating it: every one of these is killed and so reports
-          // a null exit code, and a local copy silently misses whichever case is
-          // added next. Cancellation is handled above, so it never reaches here.
-          const failure = mapSubprocessFailure(result, 'opa');
-          if (failure) return failure;
-          // The same opa runs every root, so a missing flag fails them all.
-          const tooOld = strictBuiltinErrorsUnsupported(result.stderr);
-          if (tooOld) return tooOld;
-
-          let outcome = processRootOutput(result, v0Compatible);
-
-          // opa's coverage output has no test records in it, so coverage comes
-          // from a second run, and only for a root whose tests all passed or
-          // were skipped: opa prints no report for a run with a failure.
-          if (coverageMode && outcome.error === undefined) {
-            if (outcome.failed > 0 || outcome.errored > 0) {
-              outcome = { ...outcome, note: COVERAGE_SKIPPED };
-            } else {
-              const coverageRun = await opa.test(
-                { paths, coverage: true, runPattern, threshold, v0Compatible, strictBuiltinErrors },
-                signal,
-              );
-              if (coverageRun.aborted) {
-                abortedAt = i;
-                break;
+              const resolvedIncludes: string[] = [];
+              if (root.include?.length) {
+                const includeValidation = validatePaths(root.include, config, { mustExist: true });
+                if (!includeValidation.ok) return includeValidation.error;
+                resolvedIncludes.push(...includeValidation.resolved);
               }
-              const coverageFailure = mapSubprocessFailure(coverageRun, 'opa');
-              if (coverageFailure) return coverageFailure;
-              outcome = { ...outcome, ...readCoverage(coverageRun, threshold) };
+
+              resolvedRoots.push({
+                path: resolvedPath,
+                name: root.name,
+                include: resolvedIncludes,
+              });
+            }
+          } else {
+            // Scan mode: validate scanDir and sharedPaths, then discover leaf roots.
+            mode = 'scan';
+
+            const scanDirValidation = validatePaths([scanDir!], config, { mustExist: true });
+            if (!scanDirValidation.ok) return scanDirValidation.error;
+            const resolvedScanDir = scanDirValidation.resolved[0]!;
+
+            const resolvedSharedPaths: string[] = [];
+            if (sharedPaths?.length) {
+              const spValidation = validatePaths(sharedPaths, config, { mustExist: true });
+              if (!spValidation.ok) return spValidation.error;
+              resolvedSharedPaths.push(...spValidation.resolved);
+            }
+
+            const effectiveMaxRoots = maxRoots ?? 50;
+            const discovery = await discoverLeafTestRoots(resolvedScanDir, {
+              maxDepth: maxDepth ?? 10,
+              maxRoots: effectiveMaxRoots,
+              ignorePatterns: ignorePatterns ?? [],
+              sharedPathsResolved: resolvedSharedPaths,
+            });
+
+            if (discovery.tooMany) {
+              return err(
+                'INVALID_INPUT',
+                `Scan found more than ${effectiveMaxRoots} test roots in ${scanDir}. Narrow the scan with a more specific scanDir, sharedPaths, or ignorePatterns, or raise maxRoots.`,
+                { hint: 'Use explicit roots mode to enumerate roots manually.' },
+              );
+            }
+
+            if (discovery.roots.length === 0) {
+              return err(
+                'NO_TESTS_FOUND',
+                `No test roots found under ${scanDir}. Ensure *_test.rego files exist.`,
+                {
+                  hint: 'Tests live in *_test.rego files with rules named test_*. If shared libraries hold tests, list them explicitly with `roots`.',
+                },
+              );
+            }
+
+            if (discovery.ancestorSkipped.length > 0) {
+              const count = discovery.ancestorSkipped.length;
+              warnings.push(
+                `${count} director${count === 1 ? 'y has' : 'ies have'} test files alongside subdirectories that also have test files and were skipped to avoid double-running: ${discovery.ancestorSkipped.join(', ')}. Use explicit roots mode with per-root include paths to run these.`,
+              );
+              ancestorSkippedPaths = discovery.ancestorSkipped;
+            }
+
+            resolvedRoots = discovery.roots.map((r) => ({
+              path: r,
+              include: resolvedSharedPaths,
+            }));
+          }
+
+          // Sequential per-root execution.
+          const rootResults: RootTestResult[] = [];
+          let abortedAt: number | undefined;
+
+          for (let i = 0; i < resolvedRoots.length; i++) {
+            if (signal?.aborted) {
+              abortedAt = i;
+              break;
+            }
+
+            const root = resolvedRoots[i]!;
+            const paths = [root.path, ...root.include];
+
+            const result = await opa.test(
+              { paths, verbose, runPattern, varValues, v0Compatible, strictBuiltinErrors },
+              signal,
+            );
+
+            // Client cancellation: break loop and return partial results with a warning.
+            if (result.aborted) {
+              abortedAt = i;
+              break;
+            }
+            // Systemic failures (binary missing, timeout, output over the capture
+            // limit) abort the entire run. Share the ladder in mapSubprocessFailure
+            // rather than repeating it: every one of these is killed and so reports
+            // a null exit code, and a local copy silently misses whichever case is
+            // added next. Cancellation is handled above, so it never reaches here.
+            const failure = mapSubprocessFailure(result, 'opa');
+            if (failure) return failure;
+            // The same opa runs every root, so a missing flag fails them all.
+            const tooOld = strictBuiltinErrorsUnsupported(result.stderr);
+            if (tooOld) return tooOld;
+
+            let outcome = processRootOutput(result, v0Compatible);
+
+            // opa's coverage output has no test records in it, so coverage comes
+            // from a second run, and only for a root whose tests all passed or
+            // were skipped: opa prints no report for a run with a failure.
+            if (coverageMode && outcome.error === undefined) {
+              if (outcome.failed > 0 || outcome.errored > 0) {
+                outcome = { ...outcome, note: COVERAGE_SKIPPED };
+              } else {
+                const coverageRun = await opa.test(
+                  {
+                    paths,
+                    coverage: true,
+                    runPattern,
+                    threshold,
+                    v0Compatible,
+                    strictBuiltinErrors,
+                  },
+                  signal,
+                );
+                if (coverageRun.aborted) {
+                  abortedAt = i;
+                  break;
+                }
+                const coverageFailure = mapSubprocessFailure(coverageRun, 'opa');
+                if (coverageFailure) return coverageFailure;
+                outcome = { ...outcome, ...readCoverage(coverageRun, threshold) };
+              }
+            }
+
+            const rootResult: RootTestResult = {
+              path: root.path,
+              ...outcome,
+            };
+            if (root.name !== undefined) rootResult.name = root.name;
+            if (root.include.length > 0) rootResult.include = root.include;
+            rootResults.push(rootResult);
+          }
+
+          if (abortedAt !== undefined) {
+            warnings.push(
+              `Run was cancelled after ${rootResults.length} of ${resolvedRoots.length} root${resolvedRoots.length === 1 ? '' : 's'}.`,
+            );
+          }
+
+          // Aggregate totals across all roots. A root whose policies did not load
+          // ran no tests and carries zeros; one that missed the coverage threshold
+          // ran them, and they count.
+          const totalPassed = rootResults.reduce((s, r) => s + r.passed, 0);
+          const totalFailed = rootResults.reduce((s, r) => s + r.failed, 0);
+          const totalSkipped = rootResults.reduce((s, r) => s + r.skipped, 0);
+          const totalErrored = rootResults.reduce((s, r) => s + r.errored, 0);
+          const totalTests = rootResults.reduce((s, r) => s + r.total, 0);
+          const rootsWithErrors = rootResults.filter((r) => r.error !== undefined).length;
+          const rootsWithFailures = rootResults.filter((r) => r.failed > 0).length;
+          const rootsWithErroredTests = rootResults.filter((r) => r.errored > 0).length;
+          const allPassed =
+            abortedAt === undefined &&
+            rootResults.length > 0 &&
+            rootResults.every(
+              (r) => r.error === undefined && r.failed === 0 && r.errored === 0 && r.skipped === 0,
+            ) &&
+            totalPassed > 0;
+
+          const output: MultiRootTestOutput = {
+            mode,
+            roots: rootResults,
+            totalPassed,
+            totalFailed,
+            totalSkipped,
+            totalErrored,
+            totalTests,
+            rootsRun: rootResults.length,
+            allPassed,
+            rootsWithErrors,
+            rootsWithFailures,
+            rootsWithErroredTests,
+          };
+
+          if (coverageMode) {
+            const overallCoveragePct = computeOverallCoveragePct(rootResults);
+            if (overallCoveragePct !== undefined) {
+              output.overallCoveragePct = overallCoveragePct;
             }
           }
 
-          const rootResult: RootTestResult = {
-            path: root.path,
-            ...outcome,
-          };
-          if (root.name !== undefined) rootResult.name = root.name;
-          if (root.include.length > 0) rootResult.include = root.include;
-          rootResults.push(rootResult);
-        }
-
-        if (abortedAt !== undefined) {
-          warnings.push(
-            `Run was cancelled after ${rootResults.length} of ${resolvedRoots.length} root${resolvedRoots.length === 1 ? '' : 's'}.`,
-          );
-        }
-
-        // Aggregate totals across all roots. A root whose policies did not load
-        // ran no tests and carries zeros; one that missed the coverage threshold
-        // ran them, and they count.
-        const totalPassed = rootResults.reduce((s, r) => s + r.passed, 0);
-        const totalFailed = rootResults.reduce((s, r) => s + r.failed, 0);
-        const totalSkipped = rootResults.reduce((s, r) => s + r.skipped, 0);
-        const totalErrored = rootResults.reduce((s, r) => s + r.errored, 0);
-        const totalTests = rootResults.reduce((s, r) => s + r.total, 0);
-        const rootsWithErrors = rootResults.filter((r) => r.error !== undefined).length;
-        const rootsWithFailures = rootResults.filter((r) => r.failed > 0).length;
-
-        const output: MultiRootTestOutput = {
-          mode,
-          roots: rootResults,
-          totalPassed,
-          totalFailed,
-          totalSkipped,
-          totalErrored,
-          totalTests,
-          rootsRun: rootResults.length,
-          rootsWithErrors,
-          rootsWithFailures,
-        };
-
-        if (coverageMode) {
-          const overallCoveragePct = computeOverallCoveragePct(rootResults);
-          if (overallCoveragePct !== undefined) {
-            output.overallCoveragePct = overallCoveragePct;
+          if (ancestorSkippedPaths !== undefined && ancestorSkippedPaths.length > 0) {
+            output.ancestorSkipped = ancestorSkippedPaths;
           }
-        }
 
-        if (ancestorSkippedPaths !== undefined && ancestorSkippedPaths.length > 0) {
-          output.ancestorSkipped = ancestorSkippedPaths;
-        }
-
-        return ok<MultiRootTestOutput>(output, warnings.length > 0 ? warnings : undefined);
-      });
+          return ok<MultiRootTestOutput>(output, warnings.length > 0 ? warnings : undefined);
+        },
+        { shrink: shrinkRootTraces },
+      );
     },
   );
 }
+
+/**
+ * Over the response cap, give up traces before anything else, as rego_test
+ * does: every trace comes off, then those of failing and erroring tests go
+ * back, root by root, while they fit. Undefined when even the bare records
+ * do not fit, which leaves the generic truncation to the caller.
+ */
+export const shrinkRootTraces: Shrink<MultiRootTestOutput> = (data, fits) => {
+  const traced = data.roots.reduce(
+    (n, root) => n + root.results.filter((r) => r.trace !== undefined).length,
+    0,
+  );
+  if (traced === 0) return undefined;
+  const roots = data.roots.map((root) => ({ ...root, results: root.results.map(withoutTrace) }));
+  const candidate: MultiRootTestOutput = { ...data, roots, tracesOmitted: traced };
+  if (!fits(candidate)) return undefined;
+  data.roots.forEach((root, i) => {
+    root.results.forEach((original, j) => {
+      if (original.trace === undefined || !(original.fail === true || isErrored(original))) return;
+      roots[i]!.results[j] = original;
+      candidate.tracesOmitted! -= 1;
+      if (!fits(candidate)) {
+        roots[i]!.results[j] = withoutTrace(original);
+        candidate.tracesOmitted! += 1;
+      }
+    });
+  });
+  return candidate;
+};

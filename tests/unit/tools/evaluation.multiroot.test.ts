@@ -694,3 +694,113 @@ describe('rego_test_multiroot errored records', () => {
     expect(env.data?.roots[0]).toMatchObject({ passed: 1, errored: 1 });
   });
 });
+
+describe('rego_test_multiroot summary', () => {
+  it('is not allPassed when a root has only errored tests, and counts that root', async () => {
+    // Neither rootsWithErrors (a root that did not load) nor rootsWithFailures
+    // (a failed test) covered it, so both read 0 while tests errored.
+    mockRun
+      .mockResolvedValueOnce(
+        spawnFailure(
+          2,
+          '',
+          JSON.stringify([
+            { name: 'test_conflict', error: { code: 'eval_conflict_error', message: 'x' } },
+          ]),
+        ),
+      )
+      .mockResolvedValueOnce(spawnSuccess(testRecordsPass()));
+    const server = makeServer();
+    registerRegoTestMultiroot(server, baseConfig);
+    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+      roots: [{ path: root1() }, { path: root2() }],
+    });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect(env.data).toMatchObject({
+      allPassed: false,
+      rootsWithErrors: 0,
+      rootsWithFailures: 0,
+      rootsWithErroredTests: 1,
+      totalErrored: 1,
+    });
+  });
+
+  it('is allPassed only when every root passed every test', async () => {
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess(testRecordsPass()))
+      .mockResolvedValueOnce(spawnSuccess(testRecordsPass('data.other')));
+    const server = makeServer();
+    registerRegoTestMultiroot(server, baseConfig);
+    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+      roots: [{ path: root1() }, { path: root2() }],
+    });
+    expect(env.data?.allPassed).toBe(true);
+
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(2, '', JSON.stringify([{ name: 'todo_test_x', skip: true }])),
+    );
+    const skipped = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+      roots: [{ path: root1() }],
+    });
+    expect(skipped.data?.allPassed).toBe(false);
+  });
+});
+
+describe('rego_test_multiroot traces', () => {
+  const trace = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      op: 'Eval',
+      query_id: i,
+      node: { text: 'x'.repeat(40) },
+    }));
+
+  it('drops the traces of passing tests and keeps those of failing ones', async () => {
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(
+        2,
+        '',
+        JSON.stringify([
+          { name: 'test_ok', duration: 1, trace: trace(3) },
+          { name: 'test_bad', fail: true, duration: 1, trace: trace(3) },
+        ]),
+      ),
+    );
+    const server = makeServer();
+    registerRegoTestMultiroot(server, baseConfig);
+    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+      roots: [{ path: root1() }],
+      verbose: true,
+    });
+    const [ok, bad] = env.data!.roots[0]!.results;
+    expect(ok!.trace).toBeUndefined();
+    expect(bad!.trace).toHaveLength(3);
+    expect(env.data?.tracesOmitted).toBeUndefined();
+  });
+
+  it('over the response cap gives up traces, not the results', async () => {
+    // Each failing trace is about 4 KB; the cap holds the records and one.
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(
+        2,
+        '',
+        JSON.stringify([
+          { name: 'test_a', fail: true, duration: 1, trace: trace(60) },
+          { name: 'test_b', fail: true, duration: 1, trace: trace(60) },
+          { name: 'test_c', fail: true, duration: 1, trace: trace(60) },
+        ]),
+      ),
+    );
+    const server = makeServer();
+    registerRegoTestMultiroot(server, { ...baseConfig, maxResponseBytes: 9_000 });
+    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+      roots: [{ path: root1() }],
+      verbose: true,
+    });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect(env.data?.totalFailed).toBe(3);
+    const traced = env.data!.roots[0]!.results.filter((r) => r.trace !== undefined).length;
+    expect(traced).toBeGreaterThan(0);
+    expect(traced).toBeLessThan(3);
+    expect(env.data?.tracesOmitted).toBe(3 - traced);
+  });
+});
