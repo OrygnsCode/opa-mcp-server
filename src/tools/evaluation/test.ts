@@ -133,7 +133,7 @@ export interface TestRecord {
 }
 
 /** A test that could not run is neither a pass nor a failure. */
-function isErrored(r: TestRecord): boolean {
+export function isErrored(r: TestRecord): boolean {
   return r.error !== undefined && r.error !== null;
 }
 
@@ -324,7 +324,7 @@ export function registerRegoTest(server: McpServer, config: Config): void {
 }
 
 /** A record without its trace. */
-function withoutTrace(record: TestRecord): TestRecord {
+export function withoutTrace(record: TestRecord): TestRecord {
   if (record.trace === undefined) return record;
   const { trace: _trace, ...rest } = record;
   return rest;

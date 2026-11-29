@@ -135,6 +135,14 @@ These affect every earlier version.
   with 120 rules over 60 fields return a 247 KB file, over the response cap.
   A plain-style function stub now writes the call out in a comment for you
   to complete.
+- `rego_test_multiroot` with `verbose` kept the trace OPA attaches to passing
+  tests, so four tests over one input came to 4.5 MB and the response was cut
+  to a truncation notice with no counts in it. Passing tests' traces are now
+  dropped, as `rego_test` does, and over the response cap the remaining
+  traces go first, counted in `tracesOmitted`. A root whose tests all errored
+  showed in neither `rootsWithErrors` nor `rootsWithFailures`; it is now
+  counted in `rootsWithErroredTests`, and a new `allPassed` is true only when
+  every root ran and passed every test.
 
 ### Changed
 
