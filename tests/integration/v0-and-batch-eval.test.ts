@@ -393,3 +393,50 @@ v := input.b if input.b
     expect(env.data?.batch[1]?.partial?.queries ?? []).toHaveLength(0);
   });
 });
+
+describe('partial evaluation with an input document', () => {
+  const POLICY = 'package p\n\nallow if {\n\tinput.role == "admin"\n\tinput.region == "eu"\n}\n';
+  type Residual = {
+    result?: Array<{ queries?: unknown[][] }>;
+    partial?: { queries?: unknown[][] };
+  };
+
+  // OPA ignores every input value under an unknown; with `input` itself
+  // unknown, the default, the residual still asked for input.role.
+  it('refuses an input that the default unknowns would make OPA ignore', async () => {
+    for (const tool of ['rego_compile_query', 'rego_eval'] as const) {
+      const env = await callTool(server(), tool, {
+        query: 'data.p.allow == true',
+        source: POLICY,
+        input: { role: 'admin' },
+        ...(tool === 'rego_eval' ? { partial: true } : {}),
+      });
+      expect(env.error?.code, tool).toBe('INVALID_INPUT');
+    }
+  });
+
+  it('substitutes the input when only the unknown fields are named', async () => {
+    const env = await callTool<Residual>(server(), 'rego_compile_query', {
+      query: 'data.p.allow == true',
+      source: POLICY,
+      input: { role: 'admin' },
+      unknowns: ['input.region'],
+    });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect(env.warnings).toBeUndefined();
+    const text = JSON.stringify(env.data);
+    expect(text).toContain('"region"');
+    expect(text).not.toContain('"role"');
+  });
+
+  it('warns about a value given for a field that is also unknown', async () => {
+    const env = await callTool(server(), 'rego_compile_query', {
+      query: 'data.p.allow == true',
+      source: POLICY,
+      input: { role: 'admin', region: 'eu' },
+      unknowns: ['input.region'],
+    });
+    expect(env.ok).toBe(true);
+    expect(env.warnings?.join(' ')).toContain('input.region');
+  });
+});

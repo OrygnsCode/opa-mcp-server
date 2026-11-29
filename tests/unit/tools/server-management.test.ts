@@ -702,6 +702,47 @@ describe('opa_compile_query (server-side partial eval)', () => {
     const body = JSON.parse(lastFetchCall().init.body as string) as { unknowns: string[] };
     expect(body.unknowns).toEqual(['input.user', 'input.action']);
   });
+
+  // OPA does not use an input value under an unknown, so with the default
+  // ["input"] the residual still asked for every field the input gave.
+  it('refuses an input with the default unknowns, without calling the server', async () => {
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const env = await callTool(server, 'opa_compile_query', {
+      query: 'data.rbac.allow == true',
+      input: { user: 'alice' },
+    });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('warns about an input value that an unknown covers, with or without a target', async () => {
+    fetchMock.mockResolvedValueOnce(okResponse({ result: { queries: [] } }));
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const env = await callTool(server, 'opa_compile_query', {
+      query: 'data.rbac.allow == true',
+      input: { user: 'alice', action: 'read' },
+      unknowns: ['input.action'],
+    });
+    expect(env.ok).toBe(true);
+    expect(env.warnings?.[0]).toContain('input.action');
+
+    fetchMock.mockResolvedValueOnce(
+      okResponse(
+        { result: { query: '' } },
+        { contentType: 'application/vnd.opa.sql.postgresql+json' },
+      ),
+    );
+    const filtered = await callTool(server, 'opa_compile_query', {
+      target: 'sql.postgresql',
+      path: 'filters/include',
+      input: { fruits: { colour: 'green' } },
+      unknowns: ['input.fruits'],
+    });
+    expect(filtered.ok).toBe(true);
+    expect(filtered.warnings?.[0]).toContain('input.fruits');
+  });
 });
 
 describe('opa_compile_query with a data filter target', () => {
