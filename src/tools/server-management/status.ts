@@ -42,38 +42,50 @@ function healthReason(e: OpaHttpError): string | undefined {
  * with the document, puts a live credential into a transcript. The header names
  * survive, so the document still answers what the server is configured to send.
  */
-function redactServiceHeaders(document: unknown): unknown {
+export function redactServiceHeaders(document: unknown): unknown {
   if (typeof document !== 'object' || document === null || Array.isArray(document)) {
     return document;
   }
   const doc = document as Record<string, unknown>;
   const services = doc['services'];
-  if (typeof services !== 'object' || services === null || Array.isArray(services)) {
-    return document;
+  // OPA takes `services` as a map of name to service or as a list of
+  // services that carry their own `name`, and returns either as written.
+  if (Array.isArray(services)) return { ...doc, services: services.map(redactService) };
+  if (typeof services !== 'object' || services === null) return document;
+  return {
+    ...doc,
+    services: Object.fromEntries(
+      Object.entries(services as Record<string, unknown>).map(([name, s]) => [
+        name,
+        redactService(s),
+      ]),
+    ),
+  };
+}
+
+/** One service with its header values, and any password in its URL, replaced. */
+function redactService(service: unknown): unknown {
+  if (typeof service !== 'object' || service === null || Array.isArray(service)) return service;
+  const entry = { ...(service as Record<string, unknown>) };
+  const headers = entry['headers'];
+  if (typeof headers === 'object' && headers !== null && !Array.isArray(headers)) {
+    entry['headers'] = Object.fromEntries(Object.keys(headers).map((k) => [k, REDACTED]));
   }
-
-  let touched = false;
-  const redactedServices: Record<string, unknown> = {};
-
-  for (const [name, service] of Object.entries(services as Record<string, unknown>)) {
-    if (typeof service !== 'object' || service === null || Array.isArray(service)) {
-      redactedServices[name] = service;
-      continue;
+  // A URL can carry a user name and password, which OPA returns as written.
+  if (typeof entry['url'] === 'string') {
+    try {
+      const url = new URL(entry['url']);
+      if (url.username || url.password) {
+        // The marker would be percent-encoded here, so a plain word stands in.
+        url.username = url.username ? 'redacted' : '';
+        url.password = url.password ? 'redacted' : '';
+        entry['url'] = url.toString();
+      }
+    } catch {
+      // Not a URL OPA could use either; left as written.
     }
-    const entry = service as Record<string, unknown>;
-    const headers = entry['headers'];
-    if (typeof headers !== 'object' || headers === null || Array.isArray(headers)) {
-      redactedServices[name] = service;
-      continue;
-    }
-    touched = true;
-    redactedServices[name] = {
-      ...entry,
-      headers: Object.fromEntries(Object.keys(headers).map((k) => [k, REDACTED])),
-    };
   }
-
-  return touched ? { ...doc, services: redactedServices } : document;
+  return entry;
 }
 
 export function registerStatusTools(server: McpServer, config: Config): void {

@@ -29,6 +29,8 @@ import {
 import { err, ok } from '../../lib/errors.js';
 import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
 import { conftestFailure } from './_failure.js';
+import { conftestFileReadRefusal } from '../../lib/conftest-file-reads.js';
+import { defaultPolicyDir } from './_default-policy.js';
 
 const ConftestVerifyInput = {
   policy: z
@@ -87,7 +89,8 @@ export function registerConftestVerify(server: McpServer, config: Config): void 
         'verifying that the policies themselves are correct. Equivalent to `opa test` but using ' +
         "conftest's policy-loading machinery. Returns per-file pass/fail results, and " +
         'NO_TESTS_FOUND when the directory holds no test rules. ' +
-        'Requires `conftest` on PATH or `CONFTEST_BINARY` set; returns CONFTEST_NOT_FOUND otherwise.',
+        'Requires `conftest` on PATH or `CONFTEST_BINARY` set; returns CONFTEST_NOT_FOUND otherwise. ' +
+        'A policy that calls parse_config_file or parse_combined_config_files is refused unless the operator sets OPA_MCP_CONFTEST_FILE_READS: they read files outside the allowed folders.',
       inputSchema: ConftestVerifyInput,
       annotations: {
         // Runs Rego supplied by the caller; a policy can reach, and write to, a remote system through http.send.
@@ -102,6 +105,10 @@ export function registerConftestVerify(server: McpServer, config: Config): void 
           const v = validatePaths([input.policy], config, { mustExist: true });
           if (!v.ok) return v.error;
           input = { ...input, policy: v.resolved[0] };
+        } else {
+          const d = defaultPolicyDir(config, { mustExist: true });
+          if (!d.ok) return d.error;
+          input = { ...input, policy: d.path };
         }
 
         if (input.data?.length) {
@@ -109,6 +116,9 @@ export function registerConftestVerify(server: McpServer, config: Config): void 
           if (!v.ok) return v.error;
           input = { ...input, data: v.resolved };
         }
+
+        const fileReads = await conftestFileReadRefusal({ paths: [input.policy] });
+        if (fileReads) return fileReads;
 
         // ── Run conftest verify ──────────────────────────────────────────
         const result = await conftest.verify(

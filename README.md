@@ -340,6 +340,7 @@ variable is optional; defaults are sensible for a local OPA on
 | `OPA_MCP_MAX_SUBPROCESS_BYTES` | `33554432` (32 MiB)          | Maximum bytes captured from a subprocess's stdout and stderr, counted separately. On overflow the stream is clamped, the child is stopped, and the tool returns `OUTPUT_TOO_LARGE`. Distinct from `OPA_MCP_MAX_RESPONSE_BYTES`, which trims the reply after the output is already in memory. |
 | `OPA_MCP_PASSTHROUGH_ENV`      | _(unset)_                    | Comma-separated variable names to pass through to `opa`, `regal` and `conftest`. Everything else is withheld. **Anything named here is readable by any policy the server evaluates**, via `opa.runtime().env`, so use it only for values that are safe in that position.                     |
 | `OPA_MCP_BLOCK_ENV`            | _(unset)_                    | Comma-separated variable names to withhold from `opa`, `regal` and `conftest` even when they are on the built-in allow-list. Applied last, so it also overrides `OPA_MCP_PASSTHROUGH_ENV`. Use it to drop the proxy variables, which can carry credentials, at the cost of proxy support.    |
+| `OPA_MCP_CONFTEST_FILE_READS`  | _(unset)_                    | Set to `1` to let conftest policies call `parse_config_file` and `parse_combined_config_files`. They read the file named relative to the policy, and `..` reaches outside the allowed folders, so `conftest_test` and `conftest_verify` refuse a policy that calls them unless this is set.  |
 
 Paths in `OPA_MCP_ALLOWED_PATHS` must be absolute, and a `*_BINARY` value is
 either a bare command name looked up on `PATH` or an absolute path; anything
@@ -720,7 +721,15 @@ be exposed on the network.
   `OPA_MCP_ALLOWED_PATHS` or, when it is unset, outside the folders the
   client shares as MCP roots. With neither, file tools return
   `PATH_NOT_ALLOWED`. If the client's roots cannot be read, file tools are
-  disabled rather than left on the previous list.
+  disabled rather than left on the previous list. A folder is refused when a
+  link anywhere inside it leads outside those folders, since `opa`, `regal`
+  and `conftest` follow links when they walk it, and on Windows a path whose
+  parts end in a dot or a space, or name a data stream, is refused because
+  Windows opens something other than the path checked.
+- **Conftest policies cannot read files by name.** conftest's
+  `parse_config_file` and `parse_combined_config_files` read a file named
+  relative to the policy, and `..` reaches any file on the drive, so a policy
+  that calls them is refused unless `OPA_MCP_CONFTEST_FILE_READS` is set.
 - Subprocesses run with `shell: false`, a hard timeout, and a byte cap on
   captured output.
 - **Evaluated policy cannot read the server's environment.** Rego exposes the

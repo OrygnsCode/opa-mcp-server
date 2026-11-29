@@ -19,6 +19,7 @@ import { classifyVerificationFailure, DELTA_BUNDLE_FAILURE } from '../../lib/bun
 import { err, ok } from '../../lib/errors.js';
 import { OpaCli, type BundleVerifyInput } from '../../lib/opa-cli.js';
 import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
+import { opaWarnings, rerootedAt } from './_warnings.js';
 
 const OpaBundleVerifyInput = {
   bundle: z
@@ -170,6 +171,23 @@ export function registerOpaBundleVerify(server: McpServer, config: Config): void
             'UNKNOWN_ERROR',
             'opa exited 0, but the bundle it wrote back could not be read to confirm it is not an unsigned delta bundle, so it is not reported as verified.',
             { details },
+          );
+        }
+
+        // OPA 1.23 and later root a folder at the .manifest under it, verify
+        // only what is there, and warn about the files above it. Those sit
+        // in the folder covered by no signature, and a build of the folder
+        // from its parent takes them in, so the folder is not verified.
+        const warnings = opaWarnings(result.stdout, result.stderr);
+        const rootedAt = rerootedAt(warnings);
+        if (rootedAt !== undefined) {
+          return err(
+            'INVALID_BUNDLE',
+            `Bundle signature verification failed: the folder holds files outside the signed bundle at ${rootedAt}.`,
+            {
+              hint: 'OPA 1.23 and later root a bundle at the folder holding its .manifest and verify only what is under it. Verify that folder itself, or remove the files above it.',
+              details: { reason: 'file_added', rootedAt, warnings },
+            },
           );
         }
 

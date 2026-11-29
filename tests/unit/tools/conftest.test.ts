@@ -13,7 +13,7 @@
  *   - conftest_pull does NOT require policy dir to exist
  *   - conftest_push DOES require policy dir to exist
  */
-import { mkdir, rm, symlink } from 'node:fs/promises';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -112,6 +112,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
     });
 
@@ -129,6 +130,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
       parser: 'json',
     });
@@ -155,6 +157,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [failingConfig],
     });
 
@@ -181,6 +184,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [failingConfig],
       failOnWarn: true,
     });
@@ -202,6 +206,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
     });
 
@@ -236,6 +241,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
     });
 
@@ -251,6 +257,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       inlineConfig: 'apiVersion: v1\nkind: Pod',
     });
 
@@ -296,7 +303,10 @@ describe('conftest_test', () => {
     const cfg = { ...baseConfig, conftestBinary: '/usr/local/bin/conftest' };
     const server = makeServer();
     registerConftestTools(server, cfg);
-    await callTool(server, 'conftest_test', { files: [passingConfig] });
+    await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
 
     expect(mockRun).toHaveBeenCalledWith('/usr/local/bin/conftest', expect.any(Object));
   });
@@ -308,6 +318,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
     });
 
@@ -349,6 +360,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
     });
 
@@ -371,6 +383,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
       allNamespaces: true,
     });
@@ -390,6 +403,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
     });
     expect(env.ok, JSON.stringify(env.error)).toBe(true);
@@ -433,6 +447,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
       allNamespaces: true,
     });
@@ -450,6 +465,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
     });
     expect(env.data?.results[0]?.exceptions[0]?.msg).toBe('data.main.exception');
@@ -459,6 +475,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
       inlineConfig: 'kind: Good',
       inlineConfigParser: '../../../escaped',
     });
@@ -472,6 +489,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
       parser: 'yaml; rm -rf /',
     });
@@ -483,7 +501,7 @@ describe('conftest_test', () => {
   it('rejects calls with neither files nor inlineConfig', async () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', {});
+    const env = await callTool(server, 'conftest_test', { policy: policyDir });
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('INVALID_INPUT');
     expect(env.error?.message).toMatch(/inlineConfig/);
@@ -493,6 +511,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
       inlineConfig: 'foo: bar',
     });
@@ -519,7 +538,10 @@ describe('conftest_test', () => {
   it('rejects files outside allowed roots', async () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', { files: ['/etc/config.yaml'] });
+    const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: ['/etc/config.yaml'],
+    });
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
   });
 
@@ -527,6 +549,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
       files: [fixturePath('conftest', 'configs', 'does-not-exist.yaml')],
     });
     expect(env.error?.code).toBe('PATH_NOT_FOUND');
@@ -556,6 +579,7 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
       data: ['/etc/data'],
     });
@@ -582,7 +606,10 @@ describe('conftest_test', () => {
 
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
 
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('CONFTEST_NOT_FOUND');
@@ -594,7 +621,10 @@ describe('conftest_test', () => {
 
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
 
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('TIMEOUT');
@@ -605,7 +635,10 @@ describe('conftest_test', () => {
 
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
 
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('CANCELLED');
@@ -616,7 +649,10 @@ describe('conftest_test', () => {
 
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
 
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
@@ -651,12 +687,16 @@ describe('conftest_test', () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
 
-    const plain = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const plain = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
     expect(plain.error?.code).toBe('INVALID_REGO');
     expect(plain.error?.hint).toMatch(/v0Compatible/);
 
     // Already reading v0: the syntax is simply wrong, so no v0 advice.
     const asV0 = await callTool(server, 'conftest_test', {
+      policy: policyDir,
       files: [passingConfig],
       v0Compatible: true,
     });
@@ -666,7 +706,10 @@ describe('conftest_test', () => {
     mockRun.mockResolvedValue(
       spawnFailure(1, 'policy\\p.rego:4: rego_unsafe_var_error: var x is unsafe'),
     );
-    const unsafe = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const unsafe = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
     expect(unsafe.error?.code).toBe('INVALID_REGO');
     expect(unsafe.error?.hint).not.toMatch(/v0Compatible/);
 
@@ -678,7 +721,10 @@ describe('conftest_test', () => {
         'policy\\main.rego:7: rego_type_error: deprecated built-in function calls in expression: re_match',
       ),
     );
-    const removed = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const removed = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
     expect(removed.error?.code).toBe('INVALID_REGO');
     expect(removed.error?.hint).toMatch(/v0Compatible/);
   });
@@ -692,7 +738,10 @@ describe('conftest_test', () => {
     );
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
     expect(env.error?.code).toBe('EVAL_ERROR');
     expect(env.error?.message).toMatch(/eval_conflict_error/);
   });
@@ -702,7 +751,10 @@ describe('conftest_test', () => {
 
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
 
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
@@ -713,7 +765,10 @@ describe('conftest_test', () => {
 
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_test', { files: [passingConfig] });
+    const env = await callTool(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
 
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
@@ -937,18 +992,97 @@ describe('conftest_verify', () => {
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
   });
 
-  it('succeeds without any arguments (uses conftest default policy dir)', async () => {
-    mockRun.mockResolvedValueOnce(
-      spawnSuccess(conftestJson([makeFileResult({ filename: 'main_test.rego', successes: 1 })])),
-    );
-
+  // conftest's default is `policy` in the directory it runs in. Left to
+  // conftest, that folder was loaded without being checked against the roots.
+  it('refuses the default policy folder when it is outside the allowed roots', async () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    const env = await callTool<ConftestVerifyOutput>(server, 'conftest_verify', {});
+    for (const tool of ['conftest_verify', 'conftest_test'] as const) {
+      const args = tool === 'conftest_test' ? { files: [passingConfig] } : {};
+      const env = await callTool(server, tool, args);
+      expect(env.error?.code, tool).toBe('PATH_NOT_ALLOWED');
+      expect(env.error?.message, tool).toMatch(/default policy directory/);
+    }
+    expect(mockRun).not.toHaveBeenCalled();
+  });
 
-    expect(env.ok, JSON.stringify(env.error)).toBe(true);
-    const args = mockRun.mock.calls[0]![1].args;
-    expect(args).not.toContain('--policy');
+  it('says so when the default policy folder is inside the roots but missing', async () => {
+    const server = makeServer();
+    registerConftestTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, process.cwd()],
+    });
+    const env = await callTool(server, 'conftest_verify', {});
+    expect(env.error?.code).toBe('PATH_NOT_FOUND');
+    expect(env.error?.message).toMatch(/No policy was given/);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+});
+
+// ─── conftest file-reading built-ins ─────────────────────────────────────────
+
+describe('conftest parse_config_file guard', () => {
+  // parse_config_file joins its argument onto the policy's folder, so `..`
+  // reads any file on the drive, outside every allowed root.
+  const reader =
+    'package main\n\ndeny contains msg if {\n  x := parse_config_file("../../.docker/config.json")\n  msg := json.marshal(x)\n}\n';
+
+  afterEach(() => {
+    delete process.env['OPA_MCP_CONFTEST_FILE_READS'];
+  });
+
+  it('refuses an inline policy that calls a file-reading built-in, without running conftest', async () => {
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    for (const builtin of ['parse_config_file', 'parse_combined_config_files']) {
+      const env = await callTool(server, 'conftest_test', {
+        inlineConfig: 'a: 1\n',
+        inlinePolicy: reader.replace('parse_config_file', builtin),
+      });
+      expect(env.error?.code, builtin).toBe('INVALID_INPUT');
+      expect(env.error?.hint, builtin).toMatch(/OPA_MCP_CONFTEST_FILE_READS/);
+    }
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('refuses a policy folder holding such a call, naming the file', async () => {
+    const dir = join(fixturesDir, `reads-${Math.random().toString(36).slice(2)}`);
+    await mkdir(join(dir, 'nested'), { recursive: true });
+    await writeFile(join(dir, 'ok.rego'), 'package main\n\ndeny contains "x" if false\n');
+    await writeFile(join(dir, 'nested', 'reader.rego'), reader);
+    try {
+      const server = makeServer();
+      registerConftestTools(server, baseConfig);
+      const env = await callTool(server, 'conftest_verify', { policy: dir });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect((env.error?.details as { files: string[] }).files).toEqual([
+        join(dir, 'nested', 'reader.rego'),
+      ]);
+      expect(mockRun).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores the names in a comment, and runs when the operator allows file reads', async () => {
+    mockRun.mockResolvedValue(
+      spawnSuccess(conftestJson([makeFileResult({ filename: '<inline>' })])),
+    );
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    const commented = await callTool(server, 'conftest_test', {
+      inlineConfig: 'a: 1\n',
+      inlinePolicy:
+        '# do not use parse_config_file here\npackage main\n\ndeny contains "x" if false\n',
+    });
+    expect(commented.ok, JSON.stringify(commented.error)).toBe(true);
+
+    process.env['OPA_MCP_CONFTEST_FILE_READS'] = '1';
+    const allowed = await callTool(server, 'conftest_test', {
+      inlineConfig: 'a: 1\n',
+      inlinePolicy: reader,
+    });
+    expect(allowed.ok, JSON.stringify(allowed.error)).toBe(true);
   });
 });
 

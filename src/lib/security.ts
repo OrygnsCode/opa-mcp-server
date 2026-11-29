@@ -5,7 +5,7 @@
  * `validatePath` to prevent reading or writing outside the
  * agreed-upon roots.
  */
-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 import { err } from './errors.js';
@@ -109,6 +109,75 @@ function realLocation(p: string): RealLocation {
 }
 
 /**
+ * Why Windows would open a different file than this path names, if it would.
+ *
+ * Node reaches the disk through `\\?\` paths, which Windows takes literally.
+ * opa, regal and conftest, and the working directory of any child, go
+ * through the ordinary Win32 path rules, which drop a trailing dot or space
+ * from each segment and read `name:stream` as an alternate data stream. So
+ * `allowed\link.` was checked as a folder that does not exist yet, inside the
+ * root, and opened as `allowed\link`, a junction leading anywhere. The device
+ * prefixes are refused for the same reason: they turn those rules off for
+ * this check and not for the binaries.
+ */
+function windowsSpellingProblem(resolved: string): string | undefined {
+  if (!WINDOWS) return undefined;
+  if (/^[\\/]{2}[?.][\\/]/.test(resolved)) {
+    return 'it starts with the \\\\?\\ or \\\\.\\ device prefix';
+  }
+  const segments = resolved.split(/[\\/]/);
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i]!;
+    if (segment === '' || segment === '.' || segment === '..') continue;
+    if (i === 0 && /^[a-zA-Z]:$/.test(segment)) continue;
+    if (segment.includes(':')) return `"${segment}" names an alternate data stream`;
+    if (/[. ]$/.test(segment)) return `"${segment}" ends in a dot or a space, which Windows drops`;
+  }
+  return undefined;
+}
+
+/**
+ * A link at any depth under the folder `dir` whose target is outside `roots`.
+ *
+ * opa, regal and conftest follow links, junctions and symlinks alike, when
+ * they walk a folder, so a folder inside a root with a link in it read
+ * whatever the link pointed at. A link that stays inside the roots is
+ * followed here too, since its target may hold a link that does not. A
+ * dangling link leads nowhere a read can reach and is skipped.
+ */
+function escapingLinkUnder(dir: string, realRoots: string[]): string | undefined {
+  const pending = [dir];
+  const seen = new Set<string>();
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(current, entry.name);
+      if (entry.isSymbolicLink()) {
+        let target: string;
+        try {
+          target = canonical(full);
+        } catch {
+          continue;
+        }
+        if (!isUnderRoots(target, realRoots, false)) return full;
+        if (isDirectory(target)) pending.push(target);
+      } else if (entry.isDirectory()) {
+        pending.push(full);
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
  * A Windows drive path spelled the way Git Bash, Cygwin or WSL write it:
  * `/c/Users/x`, `/cygdrive/c/Users/x`, `/mnt/c/Users/x`. Node on Windows reads
  * `/c/Users/x` as `\c\Users\x` on the current drive, which is never what an
@@ -162,6 +231,17 @@ export function validatePath(
   const resolved = isAbsolute(inputPath) ? resolve(inputPath) : resolve(process.cwd(), inputPath);
   const resolvedRoots = allowedRoots.map((r) => resolve(r));
   const outsideHint = options.outsideHint ?? DEFAULT_OUTSIDE_HINT;
+
+  const spelling = windowsSpellingProblem(resolved);
+  if (spelling !== undefined) {
+    return {
+      ok: false,
+      error: err('PATH_NOT_ALLOWED', `Path is not allowed: ${spelling}: ${inputPath}`, {
+        hint: 'Windows rewrites such a path before it opens it, so the file opened would not be the one checked. Spell the path without a trailing dot or space in any part, a colon after the drive, or a \\\\?\\ prefix.',
+        details: { resolved },
+      }),
+    };
+  }
 
   // Phase 1: syntactic containment, cheap and free of I/O. It is not the
   // decision on its own: a root spelled through a link (macOS /var, a Windows
@@ -241,6 +321,23 @@ export function validatePath(
         },
       ),
     };
+  }
+
+  if (location.exists && isDirectory(location.path)) {
+    const link = escapingLinkUnder(location.path, realRoots);
+    if (link !== undefined) {
+      return {
+        ok: false,
+        error: err(
+          'PATH_NOT_ALLOWED',
+          `The folder holds a link that leads outside the allowed roots: ${link}`,
+          {
+            hint: 'opa, regal and conftest follow links inside a folder they load. Remove the link, or pass the files you mean directly.',
+            details: { resolved, link, allowedRoots },
+          },
+        ),
+      };
+    }
   }
 
   // The syntactic path is returned, not the canonical one: on macOS the
