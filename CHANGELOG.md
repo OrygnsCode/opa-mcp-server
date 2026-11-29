@@ -84,6 +84,12 @@ These affect every earlier version.
 
 ### Fixed
 
+- `rego_policy_diff` called two policies equal when they differed. For a
+  query with a variable it compared only the value, so `data.t.r[user] ==
+  "admin"` was equal between policies granting admin to different users, and
+  it read numbers as doubles, so 9007199254740993 and 9007199254740992
+  matched. The bindings are now part of each result, and numbers are compared
+  by exact value.
 - Docker's MCP gateway passes a secret the user has not saved as the text
   `<UNKNOWN>`. It now counts as unset, like a Claude Desktop extension's
   `${user_config.…}`: `rego_playground_share` sent it to GitHub as a token, and

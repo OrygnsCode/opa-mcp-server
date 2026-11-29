@@ -218,3 +218,36 @@ describe('diffValues() invariants', () => {
     expect(bToA).toEqual(['.']);
   });
 });
+
+describe('rego_policy_diff compares what OPA returns, bindings and exact numbers included', () => {
+  const diff = async (sourceA: string, sourceB: string, query: string) => {
+    const server = makeServer();
+    registerRegoPolicyDiff(server, config);
+    const env = await callTool<{ equal: boolean; changedPaths: string[] }>(
+      server,
+      'rego_policy_diff',
+      { sourceA, sourceB, query },
+    );
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    return env.data!;
+  };
+
+  it('tells apart two policies that grant admin to different users', async () => {
+    const out = await diff(
+      'package t\n\nr := {"alice": "admin"}\n',
+      'package t\n\nr := {"mallory": "admin"}\n',
+      'data.t.r[user] == "admin"',
+    );
+    expect(out.equal).toBe(false);
+    expect(out.changedPaths).toEqual(['bindings.user']);
+  }, 30_000);
+
+  it('tells apart numbers a double rounds to one value', async () => {
+    const out = await diff(
+      'package t\n\nr := 9007199254740993\n',
+      'package t\n\nr := 9007199254740992\n',
+      'data.t.r',
+    );
+    expect(out.equal).toBe(false);
+  }, 30_000);
+});
