@@ -135,4 +135,25 @@ allow if input.flag
     expect(out.inputPaths).toEqual(['input.flag']);
     expect(node(out.schema, 'flag')).toEqual({});
   });
+
+  // OPA names a ref head by its first segment only, so a dotted function was
+  // not followed into and a dotted rule's value was not linked to its uses.
+  it('follows a function and a value rule written with a ref head', async () => {
+    const fn = await infer(`package t
+
+a.k(x) := x.role
+
+allow if data.t.a.k(input.user) == "admin"
+`);
+    expect(fn.inputPaths).toEqual(['input.user', 'input.user.role']);
+    expect(node(fn.schema, 'user.role')).toEqual({ type: 'string' });
+
+    const value = await infer(`package t
+
+a.role := input.user.role
+
+allow if a.role == "admin"
+`);
+    expect(node(value.schema, 'user.role')).toEqual({ type: 'string' });
+  });
 });

@@ -135,6 +135,37 @@ function refName(t: Term | undefined): string | undefined {
   return parts.join('.');
 }
 
+/**
+ * A rule's path below its package, dotted: `allow`, or `a.k` for a ref
+ * head, up to the first segment that is not a constant string. OPA's
+ * `head.name` is a ref head's first segment only, so `a.k(x)` was not seen
+ * as a function and `a.role := ...` was read as a rule `a`.
+ */
+function headName(head: Head | undefined): string {
+  const ref = head?.ref;
+  if (Array.isArray(ref) && ref.length > 0 && typeof ref[0]?.value === 'string') {
+    const parts = [String(ref[0].value)];
+    for (const t of ref.slice(1)) {
+      if (t.type !== 'string' || typeof t.value !== 'string') break;
+      parts.push(t.value);
+    }
+    return parts.join('.');
+  }
+  return head?.name ?? '';
+}
+
+/**
+ * Whether a head adds entries under a key (`deny contains msg`,
+ * `obj[k] := v`) rather than giving one value. OPA also sets `key` on a
+ * constant ref head with a value, `a.b := 2`, which is one value at `a.b`.
+ */
+function addsEntries(head: Head): boolean {
+  if (head.key === undefined) return false;
+  const ref = head.ref ?? [];
+  const constant = ref.length > 1 && ref.slice(1).every((t) => t.type === 'string');
+  return !(constant && head.value !== undefined);
+}
+
 /** A variable's bindings in one rule body. */
 interface Env {
   paths: Map<string, InputPath[]>;
@@ -199,29 +230,37 @@ export function inputShape(modules: unknown[]): InputShape {
       const mod = raw as Module;
       const pkg = pkgOf(mod);
       const ruleKey = (name: string) => `${pkg}\u0000${name}`;
-      const ruleNames = new Set(
-        (mod.rules ?? []).map((r) => r.head?.name ?? refName(r.head?.ref?.[0] as Term) ?? ''),
-      );
+      const ruleNames = new Set((mod.rules ?? []).map((r) => headName(r.head)));
       for (const r of mod.rules ?? []) {
-        if (r.head?.args?.length && r.head.name) functions.add(ruleKey(r.head.name));
+        const name = headName(r.head);
+        if (r.head?.args?.length && name) functions.add(ruleKey(name));
       }
 
       /** The rule a name or a `data.<pkg>.<name>` ref reaches, and the segments left after it. */
       const ruleRef = (terms: Term[]): { key: string; rest: Term[] } | undefined => {
         const head = terms[0];
         if (head?.type !== 'var') return undefined;
-        if (head.value !== 'data' && ruleNames.has(String(head.value))) {
-          return { key: ruleKey(String(head.value)), rest: terms.slice(1) };
-        }
+        let start = 0;
         if (head.value === 'data') {
           const segs = pkg.split('.');
           const named = terms.slice(1, 1 + segs.length);
-          if (named.length === segs.length && named.every((t, i) => t.value === segs[i])) {
-            const rule = terms[1 + segs.length];
-            if (rule?.type === 'string' && ruleNames.has(String(rule.value))) {
-              return { key: ruleKey(String(rule.value)), rest: terms.slice(2 + segs.length) };
-            }
+          if (named.length !== segs.length || !named.every((t, i) => t.value === segs[i])) {
+            return undefined;
           }
+          start = 1 + segs.length;
+        }
+        // A ref head's rule is named by several segments, so the longest
+        // name the reference starts with is the rule it reaches.
+        const parts: string[] = [];
+        for (let i = start; i < terms.length; i++) {
+          const t = terms[i]!;
+          const wanted = i === 0 ? 'var' : 'string';
+          if (t.type !== wanted || typeof t.value !== 'string') break;
+          parts.push(t.value);
+        }
+        for (let n = parts.length; n >= 1; n--) {
+          const name = parts.slice(0, n).join('.');
+          if (ruleNames.has(name)) return { key: ruleKey(name), rest: terms.slice(start + n) };
         }
         return undefined;
       };
@@ -481,7 +520,7 @@ export function inputShape(modules: unknown[]): InputShape {
 
       const rule = (r: Rule): void => {
         const head = r.head ?? {};
-        const name = head.name ?? '';
+        const name = headName(head);
         const key = ruleKey(name);
         const env: Env = { paths: new Map(), literals: new Map() };
         (head.args ?? []).forEach((a, i) => {
@@ -489,7 +528,7 @@ export function inputShape(modules: unknown[]): InputShape {
           else pathsOf(a, env);
         });
         body(r.body, env);
-        if (head.key !== undefined) {
+        if (addsEntries(head)) {
           if (table(elems, key, () => new PathSet()).addAll(pathsOf(head.key, env))) changed = true;
           if (head.value !== undefined) pathsOf(head.value, env);
         } else if (head.value !== undefined) {
