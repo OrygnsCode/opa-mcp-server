@@ -31,7 +31,7 @@ RUN npm prune --omit=dev
 # Pinned versions. Bumped via Dependabot or manual PR.
 FROM alpine:3.24 AS binaries
 
-ARG OPA_VERSION=1.22.4
+ARG OPA_VERSION=1.23.0
 ARG REGAL_VERSION=0.43.0
 ARG CONFTEST_VERSION=0.71.1
 ARG TARGETARCH
@@ -45,9 +45,9 @@ RUN apk add --no-cache curl ca-certificates
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) OPA_ASSET="opa_linux_amd64"; \
-             OPA_SHA256="b76461cf4db0f77946ef557d727a1da5d7a22ba930844678c9be0bebd2c9d0f6" ;; \
+             OPA_SHA256="e017efe78c61f66c2a242b8493ddad9a94dd704d839cb806a857d7cdfed41ee5" ;; \
       arm64) OPA_ASSET="opa_linux_arm64"; \
-             OPA_SHA256="ea958fca8a657e4ce04df74c9b1c30220b368ddcf75fb3aa50bf306d55775dbf" ;; \
+             OPA_SHA256="ece9528770475698999b38b8372182e5d93e8d64b718a3e95afb87fc81ecd8a6" ;; \
       *) echo "Unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o /usr/local/bin/opa \

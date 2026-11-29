@@ -70,6 +70,13 @@ not part of the public surface and may change in minor releases.
 
 ### Changed
 
+- The bundled OPA is 1.23.0, in the npm platform packages and the Docker
+  image. It roots a bundle directory at the folder holding its `.manifest`, so
+  a directory signed by an earlier OPA must be signed again, as must an archive
+  with subfolders that an earlier OPA signed on Windows. Archives it builds
+  still verify on earlier versions. It also adds `json.pointer_escape`, a
+  Lucene target for the Compile API, and wider rule indexing. Set `OPA_BINARY`
+  to keep using another OPA.
 - The bundle tools follow OPA 1.23, which roots a bundle at the folder holding
   its `.manifest` and names a directory's signed files from there:
   `opa_bundle_sign` refuses a directory whose `.manifest` is in a subfolder,
@@ -79,7 +86,6 @@ not part of the public surface and may change in minor releases.
   directory signed on one side of 1.23 does not verify on the other, and the
   hint for a file reported added or missing now says how the OPA in use names
   them.
-
 - In the Docker image, the errors for an OPA URL on localhost and for a path
   under an allowed folder that nothing is mounted at say what to do in a
   container, and `mcp_server_info` says how to turn usage stats off there.
