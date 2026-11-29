@@ -15,6 +15,7 @@ import {
   tryParseJson,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
+import { ruleRefName, type AstRuleHead } from '../../lib/rego-names.js';
 import { v0CompatibleField } from '../_rego-version.js';
 
 const RegoDescribePolicyInput = {
@@ -36,12 +37,7 @@ interface AstAnnotations {
 }
 
 interface AstRule {
-  head?: {
-    name?: string;
-    ref?: AstRefPart[];
-    value?: unknown;
-    args?: unknown[];
-  };
+  head?: AstRuleHead;
   default?: boolean;
   body?: unknown[];
   annotations?: AstAnnotations;
@@ -124,7 +120,9 @@ export function registerRegoDescribePolicy(server: McpServer, config: Config): v
 
         const seen = new Map<string, DescribedRule>();
         for (const rule of ast.rules ?? []) {
-          const name = rule.head?.name ?? refToString(rule.head?.ref);
+          // head.name is a ref head's first segment only, so `a.b` and `a.c`
+          // were counted as one rule `a`.
+          const name = ruleRefName(rule.head)?.name;
           if (!name) continue;
           const isDefaultClause = rule.default === true;
           const hasArgsClause = Array.isArray(rule.head?.args) && (rule.head?.args.length ?? 0) > 0;

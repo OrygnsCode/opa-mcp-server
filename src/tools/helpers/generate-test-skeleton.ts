@@ -11,7 +11,15 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
-import { decimalKey } from '../../lib/json-numbers.js';
+import {
+  groundLiteral,
+  isRegoIdentifier,
+  keySegment,
+  parseAstExact,
+  ruleRefName,
+  type AstRuleHead,
+  type AstTerm,
+} from '../../lib/rego-names.js';
 import { mapSubprocessFailure, withToolEnvelope } from '../../lib/tool-helpers.js';
 
 const RegoGenerateTestSkeletonInput = {
@@ -30,23 +38,12 @@ const RegoGenerateTestSkeletonInput = {
     ),
 };
 
-interface AstTerm {
-  type?: string;
-  value?: unknown;
-}
-
 interface AstPackage {
   path?: AstTerm[];
 }
 
 interface AstRule {
-  head?: {
-    name?: string;
-    ref?: AstTerm[];
-    key?: AstTerm;
-    value?: AstTerm;
-    args?: AstTerm[];
-  };
+  head?: AstRuleHead;
 }
 
 /**
@@ -67,111 +64,6 @@ interface RuleStub {
   /** The rule's path below its package, as Rego spells it: `a.b["c-d"]`. */
   name: string;
   shape: RuleKind;
-}
-
-/** A number OPA printed that a double does not hold exactly, kept as written. */
-interface ExactNumber {
-  exactNumber: string;
-}
-
-/**
- * Parse `opa parse` output keeping every number literal's exact text, so a
- * head such as `big := 9007199254740993` is not asserted as ...992.
- */
-function parseAst(text: string): ParsedAst | undefined {
-  if (text.trim().length === 0) return undefined;
-  const reviver = (_key: string, value: unknown, context?: { source?: string }): unknown => {
-    if (typeof value === 'number' && context?.source !== undefined) {
-      if (decimalKey(context.source) !== decimalKey(String(value))) {
-        return { exactNumber: context.source } satisfies ExactNumber;
-      }
-    }
-    return value;
-  };
-  try {
-    return JSON.parse(text, reviver) as ParsedAst;
-  } catch {
-    return undefined;
-  }
-}
-
-const REGO_KEYWORDS = new Set([
-  'as',
-  'contains',
-  'default',
-  'else',
-  'every',
-  'false',
-  'if',
-  'import',
-  'in',
-  'not',
-  'null',
-  'package',
-  'some',
-  'true',
-  'with',
-]);
-
-function isIdentifier(text: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(text) && !REGO_KEYWORDS.has(text);
-}
-
-/** A ground scalar, array, object or set term as Rego source, else undefined. */
-function groundLiteral(term: AstTerm | undefined): string | undefined {
-  if (term === undefined) return undefined;
-  const { type, value } = term;
-  switch (type) {
-    case 'null':
-      return 'null';
-    case 'boolean':
-      return typeof value === 'boolean' ? String(value) : undefined;
-    case 'number':
-      if (typeof value === 'number') return String(value);
-      if (typeof value === 'object' && value !== null && 'exactNumber' in value) {
-        return String((value as ExactNumber).exactNumber);
-      }
-      return undefined;
-    case 'string':
-      return typeof value === 'string' ? JSON.stringify(value) : undefined;
-    case 'array':
-    case 'set': {
-      if (!Array.isArray(value)) return undefined;
-      const items = (value as AstTerm[]).map(groundLiteral);
-      if (items.some((i) => i === undefined)) return undefined;
-      if (type === 'set') return items.length === 0 ? 'set()' : `{${items.join(', ')}}`;
-      return `[${items.join(', ')}]`;
-    }
-    case 'object': {
-      if (!Array.isArray(value)) return undefined;
-      const entries: string[] = [];
-      for (const pair of value as unknown[]) {
-        if (!Array.isArray(pair) || pair.length !== 2) return undefined;
-        const k = groundLiteral(pair[0] as AstTerm);
-        const v = groundLiteral(pair[1] as AstTerm);
-        if (k === undefined || v === undefined) return undefined;
-        entries.push(`${k}: ${v}`);
-      }
-      return `{${entries.join(', ')}}`;
-    }
-    default:
-      return undefined;
-  }
-}
-
-/**
- * One ref segment after the first, as Rego spells it: `.name` for an
- * identifier, `["my-name"]` or `[1]` otherwise. Undefined for a variable or
- * any other term that is not a constant.
- */
-function refSegment(term: AstTerm): string | undefined {
-  if (term.type === 'string' && typeof term.value === 'string') return keySegment(term.value);
-  const literal = groundLiteral(term);
-  return literal === undefined ? undefined : `[${literal}]`;
-}
-
-function keySegment(name: string): string {
-  return isIdentifier(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
 }
 
 /** The package's names below `data`; empty when one is not a string. */
@@ -207,29 +99,13 @@ function testPackageName(parts: string[]): string {
  */
 function ruleStubFromAst(rule: AstRule): RuleStub | undefined {
   const head = rule.head ?? {};
-  const ref =
-    Array.isArray(head.ref) && head.ref.length > 0
-      ? head.ref
-      : typeof head.name === 'string' && head.name !== ''
-        ? [{ type: 'var', value: head.name }]
-        : undefined;
-  const root = ref?.[0]?.value;
-  if (ref === undefined || typeof root !== 'string' || root === '') return undefined;
-
-  let name = root;
-  let keyed = false;
-  for (const term of ref.slice(1)) {
-    const segment = refSegment(term);
-    if (segment === undefined) {
-      keyed = true;
-      break;
-    }
-    name += segment;
-  }
+  const named = ruleRefName(head);
+  if (named === undefined) return undefined;
+  const { name, keyed } = named;
 
   if (Array.isArray(head.args)) {
     const params = head.args.map((a, i) =>
-      a.type === 'var' && typeof a.value === 'string' && isIdentifier(a.value)
+      a.type === 'var' && typeof a.value === 'string' && isRegoIdentifier(a.value)
         ? a.value
         : `arg${i + 1}`,
     );
@@ -534,7 +410,7 @@ export function registerRegoGenerateTestSkeleton(server: McpServer, config: Conf
           });
         }
 
-        const ast = parseAst(result.stdout);
+        const ast = parseAstExact<ParsedAst>(result.stdout);
         if (ast === undefined) {
           return err('UNKNOWN_ERROR', 'opa parse produced no parseable JSON.');
         }
