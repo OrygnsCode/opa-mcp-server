@@ -6,6 +6,7 @@
  * traversal attacks, edge-case input shapes, and platform-specific
  * resolution rules that the function has to get right.
  */
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -417,8 +418,10 @@ describe('validatePath - links inside a folder', () => {
     const result = validatePath(folder, [allowedRoot], { mustExist: true });
     expect(result.ok).toBe(false);
     expect(result.error?.error?.code).toBe('PATH_NOT_ALLOWED');
+    // Reported in canonical form: CI temp folders are spelled through a short
+    // name on Windows and through /var on macOS.
     expect((result.error?.error?.details as { link: string }).link).toBe(
-      join(folder, 'deep', 'out'),
+      join(realpathSync.native(folder), 'deep', 'out'),
     );
     // A parent folder of it is refused too; a sibling with no link is not.
     expect(validatePath(allowedRoot, [allowedRoot], { mustExist: true }).ok).toBe(false);
@@ -438,7 +441,9 @@ describe('validatePath - links inside a folder', () => {
 
     const result = validatePath(a, [allowedRoot], { mustExist: true });
     expect(result.ok).toBe(false);
-    expect((result.error?.error?.details as { link: string }).link).toBe(join(b, 'out'));
+    expect((result.error?.error?.details as { link: string }).link).toBe(
+      join(realpathSync.native(b), 'out'),
+    );
     await rm(a, { recursive: true, force: true });
     await rm(b, { recursive: true, force: true });
   });
