@@ -26,6 +26,12 @@ not part of the public surface and may change in minor releases.
   `opa_bundle_sign` and `conftest_pull` report a folder they cannot write with
   this code. It came back as `INVALID_REGO`, `INVALID_BUNDLE` or
   `UNKNOWN_ERROR`, which pointed the client at a policy that was fine.
+- `opa_compile_query` takes a data filter `target`: it translates the rule at
+  `path` into a SQL WHERE clause (PostgreSQL, MySQL, SQL Server, SQLite), a
+  UCAST tree, or a Lucene query (OPA 1.23 and later), through OPA's
+  `/v1/compile/{path}`. `dialects` returns several at once, and
+  `tableMappings` and `maskRule` pass OPA's options through. An expression the
+  target cannot translate comes back as `EVAL_ERROR` with its location.
 - The Docker image ships Conftest 0.71.1 and git, so the four `conftest_*`
   tools work there without extending the image. The image grows by about
   115 MB uncompressed.

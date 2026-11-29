@@ -496,7 +496,7 @@ point at a reachable server.
 | `opa_patch_data`     | Apply a JSON Patch to the data hierarchy.                                                                                                                                   |
 | `opa_delete_data`    | Delete a document from the data hierarchy.                                                                                                                                  |
 | `opa_query_decision` | POST to a `/v1/data/...` decision endpoint with input. `defined: false` means the path produced no value, which is not the same as `false`.                                 |
-| `opa_compile_query`  | Partially evaluate a query against the running server.                                                                                                                      |
+| `opa_compile_query`  | Partially evaluate a query against the running server, or with `target` turn a filter rule into a SQL WHERE clause, a UCAST tree or a Lucene query.                         |
 | `opa_health`         | Liveness / readiness check. A server that answers reports `healthy: true` or `healthy: false` with OPA's reason; `OPA_UNREACHABLE` means it could not be reached at all.    |
 | `opa_status`         | The same `GET /v1/config` document as `opa_config`, under a `status` key. Bundle and decision-log status (`/v1/status`) is not exposed. Service header values are redacted. |
 | `opa_config`         | Server configuration from `GET /v1/config`. OPA drops the `credentials` block but returns service headers verbatim, so header values are redacted here and the names kept.  |

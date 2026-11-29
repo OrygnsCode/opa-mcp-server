@@ -704,6 +704,156 @@ describe('opa_compile_query (server-side partial eval)', () => {
   });
 });
 
+describe('opa_compile_query with a data filter target', () => {
+  // Responses as OPA 1.23.0 sends them, content type included.
+  const filterResponse = (target: string, body: unknown, status = 200) =>
+    okResponse(body, { status, contentType: `application/vnd.opa.${target}+json` });
+
+  it('POSTs to /v1/compile/{path} with the target as the Accept header', async () => {
+    fetchMock.mockResolvedValueOnce(
+      filterResponse('sql.postgresql', {
+        result: { query: "WHERE fruits.colour = E'green'" },
+      }),
+    );
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const env = await callTool<{ target: string; result: { query: string } }>(
+      server,
+      'opa_compile_query',
+      {
+        target: 'sql.postgresql',
+        path: 'filters.include',
+        input: { colour: 'green' },
+        unknowns: ['input.fruits'],
+        tableMappings: { postgresql: { fruits: { $self: 'f' } } },
+        maskRule: 'data.filters.masks',
+      },
+    );
+    expect(env.data).toEqual({
+      target: 'sql.postgresql',
+      result: { query: "WHERE fruits.colour = E'green'" },
+    });
+    const { url, init } = lastFetchCall();
+    expect(url).toBe('http://localhost:8181/v1/compile/filters/include');
+    expect((init.headers as Record<string, string>)['Accept']).toBe(
+      'application/vnd.opa.sql.postgresql+json',
+    );
+    expect(JSON.parse(init.body as string)).toEqual({
+      input: { colour: 'green' },
+      unknowns: ['input.fruits'],
+      options: {
+        targetSQLTableMappings: { postgresql: { fruits: { $self: 'f' } } },
+        maskRule: 'data.filters.masks',
+      },
+    });
+  });
+
+  it('adds no unknowns of its own, leaving them to the policy annotation', async () => {
+    fetchMock.mockResolvedValueOnce(filterResponse('ucast.all', { result: { query: {} } }));
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    await callTool(server, 'opa_compile_query', { target: 'ucast.all', path: 'filters/include' });
+    expect(JSON.parse(lastFetchCall().init.body as string)).toEqual({});
+  });
+
+  it('passes dialects for multitarget and returns the result per dialect', async () => {
+    fetchMock.mockResolvedValueOnce(
+      filterResponse('multitarget', {
+        result: { ucast: { query: {} }, postgresql: { query: '' } },
+      }),
+    );
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const env = await callTool<{ result: unknown }>(server, 'opa_compile_query', {
+      target: 'multitarget',
+      path: 'filters/include',
+      dialects: ['ucast+prisma', 'sql+postgresql'],
+    });
+    expect(env.data?.result).toEqual({ ucast: { query: {} }, postgresql: { query: '' } });
+    const body = JSON.parse(lastFetchCall().init.body as string) as {
+      options: { targetDialects: string[] };
+    };
+    expect(body.options.targetDialects).toEqual(['ucast+prisma', 'sql+postgresql']);
+  });
+
+  it('says when OPA returned no filter, which is no matching row or no rule', async () => {
+    fetchMock.mockResolvedValueOnce(filterResponse('sql.mysql', {}));
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const env = await callTool(server, 'opa_compile_query', {
+      target: 'sql.mysql',
+      path: 'filters/include',
+    });
+    expect(env.data).toEqual({ target: 'sql.mysql', matchesNothing: true });
+  });
+
+  it('reports expressions the target cannot translate as EVAL_ERROR with their locations', async () => {
+    const errors = [
+      {
+        code: 'pe_fragment_error',
+        message: 'invalid builtin `startswith`: unsupported for SQL (mysql)',
+        location: { file: 'bad', row: 8, col: 3 },
+      },
+    ];
+    fetchMock.mockResolvedValueOnce(
+      okResponse(
+        { code: 'evaluation_error', message: 'error(s) occurred while evaluating query', errors },
+        { status: 400 },
+      ),
+    );
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const env = await callTool(server, 'opa_compile_query', {
+      target: 'sql.mysql',
+      path: 'filters/include',
+    });
+    expect(env.error?.code).toBe('EVAL_ERROR');
+    expect(env.error?.message).toContain('startswith');
+    expect(env.error?.details).toEqual({ errors });
+  });
+
+  it('reports a target the server does not have as OPA_VERSION_UNSUPPORTED', async () => {
+    // What OPA 1.22.4 answers for the Lucene target, added in 1.23.
+    fetchMock.mockResolvedValueOnce(
+      okResponse(
+        {
+          code: 'invalid_parameter',
+          message: 'Accept header: unsupported header: application/vnd.opa.lucene.solr+json',
+        },
+        { status: 400 },
+      ),
+    );
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const env = await callTool(server, 'opa_compile_query', {
+      target: 'lucene.solr',
+      path: 'filters/include',
+    });
+    expect(env.error?.code).toBe('OPA_VERSION_UNSUPPORTED');
+    expect(env.error?.hint).toMatch(/1\.23/);
+  });
+
+  it('refuses inconsistent arguments without calling OPA', async () => {
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ target: 'sql.mysql' }, /needs `path`/],
+      [{ target: 'sql.mysql', path: 'f/include', query: 'data.x' }, /`query` is not used/],
+      [{ target: 'multitarget', path: 'f/include' }, /needs `dialects`/],
+      [{ target: 'sql.mysql', path: 'f/include', dialects: ['sql+mysql'] }, /only to `target/],
+      [{ query: 'data.x', path: 'f/include' }, /only with `target`/],
+      [{}, /Pass `query`/],
+      [{ target: 'sql.mysql', path: '../v1/config' }, /traversal/],
+    ];
+    for (const [args, message] of cases) {
+      const env = await callTool(server, 'opa_compile_query', args);
+      expect(env.error?.code, JSON.stringify(args)).toBe('INVALID_INPUT');
+      expect(env.error?.message, JSON.stringify(args)).toMatch(message);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 // ─── Status ───────────────────────────────────────────────────────────────
 
 describe('opa_health', () => {
