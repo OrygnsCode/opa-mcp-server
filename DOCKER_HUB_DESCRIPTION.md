@@ -45,11 +45,11 @@ The container speaks MCP over stdio. Wire it into your client by pointing it at
 
 ## Tags
 
-| Tag        | Meaning                           |
-| ---------- | --------------------------------- |
-| `latest`   | Latest stable release.            |
-| `0.11.2`   | An exact, immutable release.      |
-| `0.9`, `0` | Track the newest patch and minor. |
+| Tag         | Meaning                           |
+| ----------- | --------------------------------- |
+| `latest`    | Latest stable release.            |
+| `0.12.0`    | An exact, immutable release.      |
+| `0.12`, `0` | Track the newest patch and minor. |
 
 Versioned tags follow Semantic Versioning. The public surface for SemVer purposes is the set of
 registered tools, prompts, and resources, their input/output schemas, and the recognized
