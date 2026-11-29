@@ -25,6 +25,7 @@ import type { ToolEnvelope } from '../../types.js';
 import type { SpawnResult } from '../../lib/subprocess.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
+import { parseForComparison } from '../../lib/json-numbers.js';
 import { sanitizeInlinePathsDeep } from '../../lib/inline-paths.js';
 import { PRE_V1_ERRORS } from '../_rego-version.js';
 import {
@@ -118,6 +119,8 @@ export interface RegoPolicyDiffOutput {
    * Empty when equal is true. "." denotes a root-level scalar difference.
    */
   changedPaths: string[];
+  /** Set when the two results differ only in a number a double rounds to the same value. */
+  note?: string;
 }
 
 /** One input of a batch: the same result on both sides, two results, or an error. */
@@ -153,25 +156,38 @@ export interface RegoPolicyDiffBatchOutput {
  * Extract the meaningful value from `opa eval --format=json` stdout.
  *
  * - Single result, single expression: returns expressions[0].value
+ * - Single result with bindings: the value and the bindings. A query such as
+ *   `data.t.r[user] == "admin"` answers true on both sides whoever `user` is;
+ *   dropping the binding called two policies granting admin to different
+ *   users equal.
  * - Multiple result rows (iteration binding): returns the full result array
  * - Empty result (`{}` or `{"result":[]}`) or parse failure: returns undefined
+ *
+ * With `forComparison`, numbers are read by their exact value (see
+ * json-numbers.ts), for deciding equality, not for display.
  */
-export function extractResultValue(stdout: string): ResultValue {
+export function extractResultValue(stdout: string, forComparison = false): ResultValue {
   const text = stdout.trim();
   if (!text || text === '{}') return undefined;
 
   try {
-    const parsed = JSON.parse(text) as {
-      result?: Array<{
-        expressions?: Array<{ value?: unknown }>;
-      }>;
-    };
-    if (!parsed.result || parsed.result.length === 0) return undefined;
+    const parsed = (forComparison ? parseForComparison(text) : JSON.parse(text)) as
+      | {
+          result?: Array<{
+            expressions?: Array<{ value?: unknown }>;
+            bindings?: Record<string, unknown>;
+          }>;
+        }
+      | undefined;
+    if (!parsed?.result || parsed.result.length === 0) return undefined;
 
     if (parsed.result.length === 1) {
-      const exprs = parsed.result[0]?.expressions ?? [];
-      if (exprs.length === 1) return exprs[0]?.value;
-      return exprs.map((e) => e?.value);
+      const row = parsed.result[0];
+      const exprs = row?.expressions ?? [];
+      const value = exprs.length === 1 ? exprs[0]?.value : exprs.map((e) => e?.value);
+      const bindings = row?.bindings;
+      if (bindings !== undefined && Object.keys(bindings).length > 0) return { value, bindings };
+      return value;
     }
 
     // Multiple result rows from iteration -- return the full result array so
@@ -345,7 +361,10 @@ export function registerRegoPolicyDiff(server: McpServer, config: Config): void 
             if (batch[index] !== undefined) continue;
             const valueA = extractResultValue(a.stdout);
             const valueB = extractResultValue(b.stdout);
-            const changedPaths = diffValues(valueA, valueB);
+            const changedPaths = diffValues(
+              extractResultValue(a.stdout, true),
+              extractResultValue(b.stdout, true),
+            );
             batch[index] =
               changedPaths.length === 0
                 ? { index, equal: true, result: valueA }
@@ -472,7 +491,10 @@ export function registerRegoPolicyDiff(server: McpServer, config: Config): void 
           // ── Extract and compare ───────────────────────────────────────────
           const valueA = extractResultValue(resultA.stdout);
           const valueB = extractResultValue(resultB.stdout);
-          const changedPaths = diffValues(valueA, valueB);
+          const changedPaths = diffValues(
+            extractResultValue(resultA.stdout, true),
+            extractResultValue(resultB.stdout, true),
+          );
 
           return ok<RegoPolicyDiffOutput>({
             query,
@@ -482,6 +504,12 @@ export function registerRegoPolicyDiff(server: McpServer, config: Config): void 
             resultA: valueA,
             resultB: valueB,
             changedPaths,
+            // Shown as JavaScript reads them, the two values look the same.
+            ...(changedPaths.length > 0 && JSON.stringify(valueA) === JSON.stringify(valueB)
+              ? {
+                  note: 'The results differ in a number past what a double holds exactly; both are shown rounded, but OPA compares them as different.',
+                }
+              : {}),
           });
         },
       );

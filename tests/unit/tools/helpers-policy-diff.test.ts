@@ -90,6 +90,25 @@ describe('extractResultValue()', () => {
   it('returns undefined on unparseable stdout', () => {
     expect(extractResultValue('not json')).toBeUndefined();
   });
+
+  // `data.t.r[user] == "admin"` is true on both sides whoever `user` is; the
+  // binding is what differs.
+  it('keeps the bindings of a single row', () => {
+    const row = (user: string) =>
+      JSON.stringify({ result: [{ expressions: [{ value: true }], bindings: { user } }] });
+    expect(extractResultValue(row('alice'))).toEqual({ value: true, bindings: { user: 'alice' } });
+    expect(
+      diffValues(extractResultValue(row('alice')), extractResultValue(row('mallory'))),
+    ).toEqual(['bindings.user']);
+  });
+
+  it('compares numbers by exact value when asked to', () => {
+    const out = (n: string) => `{"result":[{"expressions":[{"value":${n}}]}]}`;
+    const a = out('9007199254740993');
+    const b = out('9007199254740992');
+    expect(diffValues(extractResultValue(a), extractResultValue(b))).toEqual([]);
+    expect(diffValues(extractResultValue(a, true), extractResultValue(b, true))).toEqual(['.']);
+  });
 });
 
 // ─── diffValues() ─────────────────────────────────────────────────────────────
