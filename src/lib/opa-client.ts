@@ -206,7 +206,8 @@ export class OpaClient {
       // The body is read under the same timer: a server that sends headers
       // and then stalls is as slow as one that never answers.
       const contentType = response.headers.get('content-type') ?? '';
-      const isJson = contentType.includes('application/json');
+      // A data filter answers as application/vnd.opa.<target>+json.
+      const isJson = /application\/(?:[^;\s]*\+)?json\b/i.test(contentType);
       try {
         payload = isJson ? await response.json() : await response.text();
       } catch (e) {

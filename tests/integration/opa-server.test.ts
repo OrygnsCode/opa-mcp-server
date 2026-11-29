@@ -378,6 +378,64 @@ describe('decision queries', () => {
     expect(env.ok).toBe(true);
     expect(env.data?.result).toBeDefined();
   });
+
+  it('opa_compile_query translates a filter rule, and names what a target cannot translate', async () => {
+    const { call } = await setup();
+    const id = `it_filters_${Date.now()}`;
+    const source = [
+      '# METADATA',
+      '# scope: package',
+      '# compile:',
+      '#   unknowns: [input.fruits]',
+      'package it_filters',
+      '',
+      'include if input.fruits.colour == input.colour',
+      '',
+      'nested if count(input.fruits.tags) > 2',
+      '',
+    ].join('\n');
+    expect((await call('opa_put_policy', { id, source })).ok).toBe(true);
+    try {
+      const sql = await call<{ result: { query: string } }>('opa_compile_query', {
+        target: 'sql.postgresql',
+        path: 'it_filters/include',
+        input: { colour: 'green' },
+      });
+      expect(sql.ok, JSON.stringify(sql.error)).toBe(true);
+      expect(sql.data?.result.query).toBe("WHERE fruits.colour = E'green'");
+
+      const ucast = await call<{ result: { query: { field: string } } }>('opa_compile_query', {
+        target: 'ucast.all',
+        path: 'it_filters.include',
+        input: { colour: 'green' },
+      });
+      expect(ucast.data?.result.query.field).toBe('fruits.colour');
+
+      const nothing = await call('opa_compile_query', {
+        target: 'sql.sqlite',
+        path: 'it_filters/missing',
+      });
+      expect(nothing.data).toEqual({ target: 'sql.sqlite', matchesNothing: true });
+
+      const nested = await call('opa_compile_query', {
+        target: 'sql.mysql',
+        path: 'it_filters/nested',
+      });
+      expect(nested.error?.code).toBe('EVAL_ERROR');
+      expect(JSON.stringify(nested.error?.details)).toContain('pe_fragment_error');
+
+      // Lucene is new in OPA 1.23; an earlier server says it has no such target.
+      const lucene = await call<{ result: { query: string } }>('opa_compile_query', {
+        target: 'lucene.solr',
+        path: 'it_filters/include',
+        input: { colour: 'green' },
+      });
+      if (lucene.ok) expect(lucene.data?.result.query).toBe('colour:"green"');
+      else expect(lucene.error?.code).toBe('OPA_VERSION_UNSUPPORTED');
+    } finally {
+      await call('opa_delete_policy', { id });
+    }
+  });
 });
 
 // ─── End-to-end policy upload + decision ──────────────────────────────────
