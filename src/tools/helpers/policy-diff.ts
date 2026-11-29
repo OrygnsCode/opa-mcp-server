@@ -29,8 +29,10 @@ import { parseForComparison } from '../../lib/json-numbers.js';
 import { sanitizeInlinePathsDeep } from '../../lib/inline-paths.js';
 import { PRE_V1_ERRORS } from '../_rego-version.js';
 import {
+  inputParseFailure,
   mapSubprocessFailure,
   tryParseJson,
+  validateInputFile,
   validatePaths,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
@@ -258,6 +260,10 @@ function sideFailure(
   result: SpawnResult,
   v0Compatible: boolean | undefined,
 ): ToolEnvelope<never> {
+  // An input file OPA cannot parse fails both sides alike, with no `errors`,
+  // which read as policy A not compiling.
+  const unparsed = inputParseFailure(result.stderr, result.stdout);
+  if (unparsed) return unparsed;
   const parsed = tryParseJson<{ errors?: Array<{ code?: unknown; message?: unknown }> }>(
     result.stdout,
   );
@@ -434,9 +440,9 @@ export function registerRegoPolicyDiff(server: McpServer, config: Config): void 
 
           let resolvedInputPath: string | undefined;
           if (inputPath !== undefined) {
-            const v = validatePaths([inputPath], config, { mustExist: true });
+            const v = validateInputFile(inputPath, config);
             if (!v.ok) return v.error;
-            resolvedInputPath = v.resolved[0];
+            resolvedInputPath = v.resolved;
           }
 
           let resolvedDataPaths: string[] = [];

@@ -15,6 +15,8 @@ import { parseJsonValues } from '../../lib/json-stream.js';
 import {
   mapSubprocessFailure,
   tryParseJson,
+  inputParseFailure,
+  validateInputFile,
   validatePaths,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
@@ -129,9 +131,9 @@ export function registerRegoBench(server: McpServer, config: Config): void {
         }
         let resolvedInputPath: string | undefined;
         if (inputPath) {
-          const validation = validatePaths([inputPath], config, { mustExist: true });
+          const validation = validateInputFile(inputPath, config);
           if (!validation.ok) return validation.error;
-          resolvedInputPath = validation.resolved[0];
+          resolvedInputPath = validation.resolved;
         }
 
         const result = await opa.bench(
@@ -155,6 +157,22 @@ export function registerRegoBench(server: McpServer, config: Config): void {
           const diagnostics = tryParseJson<{ errors?: Array<{ message?: unknown }> }>(
             result.stdout,
           );
+          const unparsed = inputParseFailure(result.stderr, diagnostics?.errors);
+          if (unparsed) return unparsed;
+          // opa bench refuses a query with no value, and says only
+          // "undefined result".
+          const undefinedQuery = (diagnostics?.errors ?? []).some(
+            (e) => e?.message === 'undefined result',
+          );
+          if (undefinedQuery) {
+            return err(
+              'EVAL_ERROR',
+              'The query is undefined, and opa bench times only a query that has a value.',
+              {
+                hint: 'Check that `paths` or `source` load the policy and that the input makes the query defined; rego_explain_undefined says why it is not.',
+              },
+            );
+          }
           const compile = compileErrors(diagnostics?.errors);
           const preV1 =
             !v0Compatible &&

@@ -440,3 +440,33 @@ describe('partial evaluation with an input document', () => {
     expect(env.warnings?.join(' ')).toContain('input.region');
   });
 });
+
+describe('an input file OPA cannot read', () => {
+  // OPA reports both as a failed evaluation, and rego_policy_diff called them
+  // policy A not compiling (INVALID_REGO); the input was at fault.
+  it('is INVALID_INPUT when it is a folder or not JSON or YAML', async () => {
+    const bad = join(workDir, 'bad-input.json');
+    await writeFile(bad, '{bad json');
+    const s = makeServer();
+    registerEvaluationTools(s, config);
+    registerHelperTools(s, config);
+    for (const inputPath of [bad, inputDir]) {
+      const evaluated = await callTool(s, 'rego_eval', {
+        query: 'data.legacy.allow',
+        paths: [policyFile],
+        v0Compatible: true,
+        inputPath,
+      });
+      expect(evaluated.error?.code, inputPath).toBe('INVALID_INPUT');
+      const diffed = await callTool(s, 'rego_policy_diff', {
+        pathA: policyFile,
+        pathB: policyFile,
+        v0CompatibleA: true,
+        v0CompatibleB: true,
+        query: 'data.legacy.allow',
+        inputPath,
+      });
+      expect(diffed.error?.code, inputPath).toBe('INVALID_INPUT');
+    }
+  });
+});

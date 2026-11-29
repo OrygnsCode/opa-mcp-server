@@ -21,9 +21,11 @@ import {
   WHOLE_INPUT_IGNORED_HINT,
 } from '../../lib/partial-input.js';
 import {
+  inputParseFailure,
   mapSubprocessFailure,
   sanitizeInlinePathsDeep,
   tryParseJson,
+  validateInputFile,
   validatePaths,
 } from '../../lib/tool-helpers.js';
 import type { ToolEnvelope } from '../../types.js';
@@ -144,9 +146,9 @@ function prepareEval(
     // "true" into a number or boolean, and the policy saw a different input.
     evalInput.input = args.input;
   } else if (args.inputPath) {
-    const inputPathValidation = validatePaths([args.inputPath], config, { mustExist: true });
+    const inputPathValidation = validateInputFile(args.inputPath, config);
     if (!inputPathValidation.ok) return inputPathValidation;
-    evalInput.inputPath = inputPathValidation.resolved[0];
+    evalInput.inputPath = inputPathValidation.resolved;
   }
 
   if (args.partial) evalInput.partial = true;
@@ -198,6 +200,8 @@ async function executeEval(
   const parsed = tryParseJson<RegoEvalOutput>(result.stdout);
 
   if (result.exitCode !== 0) {
+    const unparsed = inputParseFailure(result.stderr, result.stdout);
+    if (unparsed) return unparsed;
     // The diagnostics name the temp file the inline source was written to;
     // the success path already hides it, and the failure path must too.
     const details = sanitizeInlinePathsDeep(

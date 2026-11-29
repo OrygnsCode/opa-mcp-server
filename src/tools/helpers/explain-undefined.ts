@@ -33,6 +33,8 @@ import {
   mapSubprocessFailure,
   sanitizeInlinePath,
   tryParseJson,
+  inputParseFailure,
+  validateInputFile,
   validatePaths,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
@@ -554,9 +556,9 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
         }
         let resolvedInputPath: string | undefined;
         if (args.inputPath) {
-          const iv = validatePaths([args.inputPath], config, { mustExist: true });
+          const iv = validateInputFile(args.inputPath, config);
           if (!iv.ok) return iv.error;
-          resolvedInputPath = iv.resolved[0];
+          resolvedInputPath = iv.resolved;
         }
 
         const evalBase = {
@@ -574,6 +576,8 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
         if (spawnErr) return spawnErr;
 
         if (plainResult.exitCode !== 0) {
+          const unparsed = inputParseFailure(plainResult.stderr, plainResult.stdout);
+          if (unparsed) return unparsed;
           const detail =
             tryParseJson<{ errors?: unknown }>(plainResult.stderr) ??
             tryParseJson(plainResult.stdout) ??

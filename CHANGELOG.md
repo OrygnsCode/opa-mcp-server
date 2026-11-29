@@ -150,6 +150,15 @@ These affect every earlier version.
   above an unknown. Such a call is now refused with a hint to name only the
   unknown fields, and a value given for a field that is also unknown gets a
   warning naming it.
+- Error codes that named the wrong thing: an `inputPath` that is a folder or
+  not JSON or YAML returned `EVAL_ERROR` from `rego_eval` and its variants,
+  `rego_bench` and `rego_explain_undefined`, and `INVALID_REGO` ("Policy A
+  failed to evaluate") from `rego_policy_diff`; it is now `INVALID_INPUT`
+  with the parse error. A missing `opa_bundle_build` source returned
+  `INVALID_REGO` and is now `PATH_NOT_FOUND`. `conftest_test` on a policy
+  folder with no `.rego` files, or a file conftest cannot parse, returned
+  `UNKNOWN_ERROR` and is now `INVALID_INPUT`. `rego_bench` on a query with no
+  value says so.
 
 ### Changed
 
