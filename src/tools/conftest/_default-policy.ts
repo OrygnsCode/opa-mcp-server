@@ -1,0 +1,53 @@
+/**
+ * The policy directory conftest uses when it is given none: `policy` in the
+ * working directory it runs in. Left to conftest, that folder was never
+ * checked against the allowed roots, and conftest_test and conftest_verify
+ * ran whatever policies sat in a `policy` folder next to the server. The
+ * tools resolve it themselves, check it like any other path and pass it on.
+ */
+import { resolve } from 'node:path';
+
+import type { Config } from '../../config.js';
+import { err } from '../../lib/errors.js';
+import { validatePaths } from '../../lib/tool-helpers.js';
+import type { ToolEnvelope } from '../../types.js';
+
+/** `policy` in the server's working directory, as an absolute path. */
+export const DEFAULT_POLICY_DIR = resolve('policy');
+
+/**
+ * The default policy directory, validated, or the error to return. `mustExist`
+ * is for the tools that read it; conftest_pull creates it.
+ */
+export function defaultPolicyDir(
+  config: Config,
+  options: { mustExist?: boolean } = {},
+): { ok: true; path: string } | { ok: false; error: ToolEnvelope<never> } {
+  const v = validatePaths([DEFAULT_POLICY_DIR], config, options);
+  if (v.ok) return { ok: true, path: v.resolved[0]! };
+  const code = v.error.error?.code;
+  if (code === 'PATH_NOT_FOUND') {
+    return {
+      ok: false,
+      error: err(
+        'PATH_NOT_FOUND',
+        `No policy was given, and ${DEFAULT_POLICY_DIR} does not exist.`,
+        {
+          hint: 'Pass `policy` with a policy directory inside the allowed roots, or `inlinePolicy`.',
+          details: { defaultPolicyDir: DEFAULT_POLICY_DIR },
+        },
+      ),
+    };
+  }
+  return {
+    ok: false,
+    error: err(
+      'PATH_NOT_ALLOWED',
+      'The conftest default policy directory is outside the allowed roots.',
+      {
+        hint: 'Pass `policy` with a directory inside OPA_MCP_ALLOWED_PATHS, or a folder the client shares when that is unset.',
+        details: { defaultPolicyDir: DEFAULT_POLICY_DIR, reason: v.error.error?.message },
+      },
+    ),
+  };
+}

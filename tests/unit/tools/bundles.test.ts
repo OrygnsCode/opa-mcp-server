@@ -764,6 +764,20 @@ describe('opa_bundle_sign', () => {
     expect(env.error?.message).toMatch(/covered no files/);
   });
 
+  // A signature over no files verifies any empty folder it is copied into.
+  it('leaves no signature behind when the one opa wrote covers no files', async () => {
+    mockRun.mockImplementationOnce(async () => {
+      await writeFakeSignatures(bundleDir, { files: 0 });
+      return spawnSuccess('');
+    });
+    const env = await callTool(serverWithWorkDir(), 'opa_bundle_sign', {
+      bundle: bundleDir,
+      signingKey,
+    });
+    expect(env.error?.code).toBe('INVALID_BUNDLE');
+    expect(existsSync(join(bundleDir, '.signatures.json'))).toBe(false);
+  });
+
   it('refuses to write through a symlinked .signatures.json', async (ctx) => {
     const target = join(workDir, `symlink-target-${Math.random().toString(36).slice(2)}.json`);
     await writeFile(target, 'precious');
@@ -876,6 +890,27 @@ describe('opa_bundle_verify', () => {
     bundleDir = join(workDir, `verify-dir-${Math.random().toString(36).slice(2)}`);
     await mkdir(bundleDir);
     await writeFile(join(bundleDir, 'policy.rego'), 'package p\n');
+  });
+
+  // OPA 1.23 verifies only the signed bundle under a nested .manifest and
+  // exits 0, warning about the unsigned files above it.
+  it('does not verify a folder whose signed bundle sits below unsigned files', async () => {
+    mockRun.mockImplementationOnce(async (bin: string, o: { args: string[] }) => {
+      await writesArchive(SNAPSHOT)(bin, o);
+      return spawnSuccess(
+        '',
+        'Warning: bundle "outer" is rooted at "outer\\\\inner", which contains its manifest. These files are not included in the bundle:\n  outer\\evil.rego\n',
+      );
+    });
+    const env = await callTool(serverWithWorkDir(), 'opa_bundle_verify', {
+      bundle: bundleDir,
+      verificationKey: publicKey,
+    });
+    expect(env.ok).toBe(false);
+    expect(env.error?.code).toBe('INVALID_BUNDLE');
+    const details = env.error?.details as { reason: string; rootedAt: string };
+    expect(details.reason).toBe('file_added');
+    expect(details.rootedAt).toBe('outer\\inner');
   });
 
   it('verifies a directory by name from its parent through opa build, never opa eval', async () => {

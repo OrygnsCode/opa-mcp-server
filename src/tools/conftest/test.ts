@@ -34,6 +34,8 @@ import {
 import { err, ok } from '../../lib/errors.js';
 import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
 import { conftestFailure } from './_failure.js';
+import { conftestFileReadRefusal } from '../../lib/conftest-file-reads.js';
+import { defaultPolicyDir } from './_default-policy.js';
 
 const PARSER_LIST = CONFTEST_PARSERS.join(', ');
 
@@ -177,7 +179,8 @@ export function registerConftestTest(server: McpServer, config: Config): void {
         'Policies are executed by conftest and can call OPA built-ins such as http.send. ' +
         'A run in which no rule was evaluated (wrong `namespace`, or no `deny`/`violation`/`warn` ' +
         'rules) is reported as `passed: false` with `nothingEvaluated: true` and the namespaces ' +
-        'that do hold rules, where conftest itself would exit 0.',
+        'that do hold rules, where conftest itself would exit 0. ' +
+        'A policy that calls parse_config_file or parse_combined_config_files is refused unless the operator sets OPA_MCP_CONFTEST_FILE_READS: they read files outside the allowed folders.',
       inputSchema: ConftestTestInput,
       annotations: {
         // Runs Rego supplied by the caller; a policy can reach, and write to, a remote system through http.send.
@@ -227,6 +230,10 @@ export function registerConftestTest(server: McpServer, config: Config): void {
           const v = validatePaths([input.policy], config, { mustExist: true });
           if (!v.ok) return v.error;
           input = { ...input, policy: v.resolved[0] };
+        } else if (input.inlinePolicy === undefined) {
+          const d = defaultPolicyDir(config, { mustExist: true });
+          if (!d.ok) return d.error;
+          input = { ...input, policy: d.path };
         }
 
         if (input.data?.length) {
@@ -234,6 +241,12 @@ export function registerConftestTest(server: McpServer, config: Config): void {
           if (!v.ok) return v.error;
           input = { ...input, data: v.resolved };
         }
+
+        const fileReads = await conftestFileReadRefusal({
+          inline: input.inlinePolicy,
+          paths: [input.policy],
+        });
+        if (fileReads) return fileReads;
 
         // ── Run conftest ─────────────────────────────────────────────────
         const testArgs = {

@@ -236,11 +236,16 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
         }
 
         // A signature over nothing is what an empty directory produces. It
-        // verifies nothing and is not worth reporting as success.
+        // is not worth reporting as success, and it must not stay behind
+        // either: it verifies any other empty folder it is copied into.
         if (summary.filesSigned === 0) {
-          return err('INVALID_BUNDLE', 'opa sign covered no files: the bundle is empty.', {
-            details: { signaturesPath },
-          });
+          if (previous === undefined) await rm(signaturesPath, { force: true });
+          else await writeFile(signaturesPath, previous);
+          return err(
+            'INVALID_BUNDLE',
+            `opa sign covered no files: the bundle is empty. ${SIGNATURES_FILE} was left as it was.`,
+            { details: { signaturesPath } },
+          );
         }
 
         const output: OpaBundleSignOutput = {

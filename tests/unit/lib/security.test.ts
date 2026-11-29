@@ -6,6 +6,7 @@
  * traversal attacks, edge-case input shapes, and platform-specific
  * resolution rules that the function has to get right.
  */
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -368,4 +369,91 @@ describe('validatePath - write destinations that do not exist yet', () => {
       expect(result.ok).toBe(true);
     },
   );
+});
+
+describe('validatePath - spellings Windows rewrites before it opens them', () => {
+  // Node checks a path literally; opa, regal, conftest and a child's working
+  // directory go through Win32 rules that drop a trailing dot or space and
+  // read `name:stream` as a data stream. `root\link.` was checked as a new
+  // folder inside the root and opened as the junction `root\link`.
+  it.runIf(process.platform === 'win32')(
+    'refuses a trailing dot or space, a stream name and the device prefixes',
+    () => {
+      for (const path of [
+        join(allowedRoot, 'link.', 'x.rego'),
+        join(allowedRoot, 'sub ', 'x.rego'),
+        join(allowedRoot, 'main.rego.'),
+        join(allowedRoot, 'main.rego:stream'),
+        `${allowedRoot}:stream`,
+        `\\\\?\\${realFile}`,
+        `\\\\.\\${realFile}`,
+        `//?/${realFile.replace(/\\/g, '/')}`,
+      ]) {
+        const result = validatePath(path, [allowedRoot]);
+        expect(result.ok, path).toBe(false);
+        expect(result.error?.error?.code, path).toBe('PATH_NOT_ALLOWED');
+        expect(result.error?.error?.hint, path).toMatch(/Windows rewrites/);
+      }
+    },
+  );
+
+  it('still accepts dots inside a name and a drive letter', () => {
+    expect(validatePath(realFile, [allowedRoot], { mustExist: true }).ok).toBe(true);
+    expect(validatePath(join(allowedRoot, 'a.b.rego'), [allowedRoot]).ok).toBe(true);
+    expect(validatePath(join(allowedRoot, 'sub', '..', 'main.rego'), [allowedRoot]).ok).toBe(true);
+  });
+});
+
+describe('validatePath - links inside a folder', () => {
+  // opa, regal and conftest follow links when they walk a folder, so a link
+  // anywhere under a folder that passed the check read what it pointed at.
+  it('refuses a folder with a link at any depth that leads outside the roots', async (ctx) => {
+    const outside = join(workDir, 'nested-outside');
+    const folder = join(allowedRoot, 'nested-escape');
+    await mkdir(join(folder, 'deep'), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    if (!(await linkDir(join(folder, 'deep', 'out'), outside)))
+      ctx.skip('cannot create directory links here');
+
+    const result = validatePath(folder, [allowedRoot], { mustExist: true });
+    expect(result.ok).toBe(false);
+    expect(result.error?.error?.code).toBe('PATH_NOT_ALLOWED');
+    // Reported in canonical form: CI temp folders are spelled through a short
+    // name on Windows and through /var on macOS.
+    expect((result.error?.error?.details as { link: string }).link).toBe(
+      join(realpathSync.native(folder), 'deep', 'out'),
+    );
+    // A parent folder of it is refused too; a sibling with no link is not.
+    expect(validatePath(allowedRoot, [allowedRoot], { mustExist: true }).ok).toBe(false);
+    expect(validatePath(realSubDir, [allowedRoot], { mustExist: true }).ok).toBe(true);
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  it('follows a link that stays inside to find one that does not', async (ctx) => {
+    const outside = join(workDir, 'chain-outside');
+    const a = join(allowedRoot, 'chain-a');
+    const b = join(allowedRoot, 'chain-b');
+    await mkdir(a, { recursive: true });
+    await mkdir(b, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    if (!(await linkDir(join(a, 'to-b'), b)) || !(await linkDir(join(b, 'out'), outside)))
+      ctx.skip('cannot create directory links here');
+
+    const result = validatePath(a, [allowedRoot], { mustExist: true });
+    expect(result.ok).toBe(false);
+    expect((result.error?.error?.details as { link: string }).link).toBe(
+      join(realpathSync.native(b), 'out'),
+    );
+    await rm(a, { recursive: true, force: true });
+    await rm(b, { recursive: true, force: true });
+  });
+
+  it('accepts a folder whose links all stay inside the roots, even in a cycle', async (ctx) => {
+    const folder = join(allowedRoot, 'loop');
+    await mkdir(folder, { recursive: true });
+    if (!(await linkDir(join(folder, 'self'), folder)))
+      ctx.skip('cannot create directory links here');
+    expect(validatePath(folder, [allowedRoot], { mustExist: true }).ok).toBe(true);
+    await rm(folder, { recursive: true, force: true });
+  });
 });

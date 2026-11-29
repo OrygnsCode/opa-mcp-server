@@ -969,6 +969,33 @@ describe('service header redaction', () => {
     });
   }
 
+  // OPA also takes `services` as a list of named services and returns it as
+  // written; that form went out with its headers intact.
+  for (const tool of ['opa_config', 'opa_status'] as const) {
+    it(`${tool} redacts headers in a services list, and a password in a service URL`, async () => {
+      fetchMock.mockResolvedValueOnce(
+        okResponse({
+          result: {
+            services: [
+              { name: 's1', headers: { Authorization: 'Bearer LEAK-LIST-HEADER' } },
+              { name: 's2', url: 'https://bob:LEAK-URL-PASSWORD@bundles.example.com/v1' },
+            ],
+          },
+        }),
+      );
+      const server = makeServer();
+      registerServerManagementTools(server, baseConfig);
+      const env = await callTool<Record<string, unknown>>(server, tool, {});
+      const text = JSON.stringify(env.data);
+      expect(text).not.toContain('LEAK-LIST-HEADER');
+      expect(text).not.toContain('LEAK-URL-PASSWORD');
+      expect(text).not.toContain('bob');
+      expect(text).toContain('Authorization');
+      expect(text).toContain('"name":"s1"');
+      expect(text).toContain('bundles.example.com/v1');
+    });
+  }
+
   it('leaves a document with no services alone', async () => {
     fetchMock.mockResolvedValueOnce(okResponse({ result: { labels: { id: 'x' } } }));
     const server = makeServer();

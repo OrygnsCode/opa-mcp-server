@@ -17,6 +17,40 @@ not part of the public surface and may change in minor releases.
 
 ## [Unreleased]
 
+### Security
+
+These affect every earlier version.
+
+- A conftest policy could read any file on its drive that conftest can
+  parse, such as `~/.docker/config.json` or a cloud credentials file, and
+  return it in its messages. conftest's `parse_config_file` and
+  `parse_combined_config_files` join the name onto the policy's folder, so
+  `..` escapes it, and an inline policy needs no allowed path at all.
+  `conftest_test` and `conftest_verify` now refuse a policy that calls them
+  unless `OPA_MCP_CONFTEST_FILE_READS` is set.
+- A folder inside the allowed folders that held a link, at any depth,
+  pointing outside them was read through by `opa`, `regal` and `conftest`,
+  on every platform: `rego_eval` on it returned the data and ran the policies
+  the link led to. A repository fetched with `conftest_pull` can carry such a
+  link. Such a folder is now refused.
+- On Windows, a path with a part ending in a dot or a space, or naming a data
+  stream (`allowed\link.\x`, `x:stream`), was checked as written and opened the
+  way Windows rewrites it, so it could go through a junction inside an allowed
+  folder to anywhere. `opa_bundle_build` wrote outside, `conftest_pull`
+  emptied an outside folder, and file reads followed. Such paths are now
+  refused, as are `\\?\` and `\\.\` paths.
+- `conftest_test` and `conftest_verify` with no policy loaded `policy` from
+  the server's working directory without checking it against the allowed
+  folders. It is now checked, as `conftest_pull` already did.
+- `opa_config` and `opa_status` returned the header values of services
+  configured as a list, an OPA form the redaction did not cover, and now also
+  hide a password in a service URL.
+- On OPA 1.23, `opa_bundle_verify` reported a folder verified when its signed
+  bundle sat in a subfolder and unsigned policy beside it, which a build of
+  the folder then included. It is now refused. `opa_bundle_sign` on an empty
+  folder no longer leaves behind a signature over nothing, which verified any
+  empty folder it was copied into.
+
 ### Added
 
 - A Claude plugin, in `plugin/`, for Claude Code and Cowork:
