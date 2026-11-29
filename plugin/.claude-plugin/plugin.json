@@ -1,7 +1,7 @@
 {
   "name": "opa-mcp",
   "displayName": "OPA MCP",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "description": "Write, test and debug Open Policy Agent (OPA) Rego policies against the real OPA, Regal and Conftest: evaluate, explain why a rule matched nothing, probe a policy for inputs that get through, lint, test and format.",
   "author": {
     "name": "Daniel Okwor",
