@@ -33,5 +33,14 @@ export function conftestFailure(
       details,
     });
   }
+  // A parser this conftest predates: the tools offer every parser of the
+  // conftest that CI and the Docker image pin.
+  const parser = /unknown parser: ([\w-]+)/.exec(detail)?.[1];
+  if (parser !== undefined) {
+    return err('INVALID_INPUT', message, {
+      hint: `This conftest has no ${parser} parser${parser === 'codeowners' ? '; it needs conftest 0.71 or later' : ''}. mcp_server_info shows which conftest the server runs.`,
+      details,
+    });
+  }
   return err('UNKNOWN_ERROR', message, { details });
 }

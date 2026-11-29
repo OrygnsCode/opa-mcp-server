@@ -228,6 +228,24 @@ describe('conftest_test against the real conftest', () => {
     expect(env.data?.passed).toBe(false);
   });
 
+  it('evaluates an inline CODEOWNERS file, or says the conftest predates its parser', async (ctx) => {
+    if (!available) ctx.skip('conftest not available');
+    const env = await test({
+      inlineConfig: '* @org/everyone\n/infra/ @org/platform\n',
+      inlineConfigParser: 'codeowners',
+      inlinePolicy:
+        'package main\n\ndeny contains msg if {\n  some rule in input.rules\n  rule.pattern == "*"\n  msg := "a catch-all owner is set"\n}\n',
+    });
+    // The codeowners parser is new in conftest 0.71.
+    if (!env.ok) {
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.hint).toMatch(/0\.71/);
+      return;
+    }
+    expect(env.data?.passed).toBe(false);
+    expect(env.data?.results[0]?.failures[0]?.msg).toBe('a catch-all owner is set');
+  });
+
   it('rejects a parser name outside the closed set before creating any temp file', async (ctx) => {
     if (!available) ctx.skip('conftest not available');
     const before = (await readdir(tmpdir())).filter((n) => n.startsWith('orygn-conftest-'));

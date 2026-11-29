@@ -171,13 +171,14 @@ export interface ConftestPushInput {
 // ─── Parser names ─────────────────────────────────────────────────────────────
 
 /**
- * The parsers conftest 0.70 accepts for `--parser`, and the only values a
- * caller may pass. The name also chooses the temp file name for inline
+ * The parsers conftest 0.71 accepts for `--parser`, and the only values a
+ * caller may pass. `codeowners` is new in 0.71; an older conftest refuses it. The name also chooses the temp file name for inline
  * config, so it must never be free text: a value carrying path separators
  * used to be joined straight into the temp path, and `../` sequences in it
  * walked out of the temp directory to wherever the caller pointed.
  */
 export const CONFTEST_PARSERS = [
+  'codeowners',
   'cue',
   'cyclonedx',
   'dockerfile',
@@ -214,6 +215,7 @@ export function isConftestParser(value: string): value is ConftestParser {
  * output; conftest also recognises a Dockerfile by name.
  */
 const INLINE_CONFIG_FILENAME: Record<ConftestParser, string> = {
+  codeowners: 'CODEOWNERS',
   cue: 'config.cue',
   cyclonedx: 'bom.json',
   dockerfile: 'Dockerfile',

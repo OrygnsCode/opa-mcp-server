@@ -623,6 +623,27 @@ describe('conftest_test', () => {
     expect(env.error?.message).toMatch(/exit code 2/);
   });
 
+  it('says a parser is newer than the conftest it runs', async () => {
+    // What conftest 0.70.1 prints for the parser 0.71 added.
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(
+        1,
+        'Error: running test: parse configurations: new parser: unknown parser: codeowners, path: CODEOWNERS',
+      ),
+    );
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    const env = await callTool(server, 'conftest_test', {
+      inlineConfig: '* @org/team\n',
+      inlineConfigParser: 'codeowners',
+      inlinePolicy: 'package main\n',
+    });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.hint).toMatch(/codeowners parser; it needs conftest 0\.71/);
+    // The inline file is named the way conftest also recognises it.
+    expect(mockRun.mock.calls[0]![1].args.some((a) => /CODEOWNERS$/.test(a))).toBe(true);
+  });
+
   it('calls a policy that does not compile INVALID_REGO, and points pre-1.0 Rego at v0Compatible', async () => {
     const v0Error =
       'Error: running test: load: loading policies: 1 error occurred during loading:\npolicy\\p.rego:3: rego_parse_error: `if` keyword is required before rule body';

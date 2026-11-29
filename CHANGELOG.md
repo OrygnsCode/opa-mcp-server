@@ -32,6 +32,9 @@ not part of the public surface and may change in minor releases.
   `/v1/compile/{path}`. `dialects` returns several at once, and
   `tableMappings` and `maskRule` pass OPA's options through. An expression the
   target cannot translate comes back as `EVAL_ERROR` with its location.
+- `conftest_test` takes the `codeowners` parser for CODEOWNERS files, new in
+  conftest 0.71. An older conftest's "unknown parser" now comes back as
+  `INVALID_INPUT` saying so, not `UNKNOWN_ERROR`.
 - The Docker image ships Conftest 0.71.1 and git, so the four `conftest_*`
   tools work there without extending the image. The image grows by about
   115 MB uncompressed.
