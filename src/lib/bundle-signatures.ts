@@ -104,7 +104,7 @@ export const DELTA_BUNDLE_FAILURE: VerificationFailure = {
 /**
  * Each pattern is text OPA prints, on stdout, for that failure: as of 1.19,
  * except the delta bundle and multiple signatures files messages, which 1.21.3
- * and 1.22 added.
+ * and 1.22 added, and the bundle root ones, which 1.23 added.
  *
  * The order follows what OPA does while loading a signed bundle: it reads the
  * key and algorithm, checks the JWT against the key, compares the scope claim,
@@ -158,12 +158,25 @@ const FAILURE_RULES: ReadonlyArray<VerificationFailure & { pattern: RegExp }> = 
     reason: 'file_added',
     pattern: /not included in bundle signature/i,
     summary: 'the bundle contains a file the signature does not cover',
-    hint: 'A directory signature names files under the directory name given to opa, so this is also what a directory reports when verified under a different name than it was signed with. Moving it elsewhere under the same name is fine; renaming it is not. For an artifact that survives renaming, build a signed archive with opa_bundle_build.',
   },
   {
     reason: 'signatures_malformed',
     pattern: /multiple signatures files/i,
     summary: 'the bundle holds more than one .signatures.json',
+  },
+  {
+    // OPA 1.23 and later read .signatures.json, .manifest and patch.json only
+    // at the bundle root, and refuse a bundle with one anywhere below it.
+    reason: 'signatures_malformed',
+    pattern: /\.signatures\.json"? must be at the bundle root/i,
+    summary: 'the bundle holds a .signatures.json below its root',
+    hint: 'OPA 1.23 and later read .signatures.json only at the bundle root, the folder holding .manifest. Remove the nested copy.',
+  },
+  {
+    reason: 'bundle_load_error',
+    pattern: /must be at the bundle root/i,
+    summary: 'the bundle holds a patch.json below its root',
+    hint: 'OPA 1.23 and later read patch.json only at the bundle root, the folder holding .manifest. Move it there or remove it.',
   },
   {
     reason: 'unsigned',
@@ -197,11 +210,49 @@ const FAILURE_RULES: ReadonlyArray<VerificationFailure & { pattern: RegExp }> = 
   },
 ];
 
-/** Classify OPA's stdout+stderr from a failed verification. */
-export function classifyVerificationFailure(output: string): VerificationFailure {
+/**
+ * Is this an OPA that names a directory's signed files relative to the bundle
+ * root? 1.23 made that change; before it, a directory's files were named
+ * under the directory name opa was given. Undefined when the version is not
+ * known.
+ */
+function namesFromRoot(opaVersion: string | null | undefined): boolean | undefined {
+  const m = /^v?(\d+)\.(\d+)/.exec(opaVersion ?? '');
+  if (!m) return undefined;
+  return Number(m[1]) * 1000 + Number(m[2]) >= 1023;
+}
+
+/**
+ * A signature that names files differently from the OPA reading it reports a
+ * file as added or missing, which is what renaming a directory signed before
+ * 1.23 does, and what any directory signed on the other side of 1.23 does.
+ */
+function namingHint(opaVersion: string | null | undefined): string {
+  switch (namesFromRoot(opaVersion)) {
+    case true:
+      return "This OPA names a bundle directory's files relative to its root, the folder holding .manifest. A directory signed by OPA before 1.23 names them under the directory name, so it fails this way until it is signed again with this OPA.";
+    case false:
+      return "This OPA names a directory's files under the directory name it was given, so a directory verified under another name than it was signed with fails this way; moving it under the same name is fine. A directory signed by OPA 1.23 or later names them relative to the bundle root and fails this way here too: sign it again with this OPA. A signed archive from opa_bundle_build survives renaming.";
+    default:
+      return "OPA before 1.23 names a directory's files under the directory name, so a renamed directory fails this way, and OPA 1.23 and later name them relative to the bundle root, so a directory signed under one fails under the other. Sign it again with the OPA that verifies it.";
+  }
+}
+
+/**
+ * Classify OPA's stdout+stderr from a failed verification. `opaVersion`, from
+ * `opa version`, picks the hint for a file reported added or missing.
+ */
+export function classifyVerificationFailure(
+  output: string,
+  opaVersion?: string | null,
+): VerificationFailure {
   for (const rule of FAILURE_RULES) {
     if (rule.pattern.test(output)) {
       const { pattern: _pattern, ...failure } = rule;
+      if (failure.reason === 'file_added') failure.hint = namingHint(opaVersion);
+      if (failure.reason === 'file_missing') {
+        failure.hint = `If no file was removed, the signature names files differently from this OPA. ${namingHint(opaVersion)}`;
+      }
       return failure;
     }
   }

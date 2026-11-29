@@ -122,7 +122,17 @@ export function registerOpaBundleVerify(server: McpServer, config: Config): void
 
         if (result.exitCode !== 0) {
           // opa build prints the reason on stdout, not stderr.
-          const failure = classifyVerificationFailure(`${result.stdout}\n${result.stderr}`);
+          const output = `${result.stdout}\n${result.stderr}`;
+          // Only a file reported added or missing needs the version: how OPA
+          // names a directory's files changed in 1.23.
+          const failure = classifyVerificationFailure(
+            output,
+            /not included in bundle signature|specified in bundle signatures but not found/i.test(
+              output,
+            )
+              ? await opa.version(signal)
+              : undefined,
+          );
           const details = {
             reason: failure.reason,
             stdout: result.stdout.trim(),

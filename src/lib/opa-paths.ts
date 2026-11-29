@@ -33,7 +33,7 @@
  * an older binary reached through `OPA_BINARY` or `PATH`, and is harmless on
  * a newer one: the relative spelling loads the same document either way.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, parse, relative, sep } from 'node:path';
 
 /** A path OPA would split: a drive letter followed by a separator. */
@@ -142,4 +142,60 @@ export function rewriteLoadPaths(
   });
 
   return { args: rewritten, cwd };
+}
+
+export interface RelativeSpelling {
+  /** The paths to pass, in the order given. */
+  paths: string[];
+  /** Working directory the child must run in, when the paths were respelled. */
+  cwd?: string;
+  /** As in `RewrittenArgs`: the paths are on more than one drive. */
+  conflict?: { drives: string[] };
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Spell absolute load paths relative to the deepest directory holding all of
+ * them, for a command whose output records the spelling it was given.
+ *
+ * `opa build` names each module in the bundle by the path it was loaded
+ * through. Handed absolute paths, it wrote the builder's directory layout,
+ * home directory and user name into the archive, where they become the policy
+ * ids on every server that loads it, and two machines built different archives
+ * from the same files. A directory is its own anchor, so a lone bundle
+ * directory becomes `.`; a file is anchored at the directory holding it.
+ *
+ * Every path is respelled or none is: a relative path would resolve against
+ * the new working directory. Paths that do not exist, UNC paths, and a path
+ * that would have to climb out of the working directory leave the paths as
+ * given.
+ */
+export function spellRelativeToCommonDirectory(paths: readonly string[]): RelativeSpelling {
+  const unchanged = { paths: [...paths] };
+  if (paths.length === 0) return unchanged;
+  if (!paths.every((p) => isAbsolute(p) && existsSync(p))) return unchanged;
+  if (paths.some((p) => p.startsWith('\\') || p.startsWith('//'))) return unchanged;
+
+  const drives = [...new Set(paths.map((p) => parse(p).root.toLowerCase()))];
+  if (drives.length > 1) return { ...unchanged, conflict: { drives } };
+
+  const cwd = commonAncestor(paths.map((p) => (isDirectory(p) ? p : dirname(p))));
+  if (cwd === undefined || !isDirectory(cwd)) return unchanged;
+
+  const spelled: string[] = [];
+  for (const p of paths) {
+    const rel = relative(cwd, p);
+    // A case-insensitive ancestor on a case-sensitive file system can leave
+    // a path outside it; the absolute spelling is still correct there.
+    if (isAbsolute(rel) || rel.startsWith('..')) return unchanged;
+    spelled.push(rel === '' ? '.' : rel);
+  }
+  return { paths: spelled, cwd };
 }

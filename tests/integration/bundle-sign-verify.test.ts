@@ -28,6 +28,7 @@ import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Config } from '../../src/config.js';
+import { tarGzFileNames } from '../../src/lib/bundle-archive.js';
 import { registerBundleTools } from '../../src/tools/bundles/index.js';
 import type { OpaBundleSignOutput } from '../../src/tools/bundles/sign.js';
 import type { OpaBundleVerifyOutput } from '../../src/tools/bundles/verify.js';
@@ -95,6 +96,16 @@ async function expectFailure(
 function rawOpa(args: string[], cwd: string): { status: number | null; stdout: string } {
   const r = spawnSync(OPA, args, { cwd, encoding: 'utf8', windowsHide: true });
   return { status: r.status, stdout: r.stdout ?? '' };
+}
+
+/**
+ * OPA 1.23 roots a bundle at the folder holding its .manifest and names a
+ * directory's signed files relative to that root; earlier versions name them
+ * under the directory name opa was given.
+ */
+function rootRelativeNames(): boolean {
+  const version = /Version: (\d+)\.(\d+)/.exec(rawOpa(['version'], tmpdir()).stdout);
+  return version !== null && Number(version[1]) * 1000 + Number(version[2]) >= 1023;
 }
 
 /**
@@ -187,7 +198,7 @@ describe('opa_bundle_sign against the real opa', () => {
     expect(existsSync(join(dirname(dir), SIGNATURES))).toBe(false);
   });
 
-  it('records files under the directory name, not an absolute path', async () => {
+  it('records files under the directory name or the bundle root, never an absolute path', async () => {
     const dir = await makeBundle();
     await sign({ bundle: dir, signingKey: keys.rsaPrivate });
     const parsed = JSON.parse(await readFile(join(dir, SIGNATURES), 'utf8')) as {
@@ -197,7 +208,11 @@ describe('opa_bundle_sign against the real opa', () => {
       Buffer.from(parsed.signatures[0]!.split('.')[1]!, 'base64').toString(),
     ) as { files: Array<{ name: string }> };
     const names = payload.files.map((f) => f.name.replace(/\\/g, '/')).sort();
-    expect(names).toEqual([`${basename(dir)}/data.json`, `${basename(dir)}/policy.rego`]);
+    expect(names).toEqual(
+      rootRelativeNames()
+        ? ['data.json', 'policy.rego']
+        : [`${basename(dir)}/data.json`, `${basename(dir)}/policy.rego`],
+    );
   });
 
   it('reports the algorithm and how many files the signature covers', async () => {
@@ -335,15 +350,20 @@ describe('opa_bundle_verify against the real opa', () => {
     expect(env.ok, JSON.stringify(env.error)).toBe(true);
   });
 
-  it('reports file_added, with the naming hint, after the directory is renamed', async () => {
+  it('reports file_added after a rename before OPA 1.23, and verifies it from 1.23', async () => {
     const dir = await makeSignedBundle();
     const renamed = `${dir}-renamed`;
     await rename(dir, renamed);
+    if (rootRelativeNames()) {
+      const env = await verify({ bundle: renamed, verificationKey: keys.rsaPublic });
+      expect(env.ok, JSON.stringify(env.error)).toBe(true);
+      return;
+    }
     const env = await expectFailure(
       { bundle: renamed, verificationKey: keys.rsaPublic },
       'file_added',
     );
-    expect(env.error?.hint).toMatch(/different name than it was signed with/);
+    expect(env.error?.hint).toMatch(/another name than it was signed with/);
   });
 
   it('verifies a directory signed with the opa CLI from its parent', async () => {
@@ -758,6 +778,45 @@ describe('signatures files against the real opa', () => {
       { bundle: dir, verificationKey: keys.rsaPublic },
       'signatures_malformed',
     );
-    expect(env.error?.message).toMatch(/more than one/);
+    expect(env.error?.message).toMatch(rootRelativeNames() ? /below its root/ : /more than one/);
+  });
+});
+
+describe('bundle roots against the real opa', () => {
+  it('builds an archive that names modules by their place in the bundle, not by absolute path', async () => {
+    const dir = await makeBundle();
+    const output = join(workDir, `relative-${bundleCounter++}.tar.gz`);
+    for (const bundle of [false, true]) {
+      const env = await build({ paths: [dir], output, bundle });
+      expect(env.ok, JSON.stringify(env.error)).toBe(true);
+      const names = (await tarGzFileNames(output)).map((n) => n.replace(/\\/g, '/'));
+      expect(names, names.join(', ')).toContain('/policy.rego');
+      expect(names.join('\n')).not.toContain(basename(workDir));
+    }
+  });
+
+  it('refuses to sign a directory OPA 1.23 roots at a nested .manifest', async (ctx) => {
+    if (!rootRelativeNames()) {
+      ctx.skip();
+      return;
+    }
+    const dir = await makeBundle();
+    await mkdir(join(dir, 'inner'));
+    await writeFile(join(dir, 'inner', '.manifest'), '{}');
+    await writeFile(join(dir, 'inner', 'q.rego'), 'package q\n\nx := 1\n');
+    const env = await sign({ bundle: dir, signingKey: keys.rsaPrivate });
+    expect(env.ok).toBe(false);
+    expect(env.error?.code).toBe('INVALID_BUNDLE');
+    expect((env.error?.details as { root?: string }).root).toBe(join(dir, 'inner'));
+    expect(existsSync(join(dir, SIGNATURES))).toBe(false);
+
+    // Building it says which files OPA left out.
+    const built = await callTool<{ warnings?: string[] }>(server, 'opa_bundle_build', {
+      paths: [dir],
+      output: join(workDir, `rerooted-${bundleCounter++}.tar.gz`),
+      bundle: true,
+    });
+    expect(built.ok, JSON.stringify(built.error)).toBe(true);
+    expect(built.data?.warnings?.join('\n')).toMatch(/policy\.rego/);
   });
 });

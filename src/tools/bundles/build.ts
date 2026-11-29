@@ -19,6 +19,7 @@ import {
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
 import { v0CompatibleField } from '../_rego-version.js';
+import { opaWarnings } from './_warnings.js';
 
 const OpaBundleBuildInput = {
   paths: z
@@ -91,6 +92,11 @@ const OpaBundleBuildInput = {
 export interface OpaBundleBuildOutput {
   output: string;
   bytes: number;
+  /**
+   * What opa warned about while building, such as files left out of a bundle
+   * rooted at a nested `.manifest`. Absent when it warned about nothing.
+   */
+  warnings?: string[];
 }
 
 export function registerOpaBundleBuild(server: McpServer, config: Config): void {
@@ -101,7 +107,9 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
     {
       title: 'Build OPA bundle',
       description:
-        'Build a deployable bundle from policy / data paths using `opa build`. Output is a `.tar.gz` archive with optional inline signing. Supports optimization, custom revision strings, and the WASM target.',
+        'Build a deployable bundle from policy / data paths using `opa build`. Output is a `.tar.gz` archive with optional inline signing. Supports optimization, custom revision strings, and the WASM target. ' +
+        'The paths go to opa relative to the folder that holds them all, so modules are named by their place under it, not by absolute path. ' +
+        'OPA 1.23 and later root a bundle directory at the folder holding its `.manifest`, even a nested one, and leave out the files above it; what opa warns about comes back in `warnings`.',
       inputSchema: OpaBundleBuildInput,
       annotations: {
         readOnlyHint: false,
@@ -198,15 +206,43 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
           );
 
         if (result.exitCode !== 0) {
-          const notWritable = notWritableFailure(`${result.stdout}\n${result.stderr}`);
+          const output = `${result.stdout}\n${result.stderr}`;
+          const notWritable = notWritableFailure(output);
           if (notWritable) return notWritable;
-          // OPA 1.21.3 and later refuse a delta bundle when asked to verify.
-          if (
-            resolvedVerificationKey &&
-            classifyVerificationFailure(`${result.stdout}\n${result.stderr}`).reason ===
-              'delta_bundle'
-          ) {
-            return deltaBundle(false);
+          if (resolvedVerificationKey) {
+            const failure = classifyVerificationFailure(
+              output,
+              /not included in bundle signature|specified in bundle signatures but not found/i.test(
+                output,
+              )
+                ? await opa.version(signal)
+                : undefined,
+            );
+            // OPA 1.21.3 and later refuse a delta bundle when asked to verify.
+            if (failure.reason === 'delta_bundle') return deltaBundle(false);
+            if (failure.reason === 'key_invalid') {
+              return err(
+                'INVALID_INPUT',
+                `The verification key or algorithm could not be used: ${failure.summary}.`,
+                { hint: failure.hint, details: { reason: failure.reason, ...details } },
+              );
+            }
+            // A Rego error comes after the signature and every digest passed,
+            // so it is the policy's, as it would be without verification.
+            if (failure.reason !== 'bundle_load_error' && failure.reason !== 'unknown') {
+              return err(
+                'INVALID_BUNDLE',
+                `Bundle signature verification failed: ${failure.summary}.`,
+                { hint: failure.hint, details: { reason: failure.reason, ...details } },
+              );
+            }
+          }
+          // How the files are laid out, not what the policy says.
+          if (/must be at the bundle root|manifest roots .*do not permit/i.test(output)) {
+            return err('INVALID_BUNDLE', 'opa build could not load the bundle as laid out.', {
+              hint: 'A bundle reads .manifest, .signatures.json and patch.json only at its root, and its data must sit under the roots its .manifest lists. OPA names the file at fault.',
+              details,
+            });
           }
           return err('INVALID_REGO', 'opa build failed.', { details });
         }
@@ -229,10 +265,10 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
         }
 
         const fileStat = await stat(outputPath);
-        return ok<OpaBundleBuildOutput>({
-          output: outputPath,
-          bytes: fileStat.size,
-        });
+        const output: OpaBundleBuildOutput = { output: outputPath, bytes: fileStat.size };
+        const warnings = opaWarnings(result.stdout, result.stderr);
+        if (warnings.length > 0) output.warnings = warnings;
+        return ok<OpaBundleBuildOutput>(output);
       });
     },
   );

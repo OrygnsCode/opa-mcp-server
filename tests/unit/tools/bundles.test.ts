@@ -148,6 +148,126 @@ describe('opa_bundle_build', () => {
     expect(resolvedArgs(mockRun.mock.calls[0]![1])).toContain(fixturePath('policies', 'valid'));
   });
 
+  // opa build names each module in the archive by the path it was given, so
+  // an absolute one put the builder's home directory into the bundle.
+  it('passes the paths relative to the folder that holds them all', async () => {
+    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    await callTool(server, 'opa_bundle_build', {
+      paths: [fixturePath('policies', 'valid')],
+      output: outputBundle,
+    });
+    const lone = mockRun.mock.calls[0]![1];
+    expect(lone.args.slice(lone.args.indexOf('--') + 1)).toEqual(['.']);
+    expect(lone.cwd).toBe(fixturePath('policies', 'valid'));
+
+    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+    await callTool(server, 'opa_bundle_build', {
+      paths: [fixturePath('policies', 'valid'), fixturePath('policies', 'invalid')],
+      output: outputBundle,
+      bundle: true,
+    });
+    const two = mockRun.mock.calls[1]![1];
+    expect(two.args.slice(two.args.indexOf('--') + 1)).toEqual(['valid', 'invalid']);
+    expect(two.cwd).toBe(fixturePath('policies'));
+    // The output is opened, not loaded, so it stays absolute.
+    expect(two.args[two.args.indexOf('-o') + 1]).toBe(outputBundle);
+  });
+
+  it('returns what opa warned about, such as files left out of a re-rooted bundle', async () => {
+    mockRun.mockResolvedValueOnce(
+      spawnSuccess(
+        '',
+        'Warning: bundle "b5" is rooted at "b5\\\\inner", which contains its manifest. These files are not included in the bundle:\n  b5\\data.json\n  b5\\policy.rego\n',
+      ),
+    );
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    const env = await callTool<{ warnings?: string[] }>(server, 'opa_bundle_build', {
+      paths: [fixturePath('policies', 'valid')],
+      output: outputBundle,
+      bundle: true,
+    });
+    expect(env.ok).toBe(true);
+    expect(env.data?.warnings).toEqual([
+      'bundle "b5" is rooted at "b5\\\\inner", which contains its manifest. These files are not included in the bundle:\nb5\\data.json\nb5\\policy.rego',
+    ]);
+  });
+
+  it('leaves warnings out when opa printed none', async () => {
+    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    const env = await callTool<{ warnings?: string[] }>(server, 'opa_bundle_build', {
+      paths: [fixturePath('policies', 'valid')],
+      output: outputBundle,
+    });
+    expect(env.data).not.toHaveProperty('warnings');
+  });
+
+  it('reports a failed re-verification as INVALID_BUNDLE with its reason, not as bad Rego', async () => {
+    const verificationKey = join(workDir, 'verify.pem');
+    await writeFile(verificationKey, '-----BEGIN PUBLIC KEY-----\nfake\n-----END PUBLIC KEY-----');
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(1, '', 'error: load error: bundle signed.tar.gz: digest mismatch'),
+    );
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    const env = await callTool(server, 'opa_bundle_build', {
+      paths: [outputBundle],
+      output: join(workDir, 'rebuilt.tar.gz'),
+      verificationKey,
+    });
+    expect(env.error?.code).toBe('INVALID_BUNDLE');
+    expect((env.error?.details as { reason?: string }).reason).toBe('file_modified');
+
+    // A Rego error comes after the signature passed, so it stays the policy's.
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(1, '', '1 error occurred: policy.rego:3: rego_parse_error: unexpected eof'),
+    );
+    const rego = await callTool(server, 'opa_bundle_build', {
+      paths: [outputBundle],
+      output: join(workDir, 'rebuilt.tar.gz'),
+      verificationKey,
+    });
+    expect(rego.error?.code).toBe('INVALID_REGO');
+  });
+
+  it('reports a file below the bundle root as INVALID_BUNDLE (OPA 1.23+)', async () => {
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(
+        1,
+        '',
+        'error: load error: bundle p1: bundle file "p1/sub/patch.json" must be at the bundle root',
+      ),
+    );
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    const env = await callTool(server, 'opa_bundle_build', {
+      paths: [fixturePath('policies', 'valid')],
+      output: outputBundle,
+      bundle: true,
+    });
+    expect(env.error?.code).toBe('INVALID_BUNDLE');
+    expect(env.error?.hint).toMatch(/only at its root/);
+  });
+
   it('passes target=wasm and entrypoints when set', async () => {
     mockRun.mockResolvedValueOnce(spawnSuccess(''));
     const server = makeServer();
@@ -520,6 +640,44 @@ describe('opa_bundle_sign', () => {
     expect(call.cwd).toBe(dirname(realBundleDir));
   });
 
+  // OPA 1.23 and later sign the folder holding a nested .manifest and still
+  // write the signature where they were told, where it is never read.
+  const REROOTED =
+    'Warning: bundle "b" is rooted at "b/inner", which contains its manifest. These files are not included in the bundle:\n  b/policy.rego\n';
+
+  it('refuses a directory opa roots at a nested .manifest, leaving no signature behind', async () => {
+    mockRun.mockImplementationOnce(async () => {
+      await writeFakeSignatures(bundleDir);
+      return spawnSuccess('', REROOTED);
+    });
+    const env = await callTool(serverWithWorkDir(), 'opa_bundle_sign', {
+      bundle: bundleDir,
+      signingKey,
+    });
+    expect(env.ok).toBe(false);
+    expect(env.error?.code).toBe('INVALID_BUNDLE');
+    expect((env.error?.details as { root?: string }).root).toBe(
+      join(dirname(realBundleDir), 'b/inner'),
+    );
+    expect(env.error?.hint).toMatch(/holds \.manifest/);
+    expect(existsSync(join(bundleDir, '.signatures.json'))).toBe(false);
+  });
+
+  it('puts back the .signatures.json that was there when it refuses a re-rooted directory', async () => {
+    const signatures = join(bundleDir, '.signatures.json');
+    await writeFile(signatures, '{"signatures":["earlier"]}');
+    mockRun.mockImplementationOnce(async () => {
+      await writeFakeSignatures(bundleDir);
+      return spawnSuccess('', REROOTED);
+    });
+    const env = await callTool(serverWithWorkDir(), 'opa_bundle_sign', {
+      bundle: bundleDir,
+      signingKey,
+    });
+    expect(env.error?.code).toBe('INVALID_BUNDLE');
+    expect(await readFile(signatures, 'utf8')).toBe('{"signatures":["earlier"]}');
+  });
+
   it('refuses an archive without running opa, pointing at opa_bundle_build', async () => {
     const env = await callTool(serverWithWorkDir(), 'opa_bundle_sign', {
       bundle: outputBundle,
@@ -877,6 +1035,10 @@ describe('opa_bundle_verify', () => {
       mockRun.mockResolvedValueOnce(
         spawnFailure(1, '', `error: load error: bundle C:\\b: ${message}`),
       );
+      // For these the hint depends on the OPA version, which the tool asks for.
+      if (reason === 'file_added' || reason === 'file_missing') {
+        mockRun.mockResolvedValueOnce(spawnSuccess('Version: 1.22.4\n'));
+      }
       const env = await callTool(serverWithWorkDir(), 'opa_bundle_verify', {
         bundle: outputBundle,
         verificationKey: publicKey,
@@ -907,19 +1069,38 @@ describe('opa_bundle_verify', () => {
     expect(env.error?.hint).toMatch(/HS256/);
   });
 
-  it('explains the directory-name binding when a file is reported as not covered', async () => {
+  for (const [version, hint] of [
+    ['1.22.4', /another name than it was signed with/],
+    ['1.23.0', /signed by OPA before 1\.23/],
+  ] as const) {
+    it(`explains how OPA ${version} names a directory's files when one is not covered`, async () => {
+      mockRun
+        .mockResolvedValueOnce(
+          spawnFailure(
+            1,
+            '',
+            'error: load error: bundle C:\\b: file C:\\b\\x not included in bundle signature',
+          ),
+        )
+        .mockResolvedValueOnce(spawnSuccess(`Version: ${version}\n`));
+      const env = await callTool(serverWithWorkDir(), 'opa_bundle_verify', {
+        bundle: outputBundle,
+        verificationKey: publicKey,
+      });
+      expect(env.error?.hint).toMatch(hint);
+      expect(mockRun.mock.calls[1]?.[1]?.args).toEqual(['version']);
+    });
+  }
+
+  it('asks for no version for a failure whose hint does not depend on it', async () => {
     mockRun.mockResolvedValueOnce(
-      spawnFailure(
-        1,
-        '',
-        'error: load error: bundle C:\\b: file C:\\b\\x not included in bundle signature',
-      ),
+      spawnFailure(1, '', 'error: load error: bundle C:\\b: digest mismatch'),
     );
-    const env = await callTool(serverWithWorkDir(), 'opa_bundle_verify', {
+    await callTool(serverWithWorkDir(), 'opa_bundle_verify', {
       bundle: outputBundle,
       verificationKey: publicKey,
     });
-    expect(env.error?.hint).toMatch(/different name than it was signed with/);
+    expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a bundle path outside the allow-list without calling opa', async () => {
