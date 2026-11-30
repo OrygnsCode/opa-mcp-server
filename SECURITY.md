@@ -8,10 +8,10 @@ how to report a vulnerability, and the threat model the project assumes.
 `@orygn/opa-mcp` is in early release. Until `1.0.0` ships, only the latest
 minor release is supported with security fixes.
 
-| Version        | Status                         |
-| -------------- | ------------------------------ |
-| `0.x` (latest) | Supported                      |
-| Older `0.x`    | Not supported — please upgrade |
+| Version        | Status                        |
+| -------------- | ----------------------------- |
+| `0.x` (latest) | Supported                     |
+| Older `0.x`    | Not supported, please upgrade |
 
 After `1.0.0`, the most recent two minor versions will receive security fixes.
 
@@ -63,11 +63,11 @@ on the network.
 
 ### Out of scope
 
-- Vulnerabilities in OPA itself — please report those upstream at
+- Vulnerabilities in OPA itself: please report those upstream at
   <https://github.com/open-policy-agent/opa/security>.
-- Vulnerabilities in Regal — report at
+- Vulnerabilities in Regal: report at
   <https://github.com/open-policy-agent/regal/security>.
-- Vulnerabilities in the MCP SDK or transports — report at
+- Vulnerabilities in the MCP SDK or transports: report at
   <https://github.com/modelcontextprotocol>.
 - Issues that require an attacker to already have full write access to the
   user's machine, the policy directory, or the OPA server.
