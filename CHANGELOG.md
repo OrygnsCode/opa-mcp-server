@@ -17,8 +17,47 @@ not part of the public surface and may change in minor releases.
 
 ## [Unreleased]
 
+### Security
+
+- The bundled OPA is 1.23.3. OPA 1.23.0 is affected by eight OPA advisories
+  fixed in 1.23.1 to 1.23.3, among them GHSA-3286-9922-cjp3 (critical: a write
+  to OPA's shared empty set changes later, unrelated decisions in the same
+  process), partial evaluation and optimized builds dropping the check that a
+  variable used only under `not` is defined, optimized builds with several
+  entrypoints applying the wrong `not`, a `glob.match` deny rule skipped for
+  input containing a backslash, and lookups missing a key that an object
+  comprehension repeats. `rego_eval`, `rego_test`, `rego_compile_query` and
+  `opa_bundle_build` could return wrong results in those cases.
+- The Docker image runs Node.js 26.15.1 (GHSA-x786-6gw9-p85p, critical:
+  use-after-free in V8's JSON parser), and builds Regal and Conftest with Go
+  1.27.5, Conftest with OPA 1.23.3. It no longer contains npm or the unused
+  copy of OPA from the npm package. Docker Scout found 8 critical and 105 high
+  in the 0.12.0 image, and 1 high in a build of this one (zod 3,
+  GHSA-mrhx-c7xc-m3w5).
+- `opa_put_policy` refuses a policy in package `system` or below unless
+  `allowSystemPackage` is true. OPA before 1.23.3 lets a Policy API client
+  replace `data.system.authz`, the policy that decides who may call the
+  server, this way (GHSA-vr2q-gvqr-8546).
+
+### Fixed
+
+- In Codex, file tools work without `OPA_MCP_ALLOWED_PATHS`: they use the
+  folder Codex started the server in. Codex shares no MCP roots, so every file
+  tool returned `PATH_NOT_ALLOWED` there. `mcp_server_info` reports this as
+  `client-cwd`.
+- `rego_fix` works with Regal 0.45.0, whose `regal fix` panics when the
+  project has no Regal configuration.
+- OPA 1.23.3 refuses `system` packages through the Policy API with an HTTP
+  400; `opa_put_policy`, `opa_get_policy` and `opa_delete_policy` say so
+  instead of reporting an unknown error.
+- Conftest results that list their passing rules, as Conftest 1.0 plans, are
+  counted. Read as zero, every passing run looked like one that evaluated no
+  rule.
+
 ### Changed
 
+- The Docker image has Regal 0.45.0, whose five new rules are on by default,
+  so `rego_lint` and `rego_security_audit` can report more.
 - The Claude plugin runs opa-mcp 0.12.0.
 
 ## [0.12.0] - 2026-11-29
