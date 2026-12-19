@@ -528,7 +528,15 @@ async function knownBinaries(): Promise<Binaries | undefined> {
   return binaries;
 }
 
-const FILES = { env: 'allowed_paths', 'client-roots': 'roots', none: 'none' } as const;
+const FILES = {
+  env: 'allowed_paths',
+  'client-roots': 'roots',
+  'client-cwd': 'cwd',
+  none: 'none',
+} as const;
+
+/** Every value the report's `files` field can take. */
+export const FILE_SOURCES: readonly string[] = Object.values(FILES);
 
 async function buildReport(
   cfg: Config,

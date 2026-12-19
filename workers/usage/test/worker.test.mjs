@@ -638,6 +638,19 @@ try {
     lostKinds.length === 0 && !(await kept(today, 'install', 'other')),
     `and every install kind (not kept: ${lostKinds.join(', ') || 'none'})`,
   );
+
+  // Every file-access value the client can send is one the receiver keeps.
+  for (const files of usageReport.FILE_SOURCES) {
+    await served.dispatchFetch(`http://localhost${PATH}`, {
+      method: 'POST',
+      body: JSON.stringify({ ...report(), files }),
+    });
+  }
+  const lostFiles = await lost('files', usageReport.FILE_SOURCES);
+  check(
+    lostFiles.length === 0,
+    `and every file access value (not kept: ${lostFiles.join(', ') || 'none'})`,
+  );
   usageReport.__testing.reset();
   usageStats.__testing.reset();
   await served.dispose();

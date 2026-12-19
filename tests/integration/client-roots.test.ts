@@ -6,7 +6,14 @@
  * handshake ordering (initialize, then `initialized`, then the server's
  * `roots/list`) is the real one rather than the in-memory transport's.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -127,5 +134,67 @@ describe('client roots over stdio with the real opa', () => {
   it('logs the roots it was given', () => {
     const log = readFileSync(logFile, 'utf8');
     expect(log).toContain('using client roots as allowed paths');
+  });
+});
+
+describe('Codex over stdio: no roots, started in the workspace', () => {
+  // What Codex does (checked against codex-cli 0.179): it names itself
+  // codex-mcp-client, declares no roots capability, and starts the server in
+  // the folder the user opened.
+  let codex: Client;
+  const codexCall = async <T>(name: string, args: Record<string, unknown>) => {
+    const result = await codex.callTool({ name, arguments: args });
+    const content = result.content as Array<{ type: string; text: string }>;
+    return JSON.parse(content[0]!.text) as Envelope<T>;
+  };
+
+  beforeAll(async () => {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    delete env['OPA_MCP_ALLOWED_PATHS'];
+    env['OPA_MCP_LOG_FILE'] = join(scratch, 'codex.log');
+    env['OPA_MCP_LOG_LEVEL'] = 'info';
+    env['OPA_MCP_NO_TELEMETRY'] = '1';
+    codex = new Client({ name: 'codex-mcp-client', version: '0.179.0' }, { capabilities: {} });
+    await codex.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [DIST_SERVER],
+        env,
+        cwd: shared,
+      }),
+    );
+  }, 30_000);
+
+  afterAll(async () => {
+    await codex?.close();
+  });
+
+  it('runs the tests in the folder it was started in', async () => {
+    const r = await codexCall<{ passed: number; failed: number }>('rego_test', { paths: [shared] });
+    expect(r.error).toBeUndefined();
+    expect(r.data?.passed).toBe(2);
+    expect(r.data?.failed).toBe(0);
+  });
+
+  it('refuses any other folder, and says where the allowed one came from', async () => {
+    const r = await codexCall('rego_test', { paths: [other] });
+    expect(r.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(r.error?.hint).toContain('the folder it started the server in');
+    const info = await codexCall<{ allowedPaths: string[]; allowedPathsSource: string }>(
+      'mcp_server_info',
+      {},
+    );
+    expect(info.data?.allowedPathsSource).toBe('client-cwd');
+    // The working directory is the real location, which on macOS differs from
+    // the temp path through /var.
+    expect(info.data?.allowedPaths?.map((p) => realpathSync.native(p))).toEqual([
+      realpathSync.native(shared),
+    ]);
+  });
+
+  it('logs the folder it uses', () => {
+    const log = readFileSync(join(scratch, 'codex.log'), 'utf8');
+    expect(log).toContain('client shares no roots but starts the server in its workspace');
   });
 });

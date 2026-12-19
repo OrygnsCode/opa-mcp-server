@@ -216,6 +216,27 @@ repetitive setup from every session:
   after Claude writes or edits a `.rego` file and hands any error back to
   Claude, without a manual tool call.
 
+### Codex
+
+```bash
+codex mcp add opa -- npx -y @orygn/opa-mcp
+```
+
+or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.opa]
+command = "npx"
+args = ["-y", "@orygn/opa-mcp"]
+```
+
+Codex does not share MCP roots. It starts the server in the folder you
+opened, and the file tools use that folder. For other folders, set
+`OPA_MCP_ALLOWED_PATHS` to absolute paths in an `env` table under the
+server. Codex asks before every call to a tool that is not marked
+read-only; `default_tools_approval_mode = "approve"` under the server
+turns that off for this server.
+
 ### Cursor
 
 Drop [`examples/cursor.json`](./examples/cursor.json) into either
@@ -683,7 +704,9 @@ be exposed on the network.
 
 - File-based tools refuse to read or write anything outside
   `OPA_MCP_ALLOWED_PATHS` or, when it is unset, outside the folders the
-  client shares as MCP roots. With neither, file tools return
+  client shares as MCP roots (for Codex, which shares none, the folder it
+  started the server in, unless that is the top of a drive). With neither,
+  file tools return
   `PATH_NOT_ALLOWED`. If the client's roots cannot be read, file tools are
   disabled rather than left on the previous list. A folder is refused when a
   link anywhere inside it leads outside those folders, since `opa`, `regal`
@@ -783,7 +806,8 @@ it calls prints to stdout. The fixed-position safety net is
 **`PATH_NOT_ALLOWED` on a file under my project.**
 
 Without `OPA_MCP_ALLOWED_PATHS`, the server allows only the folders the
-client shares as MCP roots, and not every client shares them.
+client shares as MCP roots, and not every client shares them. Codex shares
+none; the server uses the folder Codex started it in.
 `mcp_server_info` lists the allowed paths and where they came from. Set
 `OPA_MCP_ALLOWED_PATHS` to the absolute path(s) you want the server to read
 from, comma-separated.

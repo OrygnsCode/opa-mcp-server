@@ -39,7 +39,7 @@ Every value is a number band, a version, or one of a fixed list.
 | Install                    | npx, a global npm install, a project dependency, pnpm or bun's one-off runners, the Docker image, the Claude Desktop extension, the Claude plugin, or `other`.                     |
 | Context                    | `default`, or `container` when it runs in one.                                                                                                                                     |
 | Binaries                   | How `opa` was found (`OPA_BINARY`, `PATH`, the copy bundled with the npm package, or not found) and the minor version of `opa`, `regal` and `conftest`, like `1.22`, or `missing`. |
-| File access                | Whether file tools use `OPA_MCP_ALLOWED_PATHS`, the folders your AI app shares, or neither.                                                                                        |
+| File access                | Whether file tools use `OPA_MCP_ALLOWED_PATHS`, the folders your AI app shares, the folder Codex started the server in, or none.                                                   |
 | Settings                   | The names of the documented settings you changed from their defaults, like `OPA_URL` or `OPA_MCP_TIMEOUT_MS`. Never their values.                                                  |
 | Install age                | Days since the install first reported: `0`, `1-7`, `8-30`, `31-90` or `90+`.                                                                                                       |
 | First of week, month, ever | Whether today is the install's first active day of the week, of the month, and ever. This is how weekly and monthly use is counted without an ID.                                  |

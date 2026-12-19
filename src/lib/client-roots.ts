@@ -8,7 +8,8 @@
  * file tools use exactly those folders. OPA_MCP_ALLOWED_PATHS, when set,
  * always wins and roots are never requested; OPA_MCP_NO_CLIENT_ROOTS=1 keeps
  * file tools off instead. A client without roots support leaves file tools
- * disabled, as before.
+ * disabled, except Codex, which shares no roots but starts the server in the
+ * folder the user is working in: that folder is used (see CWD_CLIENTS).
  *
  * The list is a security boundary, so it fails closed: while the client's
  * answer to a change is outstanding, and after a request fails, no folder is
@@ -19,7 +20,7 @@
  * every tool, so `validatePaths` and `withToolEnvelope` can reach it without
  * each tool knowing about roots.
  */
-import { isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -30,7 +31,23 @@ import type { Config } from '../config.js';
 import { logger } from './logger.js';
 
 /** Where the allowed roots came from. */
-export type AllowedPathsSource = 'env' | 'client-roots' | 'none';
+export type AllowedPathsSource = 'env' | 'client-roots' | 'client-cwd' | 'none';
+
+/**
+ * Clients that never declare the roots capability but start a stdio server
+ * in the folder the user is working in, by the name they give in
+ * `initialize`. For them the server's working directory is used as the one
+ * allowed folder.
+ *
+ * Codex (`codex-mcp-client`, the name since at least 0.140): its MCP client
+ * declares elicitation only, and it starts a stdio server in the session's
+ * working directory unless the server's configuration sets `cwd`, which is
+ * then the user's own choice (codex-rs/codex-mcp/src/rmcp_client.rs and
+ * stdio_server_launcher.rs, read at 0.179). Other clients that share no roots
+ * are left out: Claude Desktop, for one, starts servers wherever it happens
+ * to be.
+ */
+const CWD_CLIENTS: ReadonlySet<string> = new Set(['codex-mcp-client']);
 
 /**
  * How long one `roots/list` request may take. Clients that support roots
@@ -65,6 +82,8 @@ interface RootsState {
   dirty: boolean;
   /** Why the next request is being made, for the log. */
   reason: string;
+  /** The server's working directory when it started. */
+  launchDir: string;
 }
 
 const states = new WeakMap<Config, RootsState>();
@@ -185,6 +204,19 @@ function clientSupportsRoots(state: RootsState): boolean {
 }
 
 /**
+ * The folder a CWD_CLIENTS client started the server in, when it is one and
+ * shares no roots. Undefined otherwise, and when that folder is the top of a
+ * drive, which would allow every file on it.
+ */
+function launchDirRoot(state: RootsState): string | undefined {
+  if (clientSupportsRoots(state)) return undefined;
+  const name = state.server.getClientVersion()?.name;
+  if (name === undefined || !CWD_CLIENTS.has(name)) return undefined;
+  if (dirname(state.launchDir) === state.launchDir) return undefined;
+  return state.launchDir;
+}
+
+/**
  * Wire roots support into a server. Does nothing when OPA_MCP_ALLOWED_PATHS
  * is set: that list is used as is and the client is never asked.
  */
@@ -201,6 +233,7 @@ export function attachClientRoots(server: McpServer, config: Config): void {
     settled: false,
     dirty: false,
     reason: '',
+    launchDir: resolve(process.cwd()),
   };
   states.set(config, state);
 
@@ -213,6 +246,11 @@ export function attachClientRoots(server: McpServer, config: Config): void {
     });
     if (clientSupportsRoots(state)) {
       void refresh(state, 'initialized');
+    } else if (launchDirRoot(state) !== undefined) {
+      logger.info(
+        'client shares no roots but starts the server in its workspace; using that folder as the allowed path',
+        { path: state.launchDir },
+      );
     } else {
       logger.info(
         'client does not support roots and OPA_MCP_ALLOWED_PATHS is not set; file tools are disabled',
@@ -274,6 +312,8 @@ export function allowedRoots(config: Config): {
   const state = states.get(config);
   if (state === undefined) return { paths: [], source: 'none', clientRoots: false };
   const clientRoots = clientSupportsRoots(state);
+  const launchDir = launchDirRoot(state);
+  if (launchDir !== undefined) return { paths: [launchDir], source: 'client-cwd', clientRoots };
   if (state.inflight !== undefined) {
     // The list held now predates a change the client reported. Nothing is
     // allowed until the new one arrives.

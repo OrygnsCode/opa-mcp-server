@@ -25,7 +25,10 @@ export interface McpServerInfoOutput {
   node: string;
   /** Directories file tools may read and write. Empty when file tools are disabled. */
   allowedPaths: string[];
-  /** `env` for OPA_MCP_ALLOWED_PATHS, `client-roots` for the client's MCP roots, `none` when there are none. */
+  /**
+   * `env` for OPA_MCP_ALLOWED_PATHS, `client-roots` for the client's MCP roots, `client-cwd` for the
+   * folder a client without roots (Codex) started the server in, `none` when there are none.
+   */
   allowedPathsSource: AllowedPathsSource;
   /** Whether the daily usage report is sent, and how to change that. */
   usageStats: string;

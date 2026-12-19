@@ -222,6 +222,12 @@ function messagesFor(
   roots: ReturnType<typeof allowedRoots>,
 ): Pick<PathValidationOptions, 'noRoots' | 'outsideHint'> {
   if (roots.source === 'env') return {};
+  if (roots.source === 'client-cwd') {
+    return {
+      outsideHint:
+        'OPA_MCP_ALLOWED_PATHS is not set and the client shares no folders (MCP roots), so the allowed root is the folder it started the server in, its workspace. Use a path inside it, or set OPA_MCP_ALLOWED_PATHS.',
+    };
+  }
   if (roots.source === 'client-roots') {
     return {
       outsideHint:

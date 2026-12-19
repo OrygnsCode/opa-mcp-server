@@ -65,12 +65,15 @@ const uri = (p: string) => pathToFileURL(p).href;
 type RootsResult = { roots: Array<{ uri: string; name?: string }> };
 type RootsAnswer = () => RootsResult | Promise<RootsResult>;
 
-/** Connect a client to a fresh server. `answer` undefined means a client without roots. */
-async function connect(config: Config, answer?: RootsAnswer) {
+/**
+ * Connect a client to a fresh server. `answer` undefined means a client without
+ * roots. `name` is the client name sent in `initialize`.
+ */
+async function connect(config: Config, answer?: RootsAnswer, name = 'roots-test') {
   const server = buildServer(config);
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client(
-    { name: 'roots-test', version: '0.0.0' },
+    { name, version: '0.0.0' },
     answer === undefined ? {} : { capabilities: { roots: { listChanged: true } } },
   );
   const handler = vi.fn(answer ?? (() => ({ roots: [] })));
@@ -429,6 +432,97 @@ describe('client roots with OPA_MCP_ALLOWED_PATHS unset', () => {
     expect(await access(two.client, dirA)).toBe('PATH_NOT_ALLOWED');
     await one.close();
     await two.close();
+  });
+});
+
+describe('Codex, which shares no roots and starts the server in its workspace', () => {
+  const CODEX = 'codex-mcp-client';
+
+  /** Connect as `name`, with the server started in `launchDir`. */
+  async function connectFrom(
+    launchDir: string,
+    config = baseConfig,
+    answer?: RootsAnswer,
+    name = CODEX,
+  ) {
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(launchDir);
+    try {
+      return await connect(config, answer, name);
+    } finally {
+      cwd.mockRestore();
+    }
+  }
+
+  it('allows the folder Codex started the server in, and nothing else', async () => {
+    const { client, close } = await connectFrom(dirA);
+    expect(await access(client, dirA)).toBe('PATH_NOT_FOUND');
+    expect(await access(client, join(dirA, 'nested', 'deeper'))).toBe('PATH_NOT_FOUND');
+    const refused = await call(client, 'rego_check', { paths: [join(dirB, 'missing.rego')] });
+    expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(refused.error?.hint).toContain('the folder it started the server in');
+    const info = await call<ServerInfo>(client, 'mcp_server_info', {});
+    expect(info.data?.allowedPaths).toEqual([dirA]);
+    expect(info.data?.allowedPathsSource).toBe('client-cwd');
+    await close();
+  });
+
+  it('keeps the folder it started in, whatever the working directory becomes', async () => {
+    const { client, close } = await connectFrom(dirA);
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(dirB);
+    try {
+      expect(await access(client, dirA)).toBe('PATH_NOT_FOUND');
+      expect(await access(client, dirB)).toBe('PATH_NOT_ALLOWED');
+    } finally {
+      cwd.mockRestore();
+    }
+    await close();
+  });
+
+  it('uses the roots of a Codex that declares them, not its folder', async () => {
+    const { client, handler, close } = await connectFrom(dirA, baseConfig, () => ({
+      roots: [{ uri: uri(dirB) }],
+    }));
+    expect(await access(client, dirB)).toBe('PATH_NOT_FOUND');
+    expect(await access(client, dirA)).toBe('PATH_NOT_ALLOWED');
+    expect(handler).toHaveBeenCalled();
+    const info = await call<ServerInfo>(client, 'mcp_server_info', {});
+    expect(info.data?.allowedPathsSource).toBe('client-roots');
+    await close();
+  });
+
+  it('does not allow a whole drive when started at its top', async () => {
+    const top = WINDOWS ? 'C:\\' : '/';
+    const { client, close } = await connectFrom(top);
+    expect(await access(client, dirA)).toBe('PATH_NOT_ALLOWED');
+    const info = await call<ServerInfo>(client, 'mcp_server_info', {});
+    expect(info.data?.allowedPathsSource).toBe('none');
+    await close();
+  });
+
+  it.each(['codex', 'Codex', 'codex-mcp-client-fork', 'roots-test'])(
+    'leaves file tools off for another client without roots (%s)',
+    async (name) => {
+      const { client, close } = await connectFrom(dirA, baseConfig, undefined, name);
+      expect(await access(client, dirA)).toBe('PATH_NOT_ALLOWED');
+      await close();
+    },
+  );
+
+  it('uses OPA_MCP_ALLOWED_PATHS when it is set', async () => {
+    const { client, close } = await connectFrom(dirA, { ...baseConfig, allowedPaths: [dirB] });
+    expect(await access(client, dirB)).toBe('PATH_NOT_FOUND');
+    expect(await access(client, dirA)).toBe('PATH_NOT_ALLOWED');
+    const info = await call<ServerInfo>(client, 'mcp_server_info', {});
+    expect(info.data?.allowedPathsSource).toBe('env');
+    await close();
+  });
+
+  it('keeps file tools off with OPA_MCP_NO_CLIENT_ROOTS=1', async () => {
+    const { client, close } = await connectFrom(dirA, { ...baseConfig, ignoreClientRoots: true });
+    expect(await access(client, dirA)).toBe('PATH_NOT_ALLOWED');
+    const info = await call<ServerInfo>(client, 'mcp_server_info', {});
+    expect(info.data?.allowedPathsSource).toBe('none');
+    await close();
   });
 });
 
