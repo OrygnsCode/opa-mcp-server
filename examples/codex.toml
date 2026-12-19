@@ -1,7 +1,8 @@
 # Codex: ~/.codex/config.toml, or `codex mcp add opa -- npx -y @orygn/opa-mcp`.
 #
 # Codex shares no MCP roots. It starts the server in the folder you opened,
-# and the file tools use that folder. To use other folders, set
+# and the file tools use that folder when it is inside a git repository.
+# To use other folders, set
 # OPA_MCP_ALLOWED_PATHS (absolute paths, comma-separated) in the env table.
 [mcp_servers.opa]
 command = "npx"

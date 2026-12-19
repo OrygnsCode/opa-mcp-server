@@ -35,8 +35,9 @@ not part of the public surface and may change in minor releases.
   in the 0.12.0 image, and 1 high in a build of this one (zod 3,
   GHSA-mrhx-c7xc-m3w5).
 - The policy and data tools leave alone what configures the OPA server
-  itself: package and data `system` and below, and the package of the
-  server's configured authorization decision. `opa_put_policy` neither
+  itself: package and data `system` and below, and the first package of the
+  server's configured authorization decision when its Config API can be
+  read. `opa_put_policy` neither
   uploads such a policy nor replaces one stored under the id, and
   `opa_delete_policy` does not delete one, unless `allowSystemPackage` is
   true; `opa_put_data`, `opa_patch_data` and `opa_delete_data` need
@@ -50,11 +51,15 @@ not part of the public surface and may change in minor releases.
 - In Codex, file tools work without `OPA_MCP_ALLOWED_PATHS`: they use the
   folder Codex started the server in. Codex shares no MCP roots, so every file
   tool returned `PATH_NOT_ALLOWED` there. `mcp_server_info` reports this as
-  `client-cwd`.
+  `client-cwd`. The folder is used only inside a git repository, and not
+  when it is a home folder or above one, the top of a drive or mounted
+  volume, a system or program folder, a plugin's folder, inside Codex's own
+  folder or this server's install, or in a container; `allowedPathsNote`
+  then says why.
 - `rego_fix` works with Regal 0.45.0, whose `regal fix` panics when the
   project has no Regal configuration.
-- OPA 1.23.3 refuses `system` packages through the Policy API with an HTTP
-  400; `opa_put_policy`, `opa_get_policy` and `opa_delete_policy` say so
+- OPA 1.23.3 refuses `system` packages through the Policy API by default,
+  with an HTTP 400; `opa_put_policy`, `opa_get_policy` and `opa_delete_policy` say so
   instead of reporting an unknown error.
 - Conftest results that list their passing rules, as Conftest 1.0 plans, are
   counted. Read as zero, every passing run looked like one that evaluated no

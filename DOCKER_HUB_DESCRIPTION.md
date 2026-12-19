@@ -22,7 +22,7 @@ pinned versions of `opa`, `regal` and `conftest` inside the container. No host i
 Regal or Conftest is required.
 
 That is the main reason to use this image over `npm install -g @orygn/opa-mcp` -- you get a
-self-contained runtime with pinned, digest-checked binaries and no
+self-contained runtime with pinned, verified binaries and no
 version-skew risk.
 
 ---
@@ -117,8 +117,9 @@ curated pattern library).
 - Subprocesses run with `shell: false` and a hard timeout.
 - File tools refuse paths outside `OPA_MCP_ALLOWED_PATHS`.
 - `OPA_TOKEN` is never echoed in tool responses or log output.
-- Image is built from the committed Dockerfile; `opa`, `regal` and `conftest` are
-  pinned and checked against their published digests.
+- Image is built from the committed Dockerfile. `opa` is the released binary, checked
+  against its published digest; `regal` and `conftest` are built from their release tags
+  with every Go module checked against the Go checksum database.
 
 ---
 

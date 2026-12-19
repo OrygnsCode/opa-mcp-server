@@ -28,10 +28,11 @@ Ask Claude about a policy, for example "why does this deny rule never fire?"
 or "probe policy.rego for inputs that should be denied".
 
 In Claude Code, file tools read and write inside the folders the session has
-open. Codex shares no folders, so there they use the folder Codex started the
-server in. Claude Desktop does not share a Cowork task's folders with the server,
-so there file tools stay off unless `OPA_MCP_ALLOWED_PATHS` is set (see
-Settings), and Claude passes the policy text instead, which works anywhere.
+open. Codex shares no folders, so there they use the folder Codex started
+the server in, when that is inside a git repository. Claude Desktop does not
+share a Cowork task's folders with the server, so there file tools stay off
+unless `OPA_MCP_ALLOWED_PATHS` is set (see Settings), and Claude passes the
+policy text instead, which works anywhere.
 
 ## Requirements
 
