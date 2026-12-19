@@ -13,7 +13,7 @@
  * Skipped automatically if `opa` is not on PATH or `OPA_BINARY` is
  * unset - CI installs OPA before running this suite.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +30,12 @@ import { registerServerManagementTools } from '../../src/tools/server-management
 const OPA_BINARY = process.env['OPA_BINARY'] ?? 'opa';
 const OPA_TEST_PORT = 18181;
 const OPA_TEST_URL = `http://127.0.0.1:${OPA_TEST_PORT}`;
+
+/** The version of the opa under test, such as "1.23.3". */
+function opaVersion(): string {
+  const out = spawnSync(OPA_BINARY, ['version'], { encoding: 'utf8' }).stdout ?? '';
+  return /^Version: (\S+)/m.exec(out)?.[1] ?? '0.0.0';
+}
 
 let opaProcess: ChildProcess | undefined;
 let workDir: string;
@@ -286,6 +292,29 @@ describe('policy lifecycle (list / get / put / delete)', () => {
     expect(env.error?.code).toBe('INVALID_REGO');
     expect(env.error?.hint).toMatch(/rego_migrate_v1/);
     expect((await call('opa_get_policy', { id })).ok).toBe(false);
+  });
+
+  it('keeps a policy in package system off the server', async () => {
+    const { call } = await setup();
+    const id = `it-authz-${Date.now()}`;
+    const source = 'package system.authz\n\ndefault allow := false\n';
+    const refused = await call('opa_put_policy', { id, source });
+    expect(refused.error?.code).toBe('INVALID_INPUT');
+    expect(refused.error?.hint).toMatch(/allowSystemPackage: true/);
+
+    const forced = await call('opa_put_policy', { id, source, allowSystemPackage: true });
+    const [major = 0, minor = 0, patch = 0] = opaVersion().split('.').map(Number);
+    if (major > 1 || (major === 1 && (minor > 23 || (minor === 23 && patch >= 3)))) {
+      // OPA 1.23.3 and later refuse it themselves (GHSA-vr2q-gvqr-8546).
+      expect(forced.error?.code).toBe('INVALID_INPUT');
+      expect(forced.error?.message).toMatch(/package is protected/);
+    } else {
+      // An older OPA stores it; this server runs without --authorization, so
+      // it decides nothing. Take it out again.
+      expect(forced.ok).toBe(true);
+      expect((await call('opa_delete_policy', { id })).ok).toBe(true);
+    }
+    expect((await call('opa_health', {})).ok).toBe(true);
   });
 
   it('opa_query_decision says when a path is undefined', async () => {

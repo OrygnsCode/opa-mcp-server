@@ -153,3 +153,20 @@ export function ruleRefName(
   }
   return { name, keyed: false };
 }
+
+/** Whitespace and comments, which Rego allows before and inside a package statement. */
+const SKIPPABLE = /^(?:\s|#[^\n]*)+/;
+
+/**
+ * The first name of the package a Rego module declares, without the `data`
+ * root: `system` for `package system.authz` and for `package system["authz"]`.
+ * Read the way OPA reads it: a byte order mark, comments and line breaks may
+ * come before the name. Undefined when the source does not start with a
+ * package statement, which OPA then rejects itself.
+ */
+export function packageHead(source: string): string | undefined {
+  let rest = source.replace(/^\uFEFF/, '').replace(SKIPPABLE, '');
+  if (!/^package(?![A-Za-z0-9_])/.test(rest)) return undefined;
+  rest = rest.slice('package'.length).replace(SKIPPABLE, '');
+  return /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest)?.[0];
+}

@@ -6,6 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Config } from '../../src/config.js';
 import { OpaCli } from '../../src/lib/opa-cli.js';
+import { packageHead } from '../../src/lib/rego-names.js';
+import { PACKAGE_HEAD_CASES } from '../fixtures/package-head-cases.js';
 
 const fixturesDir = join(__dirname, '..', 'fixtures');
 const validRbacPath = join(fixturesDir, 'policies', 'valid', 'rbac.rego');
@@ -761,5 +763,23 @@ describe('OpaCli integration', () => {
       expect(Array.isArray(parsed.result)).toBe(true);
       expect(parsed.result?.length).toBe(1);
     });
+  });
+});
+
+describe('packageHead against opa parse', () => {
+  // opa_put_policy refuses a system package by reading the package itself, so
+  // that reading has to agree with OPA's on every spelling the unit tests use.
+  it.each(PACKAGE_HEAD_CASES)('agrees with opa on %s', async (_name, source, head) => {
+    const result = await opa.parse({ source });
+    if (head === undefined) {
+      expect(result.exitCode).not.toBe(0);
+      return;
+    }
+    expect(result.exitCode).toBe(0);
+    const ast = JSON.parse(result.stdout) as { package: { path: Array<{ value: string }> } };
+    // The path starts with OPA's own `data` root.
+    expect(ast.package.path[0]?.value).toBe('data');
+    expect(ast.package.path[1]?.value).toBe(head);
+    expect(packageHead(source)).toBe(head);
   });
 });

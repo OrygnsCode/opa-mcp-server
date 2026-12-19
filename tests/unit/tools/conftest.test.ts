@@ -123,6 +123,54 @@ describe('conftest_test', () => {
     expect(env.data?.summary.failed).toBe(0);
   });
 
+  it('counts passing rules that conftest v1 lists instead of counting', async () => {
+    // Conftest's v1 plan (discussion #1319) turns `successes` from a number
+    // into a list of results. Read as zero, every passing run looked like one
+    // that evaluated no rule.
+    mockRun.mockResolvedValueOnce(
+      spawnSuccess(
+        JSON.stringify([
+          {
+            filename: passingConfig,
+            namespace: 'main',
+            successes: [{ msg: 'deny' }, { msg: 'warn' }],
+          },
+        ]),
+      ),
+    );
+
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
+
+    expect(env.ok).toBe(true);
+    expect(env.data?.passed).toBe(true);
+    expect(env.data?.nothingEvaluated).toBeUndefined();
+    expect(env.data?.summary.successes).toBe(2);
+  });
+
+  it.each([
+    ['a string', '"3"'],
+    ['a negative number', '-1'],
+    ['an object', '{"n":3}'],
+  ])('counts no passing rules when successes is %s', async (_name, value) => {
+    mockRun.mockResolvedValueOnce(
+      spawnSuccess(`[{"filename":"deploy.yaml","namespace":"main","successes":${value}}]`),
+    );
+    mockRun.mockResolvedValueOnce(spawnSuccess('[]', ''));
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    const env = await callTool<ConftestTestOutput>(server, 'conftest_test', {
+      policy: policyDir,
+      files: [passingConfig],
+    });
+    expect(env.data?.summary.successes).toBe(0);
+    expect(env.data?.passed).toBe(false);
+  });
+
   it('forwards parser to conftest as --parser', async () => {
     const results: ConftestFileResult[] = [makeFileResult({ filename: passingConfig })];
     mockRun.mockResolvedValueOnce(spawnSuccess(conftestJson(results)));

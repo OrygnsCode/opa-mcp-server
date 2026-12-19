@@ -51,6 +51,18 @@ export interface ConftestFileResult {
 }
 
 /**
+ * Conftest reports the rules that passed as a count. Its v1 plan
+ * (open-policy-agent/conftest discussion #1319) makes that a list of results,
+ * which read as zero would report every passing run as one that evaluated no
+ * rule.
+ */
+function successCount(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  if (Array.isArray(value)) return value.length;
+  return 0;
+}
+
+/**
  * Parse `--output=json` from `conftest test` or `conftest verify` into
  * results whose array fields are always present.
  *
@@ -84,7 +96,7 @@ export function parseConftestResults(stdout: string): ConftestFileResult[] | nul
       ...r,
       filename: typeof r['filename'] === 'string' ? r['filename'] : '',
       namespace: typeof r['namespace'] === 'string' ? r['namespace'] : '',
-      successes: typeof r['successes'] === 'number' ? r['successes'] : 0,
+      successes: successCount(r['successes']),
       failures: messages(r['failures']),
       warnings: messages(r['warnings']),
       skipped: messages(r['skipped']),

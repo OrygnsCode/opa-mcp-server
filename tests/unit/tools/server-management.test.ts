@@ -249,6 +249,111 @@ describe('opa_put_policy', () => {
     expect(env.error?.code).toBe('OPA_UNREACHABLE');
   });
 
+  describe('a policy in package system or below', () => {
+    // What OPA 1.23.3 answers for one, by default (GHSA-vr2q-gvqr-8546).
+    const protectedAnswer = () =>
+      okResponse(
+        {
+          code: 'invalid_parameter',
+          message: 'policy API access to protected packages is not allowed',
+        },
+        { status: 400 },
+      );
+
+    it.each([
+      ['system.authz', 'package system.authz\n\ndefault allow := true\n'],
+      ['bare system', 'package system\n\nx := 1\n'],
+      ['a ref', 'package system["authz"]\n\nx := 1\n'],
+      [
+        'after comments and a BOM',
+        '\uFEFF# the server authz\r\n\r\npackage\nsystem.authz\nx := 1\n',
+      ],
+    ])('is refused without allowSystemPackage, before any request (%s)', async (_name, source) => {
+      const server = makeServer();
+      registerServerManagementTools(server, baseConfig);
+      const env = await callTool(server, 'opa_put_policy', { id: 'authz', source });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toMatch(/package `system`.*data\.system\.authz/);
+      expect(env.error?.hint).toMatch(/allowSystemPackage: true/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['systemd', 'package systemd\n\nx := 1\n'],
+      ['data.system', 'package data.system.authz\n\nx := 1\n'],
+      ['a nested system', 'package app.system\n\nx := 1\n'],
+    ])('is not what %s is', async (_name, source) => {
+      fetchMock.mockResolvedValueOnce(notFound()).mockResolvedValueOnce(okResponse({}));
+      const server = makeServer();
+      registerServerManagementTools(server, baseConfig);
+      const env = await callTool(server, 'opa_put_policy', { id: 'p', source });
+      expect(env.ok).toBe(true);
+      expect(lastFetchCall().init.method).toBe('PUT');
+    });
+
+    it('is uploaded with allowSystemPackage: true', async () => {
+      fetchMock.mockResolvedValueOnce(notFound()).mockResolvedValueOnce(okResponse({}));
+      const server = makeServer();
+      registerServerManagementTools(server, baseConfig);
+      const env = await callTool(server, 'opa_put_policy', {
+        id: 'authz',
+        source: 'package system.authz\n\ndefault allow := true\n',
+        allowSystemPackage: true,
+      });
+      expect(env.data).toEqual({ id: 'authz', replaced: false });
+      expect(lastFetchCall().init.method).toBe('PUT');
+    });
+
+    it('says why when the server protects the package itself', async () => {
+      fetchMock.mockResolvedValueOnce(notFound()).mockResolvedValueOnce(protectedAnswer());
+      const server = makeServer();
+      registerServerManagementTools(server, baseConfig);
+      const env = await callTool(server, 'opa_put_policy', {
+        id: 'authz',
+        source: 'package system.authz\n\ndefault allow := true\n',
+        allowSystemPackage: true,
+      });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toMatch(/package is protected/);
+      expect(env.error?.hint).toMatch(/server\.apis\.policy\.protected_packages/);
+    });
+
+    it('says why when the existing policy under that id is protected', async () => {
+      fetchMock.mockResolvedValueOnce(protectedAnswer());
+      const server = makeServer();
+      registerServerManagementTools(server, baseConfig);
+      const env = await callTool(server, 'opa_put_policy', {
+        id: 'authz',
+        source: 'package app\n\nx := 1\n',
+      });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toMatch(/package is protected/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['opa_get_policy', 'opa_delete_policy'])(
+      'says why when %s is refused for one',
+      async (tool) => {
+        fetchMock.mockResolvedValueOnce(protectedAnswer());
+        const server = makeServer();
+        registerServerManagementTools(server, baseConfig);
+        const env = await callTool(server, tool, { id: 'authz' });
+        expect(env.error?.code).toBe('INVALID_INPUT');
+        expect(env.error?.message).toMatch(/package is protected/);
+      },
+    );
+
+    it('still reports any other 400 as before', async () => {
+      fetchMock.mockResolvedValueOnce(
+        okResponse({ code: 'invalid_parameter', message: 'something else' }, { status: 400 }),
+      );
+      const server = makeServer();
+      registerServerManagementTools(server, baseConfig);
+      const env = await callTool(server, 'opa_get_policy', { id: 'x' });
+      expect(env.error?.code).toBe('UNKNOWN_ERROR');
+    });
+  });
+
   it('surfaces a 5xx as UNKNOWN_ERROR with status in details', async () => {
     fetchMock
       .mockResolvedValueOnce(notFound())
