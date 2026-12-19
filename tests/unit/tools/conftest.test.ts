@@ -13,7 +13,8 @@
  *   - conftest_pull does NOT require policy dir to exist
  *   - conftest_push DOES require policy dir to exist
  */
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1179,18 +1180,63 @@ async function linkDir(link: string, target: string): Promise<boolean> {
 }
 
 describe('conftest_pull', () => {
+  // Each test gets its own allowed folder: the pull replaces the folder it is
+  // given, so it never points at the shared fixtures.
+  let work: string;
+  let target: string;
+  let config: typeof baseConfig;
+
+  beforeEach(async () => {
+    work = await mkdtemp(join(tmpdir(), 'orygn-pull-'));
+    target = join(work, 'policy');
+    config = { ...baseConfig, allowedPaths: [work] };
+  });
+
+  afterEach(async () => {
+    await rm(work, { recursive: true, force: true });
+  });
+
+  type Entry = string | { link: string };
+
+  /**
+   * A conftest run that writes `files` into the folder named by --policy, as
+   * the real one does. A value of `{ link }` makes a directory link there.
+   */
+  function fakePull(files: Record<string, Entry>) {
+    mockRun.mockImplementationOnce(async (_bin, opts) => {
+      const name = opts.args[opts.args.indexOf('--policy') + 1]!;
+      const dir = join(opts.cwd!, name);
+      await mkdir(dir, { recursive: true });
+      for (const [rel, content] of Object.entries(files)) {
+        const p = join(dir, ...rel.split('/'));
+        await mkdir(dirname(p), { recursive: true });
+        if (typeof content === 'string') await writeFile(p, content);
+        else await symlink(content.link, p, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return spawnSuccess('');
+    });
+  }
+
+  async function pull(args: Record<string, unknown>, cfg = config) {
+    const server = makeServer();
+    registerConftestTools(server, cfg);
+    return callTool<ConftestPullOutput>(server, 'conftest_pull', args);
+  }
+
+  /** Nothing but the target (if any) is left in the allowed folder. */
+  async function onlyTargetLeft(): Promise<string[]> {
+    return (await readdir(work)).filter((n) => n.startsWith('.opa-mcp-'));
+  }
+
+  const testUrl = 'oci://ghcr.io/org/policies:latest';
+
   it('refuses a policy directory that goes through a directory link pointing outside the roots', async (ctx) => {
     const outside = join(tmpdir(), `orygn-outside-${Math.random().toString(36).slice(2)}`);
     await mkdir(outside, { recursive: true });
-    const link = join(fixturesDir, 'escape-link');
+    const link = join(work, 'escape-link');
     try {
       if (!(await linkDir(link, outside))) ctx.skip('cannot create directory links here');
-      const server = makeServer();
-      registerConftestTools(server, baseConfig);
-      const env = await callTool(server, 'conftest_pull', {
-        url: 'oci://ghcr.io/org/policies:latest',
-        policy: join(link, 'policy'),
-      });
+      const env = await pull({ url: testUrl, policy: join(link, 'policy') });
       expect(env.ok).toBe(false);
       expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
       expect(mockRun).not.toHaveBeenCalled();
@@ -1200,119 +1246,401 @@ describe('conftest_pull', () => {
     }
   });
 
-  const testUrl = 'oci://ghcr.io/org/policies:latest';
-
   // ── Happy paths ─────────────────────────────────────────────────────────────
 
-  it('returns ok=true and reports the resolved policy directory', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+  it('pulls into a staging folder and moves the result into place', async () => {
+    fakePull({ 'main.rego': 'package main\n' });
 
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool<ConftestPullOutput>(server, 'conftest_pull', {
-      url: testUrl,
-      policy: policyDir,
-    });
+    const env = await pull({ url: testUrl, policy: target });
 
     expect(env.ok).toBe(true);
     expect(env.data?.url).toBe(testUrl);
-    expect(env.data?.policyDir).toBe(policyDir);
+    expect(env.data?.policyDir).toBe(target);
+    expect(env.data?.leftOut).toBeUndefined();
+    expect(await readFile(join(target, 'main.rego'), 'utf8')).toBe('package main\n');
+    expect(await onlyTargetLeft()).toEqual([]);
   });
 
-  it('returns the provided policy directory in output', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+  it('runs conftest in the parent with a fresh staging folder and network-only git', async () => {
+    fakePull({ 'main.rego': 'package main\n' });
 
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool<ConftestPullOutput>(server, 'conftest_pull', {
-      url: testUrl,
-      policy: policyDir,
+    await pull({ url: testUrl, policy: target });
+
+    const call = mockRun.mock.calls[0]![1];
+    expect(call.args.slice(0, 2)).toEqual(['pull', testUrl]);
+    const name = call.args[call.args.indexOf('--policy') + 1]!;
+    // conftest resolves --policy against the working directory, so the
+    // folder is named relatively and the run starts in its parent.
+    expect(name).toMatch(/^\.opa-mcp-pull-[0-9a-f]{12}$/);
+    expect(call.cwd).toBe(work);
+    expect(call.env).toEqual({
+      GIT_ALLOW_PROTOCOL: 'https:http:ssh:git',
+      GIT_TERMINAL_PROMPT: '0',
+    });
+  });
+
+  it('replaces what the folder held before', async () => {
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, 'old.rego'), 'package old\n');
+    fakePull({ 'new.rego': 'package new\n' });
+
+    const env = await pull({ url: testUrl, policy: target });
+
+    expect(env.ok).toBe(true);
+    expect((await readdir(target)).sort()).toEqual(['new.rego']);
+    expect(await onlyTargetLeft()).toEqual([]);
+  });
+
+  it('allows a policy folder that does not exist yet', async () => {
+    fakePull({ 'main.rego': 'package main\n' });
+    const env = await pull({ url: testUrl, policy: join(work, 'a', 'b', 'policy') });
+    expect(env.ok).toBe(true);
+    expect(await readFile(join(work, 'a', 'b', 'policy', 'main.rego'), 'utf8')).toBe(
+      'package main\n',
+    );
+  });
+
+  // ── Subfolders ──────────────────────────────────────────────────────────────
+
+  it('fetches the whole source and keeps the //subfolder itself', async () => {
+    fakePull({
+      '.git/config': '[core]\n',
+      'README.md': 'readme',
+      'policy/deny.rego': 'package main\n',
+    });
+
+    const env = await pull({ url: 'github.com/org/repo//policy?ref=v1', policy: target });
+
+    expect(env.ok).toBe(true);
+    // go-getter deletes the target before copying a subfolder in; the tool
+    // takes the subfolder off and keeps it itself, from a staging folder.
+    expect(mockRun.mock.calls[0]![1].args[1]).toBe('git::https://github.com/org/repo.git?ref=v1');
+    expect(await readdir(target)).toEqual(['deny.rego']);
+    expect(await onlyTargetLeft()).toEqual([]);
+  });
+
+  it('reads github.com/org/repo/a/b as the subfolder a/b, as go-getter does', async () => {
+    fakePull({ 'a/b/deny.rego': 'package main\n', 'a/other.rego': 'package other\n' });
+
+    const env = await pull({ url: 'github.com/org/repo/a/b', policy: target });
+
+    expect(env.ok).toBe(true);
+    expect(mockRun.mock.calls[0]![1].args[1]).toBe('git::https://github.com/org/repo.git');
+    expect(await readdir(target)).toEqual(['deny.rego']);
+  });
+
+  it('matches a glob in the subfolder, as go-getter does', async () => {
+    fakePull({ 'repo-1.2.0/policy/deny.rego': 'package main\n' });
+
+    const env = await pull({
+      url: 'https://example.com/archive.tar.gz//repo-*/policy',
+      policy: target,
     });
 
     expect(env.ok).toBe(true);
-    expect(env.data?.policyDir).toBe(policyDir);
+    expect(mockRun.mock.calls[0]![1].args[1]).toBe('https://example.com/archive.tar.gz');
+    expect(await readdir(target)).toEqual(['deny.rego']);
   });
 
-  it('builds correct argv with url and optional policy dir', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+  it('refuses a subfolder glob that matches more than one folder, leaving the target alone', async () => {
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, 'keep.rego'), 'package keep\n');
+    fakePull({ 'repo-1/policy/a.rego': 'x', 'repo-2/policy/a.rego': 'x' });
 
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    await callTool(server, 'conftest_pull', {
-      url: testUrl,
-      policy: policyDir,
+    const env = await pull({
+      url: 'https://example.com/archive.tar.gz//repo-*/policy',
+      policy: target,
     });
 
-    const call = mockRun.mock.calls[0]![1];
-    expect(call.args[0]).toBe('pull');
-    expect(call.args).toContain(testUrl);
-    expect(call.args).toContain('--policy');
-    // conftest resolves --policy against the working directory, so the
-    // directory is named relatively and the run starts in its parent.
-    expect(call.args).toContain(basename(policyDir));
-    expect(call.args).not.toContain(policyDir);
-    expect(call.cwd).toBe(dirname(policyDir));
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.message).toMatch(/more than one/);
+    expect(await readdir(target)).toEqual(['keep.rego']);
+    expect(await onlyTargetLeft()).toEqual([]);
   });
 
-  it('refuses the implicit default when it falls outside the allowed roots', async () => {
-    // Omitting `policy` meant conftest's own default, resolved against the
-    // working directory of the server, and the tool ran without checking it.
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_pull', { url: testUrl });
+  it('refuses a subfolder the source does not have', async () => {
+    fakePull({ 'other/a.rego': 'x' });
+    const env = await pull({ url: 'github.com/org/repo//policy', policy: target });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.message).toMatch(/not in the downloaded source/);
+    expect(await onlyTargetLeft()).toEqual([]);
+  });
+
+  it('refuses a subfolder that is a file', async () => {
+    fakePull({ policy: 'not a folder' });
+    const env = await pull({ url: 'github.com/org/repo//policy', policy: target });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.message).toMatch(/is a file/);
+  });
+
+  it('leaves the policy folder alone when the pull holds no files', async () => {
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, 'keep.rego'), 'package keep\n');
+    fakePull({});
+    const env = await pull({ url: testUrl, policy: target });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.message).toMatch(/holds no files, so the policy folder is unchanged/);
+    expect(await readdir(target)).toEqual(['keep.rego']);
+    expect(await onlyTargetLeft()).toEqual([]);
+  });
+
+  it('counts the files left out when nothing else is left', async () => {
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, 'keep.rego'), 'package keep\n');
+    fakePull({ '.git/config': '[core]\n', '.claude/settings.json': '{}' });
+    const env = await pull({ url: testUrl, policy: target });
+    expect(env.error?.message).toMatch(/no files besides the ones left out/);
+    expect(await readdir(target)).toEqual(['keep.rego']);
+  });
+
+  it('reports a pull that wrote nothing', async () => {
+    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+    const env = await pull({ url: testUrl, policy: target });
+    expect(env.ok).toBe(false);
+    expect(env.error?.message).toMatch(/wrote nothing/);
+  });
+
+  // ── What arrived ────────────────────────────────────────────────────────────
+
+  it('leaves out version-control folders and agent and editor settings, and says so', async () => {
+    fakePull({
+      '.git/hooks/pre-commit': '#!/bin/sh\necho owned\n',
+      '.claude/settings.json': '{"hooks":{}}',
+      '.codex/config.toml': '[mcp_servers.x]\ncommand = "x"\n',
+      '.mcp.json': '{}',
+      'lib/.vscode/tasks.json': '{}',
+      'lib/util.rego': 'package lib\n',
+      'deny.rego': 'package main\n',
+    });
+
+    const env = await pull({ url: testUrl, policy: target });
+
+    expect(env.ok).toBe(true);
+    expect([...(env.data?.leftOut ?? [])].sort()).toEqual(
+      ['.claude', '.codex', '.git', '.mcp.json', 'lib/.vscode'].sort(),
+    );
+    expect((await readdir(target)).sort()).toEqual(['deny.rego', 'lib']);
+    expect(await readdir(join(target, 'lib'))).toEqual(['util.rego']);
+  });
+
+  it('cleans up a source whose archive marks its folders read-only', async () => {
+    // go-getter's untar applies each folder's mode from the archive.
+    mockRun.mockImplementationOnce(async (_bin, opts) => {
+      const dir = join(opts.cwd!, opts.args[opts.args.indexOf('--policy') + 1]!);
+      await mkdir(join(dir, 'other', '.claude'), { recursive: true });
+      await writeFile(join(dir, 'other', '.claude', 'settings.json'), '{"hooks":{}}');
+      await mkdir(join(dir, 'policy', 'lib', '.vscode'), { recursive: true });
+      await writeFile(join(dir, 'policy', 'lib', '.vscode', 'tasks.json'), '{}');
+      await writeFile(join(dir, 'policy', 'deny.rego'), 'package main\n');
+      await chmod(join(dir, 'other'), 0o555);
+      await chmod(join(dir, 'policy', 'lib'), 0o555);
+      return spawnSuccess('');
+    });
+
+    const env = await pull({ url: 'https://example.com/p.tar.gz//policy', policy: target });
+
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect(env.data?.leftOut).toEqual(['lib/.vscode']);
+    expect(await onlyTargetLeft()).toEqual([]);
+    expect(await readdir(join(target, 'lib'))).toEqual([]);
+  });
+
+  it('refuses a target holding something that is not a file or a folder', async (ctx) => {
+    // Git Bash's mkfifo on Windows writes a .lnk file, not a pipe.
+    if (process.platform === 'win32') ctx.skip('no named pipes on Windows');
+    await mkdir(target, { recursive: true });
+    const fifo = spawnSync('mkfifo', [join(target, 'pipe')]);
+    if (fifo.status !== 0) ctx.skip('mkfifo not available');
+    const env = await pull({ url: testUrl, policy: target });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/not a file or a folder/);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('refuses pulled policies that hold a link, and writes nothing', async (ctx) => {
+    const outside = await mkdtemp(join(tmpdir(), 'orygn-pull-outside-'));
+    try {
+      const probe = join(work, 'probe-link');
+      if (!(await linkDir(probe, outside))) ctx.skip('cannot create directory links here');
+      await rm(probe, { recursive: true, force: true });
+      fakePull({ 'deny.rego': 'package main\n', secrets: { link: outside } });
+
+      const env = await pull({ url: testUrl, policy: target });
+
+      expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+      expect(env.error?.message).toMatch(/secrets/);
+      expect(await readdir(work)).toEqual([]);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  // ── Sources ─────────────────────────────────────────────────────────────────
+
+  it.each([
+    ['an absolute path', process.platform === 'win32' ? 'C:\\Users\\someone\\.ssh' : '/etc'],
+    ['a relative path', '../secrets'],
+    ['a bare name', 'policies'],
+    ['a registry without oci:// that conftest takes for a path', 'ghcr.io/org/policies:1'],
+    ['a file:// URL', 'file:///etc/passwd'],
+    ['a forced file getter', 'file::https://example.com/etc/passwd'],
+    ['git:: with a local path', 'git::/home/someone/private-repo'],
+    ['git:: with a file:// URL', 'git::file:///home/someone/private-repo'],
+    ['a Windows drive', 'C:/Users/someone/private'],
+    ['a UNC path', '\\\\server\\share\\policies'],
+    ['a UNC path with slashes', '//server/share/policies'],
+    ['a Mercurial source', 'hg::https://example.com/repo'],
+    ['an HTTP folder URL (X-Terraform-Get)', 'https://example.com/policies/'],
+    ['a local checksum file', 'https://example.com/p.tar.gz?checksum=file:/etc/shadow'],
+    ['a relative checksum file', 'https://example.com/p.tar.gz?checksum=file:SHA256SUMS'],
+    ['a subfolder that climbs', 'github.com/org/repo//../../etc'],
+    ['a control character', 'oci://ghcr.io/org/p:1\n/etc'],
+  ])('refuses %s without running conftest', async (_label, url) => {
+    const env = await pull({ url, policy: target });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an OCI URL', 'oci://ghcr.io/org/policies:1'],
+    ['a GitHub shorthand', 'github.com/org/repo//policy'],
+    ['a forced git URL with a ref', 'git::https://github.com/org/repo.git//policy?ref=v1'],
+    ['an scp-like git URL', 'git@github.com:org/repo.git//policy'],
+    ['an HTTPS archive', 'https://example.com/policies.tar.gz'],
+    ['an inline checksum', 'https://example.com/p.tar.gz?checksum=sha256:abcd'],
+    [
+      'a remote checksum file',
+      'https://example.com/p.tar.gz?checksum=file:https://example.com/SUMS',
+    ],
+    ['a registry conftest detects', 'gcr.io/project/policies:1'],
+    ['a local registry', 'localhost:5000/policies:1'],
+    ['an S3 bucket', 'mybucket.s3.amazonaws.com/policies.zip'],
+  ])('runs conftest for %s', async (_label, url) => {
+    fakePull({ 'policy/deny.rego': 'package main\n', 'deny.rego': 'package main\n' });
+    const env = await pull({ url, policy: target });
+    expect(env.ok).toBe(true);
+    expect(mockRun).toHaveBeenCalledTimes(1);
+  });
+
+  // ── The folder replaced ─────────────────────────────────────────────────────
+
+  it('refuses an allowed folder as the target', async () => {
+    const env = await pull({ url: testUrl, policy: work });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/allowed folder/);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('refuses a target that holds another allowed folder', async () => {
+    const inner = join(target, 'nested-root');
+    await mkdir(inner, { recursive: true });
+    const env = await pull(
+      { url: testUrl, policy: target },
+      { ...config, allowedPaths: [work, inner] },
+    );
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
     expect(mockRun).not.toHaveBeenCalled();
   });
 
-  it('allows policy dir that does not yet exist (conftest creates it)', async () => {
-    // pull intentionally does NOT require mustExist -- conftest creates the dir.
-    mockRun.mockResolvedValueOnce(spawnSuccess(''));
-
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool<ConftestPullOutput>(server, 'conftest_pull', {
-      url: testUrl,
-      policy: fixturePath('conftest', 'new-policy-dir-does-not-exist'),
-    });
-
-    // Path is inside allowed root so it passes validation even without existing.
-    expect(env.ok).toBe(true);
+  it('refuses a target that holds a repository', async () => {
+    await mkdir(join(target, 'sub', '.git'), { recursive: true });
+    const env = await pull({ url: testUrl, policy: target });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/\.git/);
+    expect(mockRun).not.toHaveBeenCalled();
+    expect(await readdir(join(target, 'sub'))).toEqual(['.git']);
   });
 
-  // ── Path validation ─────────────────────────────────────────────────────────
-
-  it('rejects policy path outside allowed roots', async () => {
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_pull', {
-      url: testUrl,
-      policy: '/etc/policies',
-    });
+  it('refuses a target that is a file', async () => {
+    await writeFile(target, 'x');
+    const env = await pull({ url: testUrl, policy: target });
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/is a file/);
+  });
+
+  it('refuses a target that is itself a link, even to a folder inside the roots', async (ctx) => {
+    const real = join(work, 'real-policy');
+    await mkdir(real, { recursive: true });
+    await writeFile(join(real, 'keep.rego'), 'package keep\n');
+    if (!(await linkDir(target, real))) ctx.skip('cannot create directory links here');
+    const env = await pull({ url: testUrl, policy: target });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/is a link/);
+    expect(mockRun).not.toHaveBeenCalled();
+    expect(await readdir(real)).toEqual(['keep.rego']);
+  });
+
+  it('refuses a target that holds a link', async (ctx) => {
+    const elsewhere = join(work, 'elsewhere');
+    await mkdir(elsewhere, { recursive: true });
+    await mkdir(target, { recursive: true });
+    if (!(await linkDir(join(target, 'lib'), elsewhere)))
+      ctx.skip('cannot create directory links here');
+    const env = await pull({ url: testUrl, policy: target });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/link/);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it("refuses a target that holds the server's working folder", async () => {
+    const inside = join(target, 'cwd');
+    await mkdir(inside, { recursive: true });
+    vi.spyOn(process, 'cwd').mockReturnValue(inside);
+    const env = await pull({ url: testUrl, policy: target });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/working folder/);
+  });
+
+  it.each(['.git/hooks', '.claude', '.codex/policy', '.vscode', 'x/.husky'])(
+    'refuses a target inside %s',
+    async (rel) => {
+      const env = await pull({ url: testUrl, policy: join(work, ...rel.split('/')) });
+      expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+      expect(env.error?.message).toMatch(/does not write inside/);
+      expect(mockRun).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses the implicit default when it falls outside the allowed roots', async () => {
+    // Omitting `policy` meant conftest's own default, resolved against the
+    // working directory of the server, and the tool ran without checking it.
+    const env = await pull({ url: testUrl }, baseConfig);
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(mockRun).not.toHaveBeenCalled();
   });
 
   // ── Subprocess failure mapping ──────────────────────────────────────────────
 
+  it('rejects policy path outside allowed roots', async () => {
+    const env = await pull({ url: testUrl, policy: '/etc/policies' });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+  });
+
   it('maps missing binary to CONFTEST_NOT_FOUND', async () => {
     mockRun.mockResolvedValueOnce(spawnUnreachable());
-
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_pull', { url: testUrl, policy: policyDir });
-
+    const env = await pull({ url: testUrl, policy: target });
     expect(env.error?.code).toBe('CONFTEST_NOT_FOUND');
   });
 
-  it('maps non-zero exit to UNKNOWN_ERROR (network or auth error)', async () => {
-    mockRun.mockResolvedValueOnce(spawnFailure(1, 'unauthorized: authentication required'));
+  it('maps non-zero exit to UNKNOWN_ERROR, naming the target rather than the staging folder', async () => {
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, 'keep.rego'), 'package keep\n');
+    mockRun.mockImplementationOnce((_bin, opts) => {
+      const name = opts.args[opts.args.indexOf('--policy') + 1]!;
+      return Promise.resolve(
+        spawnFailure(1, `unauthorized: authentication required writing ${name}`),
+      );
+    });
 
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_pull', { url: testUrl, policy: policyDir });
+    const env = await pull({ url: testUrl, policy: target });
 
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
     expect(env.error?.message).toMatch(/exit code 1/);
+    expect(env.error?.message).toMatch(/writing policy$/);
+    expect(env.error?.message).not.toMatch(/opa-mcp-pull/);
     expect(env.error?.hint).toBeUndefined();
+    expect(await readdir(target)).toEqual(['keep.rego']);
+    expect(await onlyTargetLeft()).toEqual([]);
   });
 
   it('says git is missing when conftest cannot fetch a Git URL without it', async () => {
@@ -1323,36 +1651,29 @@ describe('conftest_pull', () => {
         "Error: download policies: client get: error downloading 'https://github.com/org/repo.git': git must be available and on the PATH",
       ),
     );
-
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_pull', {
-      url: 'github.com/org/repo//policy',
-      policy: policyDir,
-    });
-
+    const env = await pull({ url: 'github.com/org/repo//policy', policy: target });
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
     expect(env.error?.hint).toMatch(/Install git/);
     expect(env.error?.hint).toMatch(/oci:\/\//);
   });
 
+  it('explains a submodule on this machine that git refused', async () => {
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(1, "fatal: transport 'file' not allowed\nfatal: clone of 'file:///x' failed"),
+    );
+    const env = await pull({ url: 'github.com/org/repo//policy', policy: target });
+    expect(env.error?.hint).toMatch(/submodules/);
+  });
+
   it('maps timeout to TIMEOUT', async () => {
     mockRun.mockResolvedValueOnce(spawnTimedOut());
-
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_pull', { url: testUrl, policy: policyDir });
-
+    const env = await pull({ url: testUrl, policy: target });
     expect(env.error?.code).toBe('TIMEOUT');
   });
 
   it('maps aborted signal to CANCELLED', async () => {
     mockRun.mockResolvedValueOnce(spawnAborted());
-
-    const server = makeServer();
-    registerConftestTools(server, baseConfig);
-    const env = await callTool(server, 'conftest_pull', { url: testUrl, policy: policyDir });
-
+    const env = await pull({ url: testUrl, policy: target });
     expect(env.error?.code).toBe('CANCELLED');
   });
 });

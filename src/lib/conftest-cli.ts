@@ -162,6 +162,19 @@ export interface ConftestVerifyInput {
   regoV0?: boolean;
 }
 
+/**
+ * Git settings for `conftest pull`, which clones Git sources with the git
+ * command. Only network transports are allowed: a repository's submodules,
+ * and a server's X-Terraform-Get answer, can name a repository on this
+ * machine (`file://`, a plain path), which git would clone into the policy
+ * folder. With no terminal, a host that asks for a password fails at once
+ * instead of waiting for the timeout.
+ */
+export const PULL_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_ALLOW_PROTOCOL: 'https:http:ssh:git',
+  GIT_TERMINAL_PROMPT: '0',
+};
+
 /** Input for `conftest pull`. */
 export interface ConftestPullInput {
   /** Policy URL to pull from (OCI: `oci://registry/repo:tag`). */
@@ -435,7 +448,7 @@ export class ConftestCli {
     const args = ['pull', input.url];
     const target = relativeToParent(input.policy);
     if (target) args.push('--policy', target.name);
-    return this.run(args, signal, target?.parent);
+    return this.run(args, signal, target?.parent, PULL_GIT_ENV);
   }
 
   /**
@@ -454,7 +467,12 @@ export class ConftestCli {
    * Run `conftest` with the given argv. Tools should prefer the typed
    * methods above; this is the escape hatch for unusual invocations.
    */
-  async run(args: string[], signal?: AbortSignal, cwd?: string): Promise<SpawnResult> {
+  async run(
+    args: string[],
+    signal?: AbortSignal,
+    cwd?: string,
+    env?: Record<string, string>,
+  ): Promise<SpawnResult> {
     const opts: Parameters<typeof runBinary>[1] = {
       args,
       timeoutMs: this.config.subprocessTimeoutMs,
@@ -462,6 +480,7 @@ export class ConftestCli {
     };
     if (signal !== undefined) opts.signal = signal;
     if (cwd !== undefined) opts.cwd = cwd;
+    if (env !== undefined) opts.env = env;
     return runBinary(this.config.conftestBinary, opts);
   }
 

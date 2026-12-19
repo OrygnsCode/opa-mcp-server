@@ -125,13 +125,17 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
     },
     async (input, { signal }) => {
       return withToolEnvelope<OpaBundleSignOutput>(config, async () => {
+        // The bundle is written to: its .signatures.json is replaced.
+        const bundle = validatePaths([input.bundle], config, { mustExist: true, write: true });
+        if (!bundle.ok) return bundle.error;
         const validation = validatePaths(
-          [input.bundle, input.signingKey, ...(input.claimsFile ? [input.claimsFile] : [])],
+          [input.signingKey, ...(input.claimsFile ? [input.claimsFile] : [])],
           config,
           { mustExist: true },
         );
         if (!validation.ok) return validation.error;
-        const [resolvedBundle, resolvedKey, resolvedClaims] = validation.resolved;
+        const resolvedBundle = bundle.resolved[0];
+        const [resolvedKey, resolvedClaims] = validation.resolved;
 
         // validatePath returns the path as given once its real target is
         // inside an allowed root. OPA's directory walk does not descend a

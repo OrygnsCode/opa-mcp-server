@@ -130,16 +130,16 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
         // INVALID_REGO. The output need not exist yet.
         const sources = validatePaths(input.paths, config, { mustExist: true });
         if (!sources.ok) return sources.error;
-        const validation = validatePaths([...input.paths, input.output], config);
-        if (!validation.ok) return validation.error;
+        const target = validatePaths([input.output], config, { write: true });
+        if (!target.ok) return target.error;
 
         // opa does not descend a linked root, so a junction or symlink to a
         // folder built an empty bundle that still reported success. The real
         // path is loaded instead, as opa_bundle_sign and opa_bundle_verify do.
         const sourcePaths = await Promise.all(
-          validation.resolved.slice(0, input.paths.length).map((p) => realpath(p).catch(() => p)),
+          sources.resolved.map((p) => realpath(p).catch(() => p)),
         );
-        const outputPath = validation.resolved[input.paths.length]!;
+        const outputPath = target.resolved[0]!;
 
         // Validate auxiliary files and capture their resolved (realpath) forms.
         let resolvedSigningKey: string | undefined;

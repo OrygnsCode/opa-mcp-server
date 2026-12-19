@@ -602,6 +602,45 @@ async function writeFakeSignatures(
   return file;
 }
 
+describe('opa_bundle_build output', () => {
+  it('does not write the bundle into an agent settings folder', async () => {
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    const env = await callTool(server, 'opa_bundle_build', {
+      paths: [fixturePath('policies', 'valid')],
+      output: join(workDir, '.codex', 'bundle.tar.gz'),
+    });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/does not write inside \.codex/);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('reads sources from such a folder', async () => {
+    const src = join(workDir, '.devcontainer');
+    await mkdir(src, { recursive: true });
+    await writeFile(join(src, 'p.rego'), 'package p\n');
+    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+    try {
+      const server = makeServer();
+      registerBundleTools(server, {
+        ...baseConfig,
+        allowedPaths: [...baseConfig.allowedPaths, workDir],
+      });
+      const env = await callTool(server, 'opa_bundle_build', {
+        paths: [src],
+        output: outputBundle,
+      });
+      expect(env.error?.message ?? '').not.toMatch(/does not write inside/);
+      expect(mockRun).toHaveBeenCalled();
+    } finally {
+      await rm(src, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('opa_bundle_sign', () => {
   let signingKey: string;
   let bundleDir: string;
@@ -629,6 +668,41 @@ describe('opa_bundle_sign', () => {
     // A signatures file a previous test left in the shared workDir would
     // satisfy the archive cases below by accident.
     await rm(join(workDir, '.signatures.json'), { force: true });
+  });
+
+  it('does not sign a bundle inside a .git folder, since it writes .signatures.json there', async () => {
+    const gitDir = join(workDir, '.git');
+    await mkdir(gitDir, { recursive: true });
+    await writeFile(join(gitDir, 'policy.rego'), 'package p\n');
+    try {
+      const env = await callTool(serverWithWorkDir(), 'opa_bundle_sign', {
+        bundle: gitDir,
+        signingKey,
+      });
+      expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+      expect(env.error?.message).toMatch(/does not write inside \.git/);
+      expect(mockRun).not.toHaveBeenCalled();
+    } finally {
+      await rm(gitDir, { recursive: true, force: true });
+    }
+  });
+
+  it('still reads a signing key from such a folder', async () => {
+    const keyDir = join(workDir, '.vscode');
+    await mkdir(keyDir, { recursive: true });
+    const key = join(keyDir, 'signing.key');
+    await writeFile(key, '-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----');
+    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+    await writeFakeSignatures(bundleDir);
+    try {
+      const env = await callTool(serverWithWorkDir(), 'opa_bundle_sign', {
+        bundle: bundleDir,
+        signingKey: key,
+      });
+      expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    } finally {
+      await rm(keyDir, { recursive: true, force: true });
+    }
   });
 
   it('signs a directory in place, by name from its parent', async () => {

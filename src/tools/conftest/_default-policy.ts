@@ -37,7 +37,7 @@ const NO_WORKING_DIRECTORY = err(
  */
 export function defaultPolicyDir(
   config: Config,
-  options: { mustExist?: boolean } = {},
+  options: { mustExist?: boolean; write?: boolean } = {},
 ): { ok: true; path: string } | { ok: false; error: ToolEnvelope<never> } {
   const DEFAULT_POLICY_DIR = defaultPolicyPath();
   if (DEFAULT_POLICY_DIR === undefined) return { ok: false, error: NO_WORKING_DIRECTORY };

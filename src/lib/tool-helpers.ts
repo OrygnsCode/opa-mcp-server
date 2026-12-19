@@ -334,7 +334,7 @@ export function inputParseFailure(...texts: unknown[]): ToolEnvelope<never> | un
 export function validatePaths(
   paths: string[],
   config: Config,
-  options: { mustExist?: boolean } = {},
+  options: { mustExist?: boolean; write?: boolean } = {},
 ): { ok: true; resolved: string[] } | { ok: false; error: ToolEnvelope<never> } {
   const roots = allowedRoots(config);
   const pathOptions: PathValidationOptions = { ...options, ...messagesFor(roots) };
