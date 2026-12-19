@@ -11,7 +11,7 @@
  * through.
  */
 import { err } from '../../lib/errors.js';
-import type { OpaClient } from '../../lib/opa-client.js';
+import { OpaAuthError, OpaHttpError, type OpaClient } from '../../lib/opa-client.js';
 import type { ToolEnvelope } from '../../types.js';
 
 export const SYSTEM_ROOT = 'system';
@@ -25,51 +25,48 @@ export interface ProtectedHit {
 
 /** How long the Config API may take before only `system` is assumed. */
 export const CONFIG_READ_TIMEOUT_MS = 2_000;
-/** How long a reading of the configuration is reused: it changes only when OPA restarts. */
-const CONFIG_TTL_MS = 5 * 60_000;
-/** How long a failed reading is reused, so a server without the Config API is not asked on every write. */
-const CONFIG_FAILED_TTL_MS = 60_000;
+/**
+ * How long a server that refuses the Config API (401, 403, 404) is not asked
+ * again. Only that answer is reused: a reading that worked is not, since OPA
+ * restarted with another authorization decision must not be judged by the old
+ * one, and neither is a timeout or a server that did not answer, which says
+ * nothing about the next request.
+ */
+const CONFIG_REFUSED_TTL_MS = 60_000;
 
 type Roots = { roots: Set<string>; decision?: string };
-const cache = new WeakMap<OpaClient, { at: number; ttl: number; roots: Promise<Roots> }>();
+const refused = new WeakMap<OpaClient, number>();
 
 /**
  * The first names of the protected namespaces. `system` always; the
- * configured authorization decision's, read from the Config API, which may be
- * off, slow or need rights the token lacks, in which case only `system` is
- * known. Reused per server for a few minutes.
+ * configured authorization decision's, read from the Config API on every call
+ * that needs it, under its own time limit. When the API is off, slow or needs
+ * rights the token lacks, only `system` is known.
  */
-function protectedRoots(opa: OpaClient): Promise<Roots> {
-  const hit = cache.get(opa);
-  if (hit && Date.now() - hit.at < hit.ttl) return hit.roots;
-  const entry = { at: Date.now(), ttl: CONFIG_TTL_MS, roots: readRoots(opa) };
-  void entry.roots.then((r) => {
-    if (r.decision === undefined) entry.ttl = CONFIG_FAILED_TTL_MS;
-  });
-  cache.set(opa, entry);
-  return entry.roots;
-}
-
-/**
- * Reads the Config API under its own time limit only: the reading is shared
- * by later calls, so one caller cancelling must not stand for the server.
- */
-async function readRoots(opa: OpaClient): Promise<Roots> {
+async function protectedRoots(opa: OpaClient): Promise<Roots> {
   const roots = new Set([SYSTEM_ROOT]);
+  const since = refused.get(opa);
+  if (since !== undefined && performance.now() - since < CONFIG_REFUSED_TTL_MS) return { roots };
   try {
     const config = await opa.request<{ result?: { default_authorization_decision?: unknown } }>({
       method: 'GET',
       path: '/v1/config',
       signal: AbortSignal.timeout(CONFIG_READ_TIMEOUT_MS),
     });
+    refused.delete(opa);
     const decision = config?.result?.default_authorization_decision;
     if (typeof decision === 'string') {
       const root = decision.replace(/^\/+/, '').split('/')[0];
       if (root) roots.add(root);
       return { roots, decision };
     }
-  } catch {
-    // Only `system` is known.
+  } catch (e) {
+    if (
+      e instanceof OpaAuthError ||
+      (e instanceof OpaHttpError && [401, 403, 404].includes(e.status))
+    ) {
+      refused.set(opa, performance.now());
+    }
   }
   return { roots };
 }
@@ -114,14 +111,16 @@ export function protectedRefusal(
 
 /**
  * The first name of a stored policy's package: from its source, or from the
- * AST OPA sends alongside it. `null` when the record has neither, which a real
- * OPA never sends; callers treat that as protected.
+ * AST OPA sends alongside it when the source is missing or cannot be read.
+ * `null` when neither gives it, which a real OPA never sends; callers treat
+ * that as protected.
  */
 export function storedPackageHead(
   record: { raw?: string; ast?: unknown } | undefined,
   readSource: (source: string) => string | undefined,
-): string | undefined | null {
-  if (typeof record?.raw === 'string') return readSource(record.raw);
+): string | null {
+  const fromSource = typeof record?.raw === 'string' ? readSource(record.raw) : undefined;
+  if (fromSource !== undefined) return fromSource;
   const path = (record?.ast as { package?: { path?: Array<{ value?: unknown }> } } | undefined)
     ?.package?.path;
   if (Array.isArray(path) && typeof path[1]?.value === 'string') return path[1].value;

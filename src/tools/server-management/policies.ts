@@ -183,11 +183,16 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
         const path = `/v1/policies/${encodeURIComponent(id)}`;
         // OPA answers a create and a replace alike, so look first; `replaced`
         // used to be true for every upload.
+        // Undefined when nothing is stored under the id; a record OPA sent
+        // without its policy reads as one whose package is unknown.
         let existing: OpaPolicyRecord | undefined;
         try {
-          existing = (
-            await opa.request<{ result: OpaPolicyRecord }>({ method: 'GET', path, signal })
-          ).result;
+          const answer = await opa.request<{ result?: OpaPolicyRecord }>({
+            method: 'GET',
+            path,
+            signal,
+          });
+          existing = answer?.result ?? { id };
         } catch (e) {
           if (!(e instanceof OpaHttpError && e.status === 404)) {
             return protectedPackageFailure(e, 'stored-put') ?? mapOpaClientError(e);

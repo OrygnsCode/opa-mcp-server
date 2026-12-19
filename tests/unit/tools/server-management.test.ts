@@ -1458,12 +1458,56 @@ describe('protected namespaces, round two', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('reads the configuration once per server, not on every write', async () => {
+  it('reads the configuration on every write that needs it, so a restart counts at once', async () => {
+    fetchMock.mockResolvedValue(okResponse({}));
+    const server = setup();
+    configMock.mockImplementationOnce(() =>
+      okResponse({ result: { default_authorization_decision: '/a/allow' } }),
+    );
+    expect((await callTool(server, 'opa_put_data', { path: 'b/users', value: [] })).ok).toBe(true);
+    // OPA restarted with another authorization decision.
+    configMock.mockImplementation(() =>
+      okResponse({ result: { default_authorization_decision: '/b/allow' } }),
+    );
+    const refused = await callTool(server, 'opa_put_data', { path: 'b/users', value: [] });
+    expect(refused.error?.code).toBe('INVALID_INPUT');
+    expect(configMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not ask again for a minute after the Config API is refused', async () => {
+    configMock.mockImplementation(() => okResponse({ code: 'unauthorized' }, { status: 403 }));
     fetchMock.mockResolvedValue(okResponse({}));
     const server = setup();
     await callTool(server, 'opa_put_data', { path: 'app/a', value: 1 });
     await callTool(server, 'opa_put_data', { path: 'app/b', value: 2 });
     expect(configMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a stored policy's package from its AST when the source cannot be read", async () => {
+    fetchMock.mockResolvedValueOnce(
+      okResponse({
+        result: {
+          id: 'p',
+          raw: '',
+          ast: { package: { path: [{ value: 'data' }, { value: 'system' }, { value: 'authz' }] } },
+        },
+      }),
+    );
+    const env = await callTool(setup(), 'opa_put_policy', {
+      id: 'p',
+      source: 'package app\n\nx := 1\n',
+    });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.message).toMatch(/stored under id `p` is in package `system`/);
+  });
+
+  it('treats a stored-policy answer without its policy as protected', async () => {
+    fetchMock.mockResolvedValueOnce(okResponse({}));
+    const env = await callTool(setup(), 'opa_put_policy', {
+      id: 'p',
+      source: 'package app\n\nx := 1\n',
+    });
+    expect(env.error?.code).toBe('INVALID_INPUT');
   });
 
   it('gives a configuration read that does not answer two seconds, then knows only system', async () => {
@@ -1477,11 +1521,21 @@ describe('protected namespaces, round two', () => {
           })
         : fetchMock(url, init)) as typeof fetch;
     fetchMock.mockResolvedValue(okResponse({}));
+    let asked = 0;
+    const answer = globalThis.fetch;
+    globalThis.fetch = ((url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith('/v1/config')) asked++;
+      return answer(url, init);
+    }) as typeof fetch;
+    const server = setup();
     const started = Date.now();
-    const env = await callTool(setup(), 'opa_put_data', { path: 'authz/users', value: [] });
+    const env = await callTool(server, 'opa_put_data', { path: 'authz/users', value: [] });
     expect(env.ok).toBe(true);
     expect(Date.now() - started).toBeLessThan(5_000);
-  }, 10_000);
+    // A timeout says nothing about the next request, so that one asks again.
+    await callTool(server, 'opa_put_data', { path: 'authz/users', value: [] });
+    expect(asked).toBe(2);
+  }, 15_000);
 
   it('treats a stored policy it cannot read the package of as protected', async () => {
     fetchMock.mockResolvedValueOnce(okResponse({ result: { id: 'p' } }));
