@@ -192,22 +192,21 @@ export function mapOpaClientError(
  */
 export function protectedPackageFailure(
   e: unknown,
-  request: 'put' | 'stored',
+  request: 'upload' | 'stored' | 'stored-put',
 ): ToolEnvelope<never> | undefined {
   if (!(e instanceof OpaHttpError) || e.status !== 400) return undefined;
   const message = (e.body as { message?: unknown } | undefined)?.message;
   if (typeof message !== 'string' || !/protected packages/i.test(message)) return undefined;
   const which =
-    request === 'put'
-      ? 'the policy, or the one already stored under this id, is'
-      : 'the policy stored under this id is';
+    request === 'upload' ? 'the policy uploaded is' : 'the policy stored under this id is';
   return err(
     'INVALID_INPUT',
     `The OPA server refuses Policy API access here: ${which} in a protected package (\`system\` and below by default).`,
     {
       hint:
-        'Policies in protected packages configure the server itself, such as data.system.authz, which decides who may call its API. Load them at startup from files or a bundle, or change server.apis.policy.protected_packages and allowed_packages in the server configuration.' +
-        (request === 'put' ? ' To upload a policy of your own, use another id.' : ''),
+        request === 'stored-put'
+          ? 'That policy configures the server itself. To upload a policy of your own, use another id.'
+          : 'Policies in protected packages configure the server itself, such as data.system.authz, which decides who may call its API. Load them at startup from files or a bundle, or admit the package with server.apis.policy.allowed_packages in the server configuration.',
       details: { status: e.status, body: e.body },
     },
   );

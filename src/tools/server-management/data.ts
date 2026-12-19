@@ -88,7 +88,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           .boolean()
           .optional()
           .describe(
-            "Write under data that configures the server itself: `system` and below, or the package of the server's configured authorization decision. Off by default: an authorization policy that reads this data decides who may call the API.",
+            "Write under data that configures the server itself: `system` and below, or the first package of the server's configured authorization decision (read from the server's Config API; when that cannot be read, only `system` is protected). Off by default: an authorization policy that reads this data decides who may call the API.",
           ),
       },
       annotations: {
@@ -112,7 +112,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           const parsed = parseOpaDataPath(target);
           if (!parsed.ok) return parsed.error;
           if (allowSystemData !== true) {
-            const hit = await protectedCheck(opa, signal)(parsed.segments[0]);
+            const hit = await protectedCheck(opa)(parsed.segments[0]);
             if (hit) return protectedRefusal('The data path', hit, 'allowSystemData');
           }
           try {
@@ -164,7 +164,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           .boolean()
           .optional()
           .describe(
-            "Write under data that configures the server itself: `system` and below, or the package of the server's configured authorization decision. Off by default: an authorization policy that reads this data decides who may call the API.",
+            "Write under data that configures the server itself: `system` and below, or the first package of the server's configured authorization decision (read from the server's Config API; when that cannot be read, only `system` is protected). Off by default: an authorization policy that reads this data decides who may call the API.",
           ),
       },
       annotations: {
@@ -195,7 +195,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
             const hit = await patchTouchesProtected(
               addressed,
               operations.map((op) => op.path),
-              protectedCheck(opa, signal),
+              protectedCheck(opa),
             );
             if (hit) return protectedRefusal('The patch', hit, 'allowSystemData');
           }
@@ -243,7 +243,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           .boolean()
           .optional()
           .describe(
-            "Write under data that configures the server itself: `system` and below, or the package of the server's configured authorization decision. Off by default: an authorization policy that reads this data decides who may call the API.",
+            "Write under data that configures the server itself: `system` and below, or the first package of the server's configured authorization decision (read from the server's Config API; when that cannot be read, only `system` is protected). Off by default: an authorization policy that reads this data decides who may call the API.",
           ),
       },
       annotations: {
@@ -267,7 +267,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           const parsed = parseOpaDataPath(target);
           if (!parsed.ok) return parsed.error;
           if (allowSystemData !== true) {
-            const hit = await protectedCheck(opa, signal)(parsed.segments[0]);
+            const hit = await protectedCheck(opa)(parsed.segments[0]);
             if (hit) return protectedRefusal('The data path', hit, 'allowSystemData');
           }
           try {
@@ -291,10 +291,28 @@ export function registerDataTools(server: McpServer, config: Config): void {
 }
 
 /**
+ * The first key a root-level JSON Patch operation reaches, read the way OPA
+ * reads the pointer (v1/server: the path trimmed of `/` at both ends, each
+ * segment percent-decoded, then `~1` and `~0` replaced), not as RFC 6901
+ * would: `system`, `//system` and `/%73ystem` all name data.system there.
+ * Undefined for the whole document.
+ */
+export function patchRootKey(pointer: string): string | undefined {
+  const trimmed = pointer.replace(/^\/+|\/+$/g, '');
+  if (trimmed === '') return undefined;
+  let first = trimmed.split('/')[0]!;
+  try {
+    first = decodeURIComponent(first);
+  } catch {
+    // Go keeps a segment it cannot unescape as it is.
+  }
+  return first.replace(/~1/g, '/').replace(/~0/g, '~');
+}
+
+/**
  * Does a JSON Patch reach a protected namespace? Addressed at a path, by that
- * path's first key; at the root, by the first key of each operation's
- * pointer, and an empty pointer replaces the whole document, protected parts
- * included.
+ * path's first key; at the root, by the first key of each operation, and an
+ * operation on the whole document reaches every namespace.
  */
 async function patchTouchesProtected(
   addressed: readonly string[],
@@ -303,9 +321,9 @@ async function patchTouchesProtected(
 ): Promise<ProtectedHit | undefined> {
   if (addressed.length > 0) return isProtected(addressed[0]);
   for (const pointer of pointers) {
-    if (pointer === '') return { root: SYSTEM_ROOT };
-    const first = pointer.split('/')[1]?.replace(/~1/g, '/').replace(/~0/g, '~');
-    const hit = await isProtected(first);
+    const key = patchRootKey(pointer);
+    if (key === undefined) return { root: SYSTEM_ROOT };
+    const hit = await isProtected(key);
     if (hit) return hit;
   }
   return undefined;

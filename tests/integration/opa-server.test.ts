@@ -323,6 +323,28 @@ describe('policy lifecycle (list / get / put / delete)', () => {
     expect((await call('opa_health', {})).ok).toBe(true);
   });
 
+  it('keeps data under system off the server, however the patch spells it', async () => {
+    const { call } = await setup();
+    for (const path of ['system/itdata', '//system/itdata', '/%73ystem/itdata', 'system', '/']) {
+      const env = await call('opa_patch_data', { operations: [{ op: 'add', path, value: 1 }] });
+      expect(env.error?.code, path).toBe('INVALID_INPUT');
+    }
+    expect(
+      (await call<{ result?: unknown }>('opa_get_data', { path: 'system/itdata' })).data?.result,
+    ).toBeUndefined();
+    // Asked for, the write lands where OPA reads the pointer, and comes out again.
+    const put = await call('opa_patch_data', {
+      operations: [{ op: 'add', path: 'system/itdata', value: 1 }],
+      allowSystemData: true,
+    });
+    expect(put.ok).toBe(true);
+    expect(
+      (await call<{ result: unknown }>('opa_get_data', { path: 'system/itdata' })).data?.result,
+    ).toBe(1);
+    const removed = await call('opa_delete_data', { path: 'system/itdata', allowSystemData: true });
+    expect(removed.ok).toBe(true);
+  });
+
   it('opa_query_decision says when a path is undefined', async () => {
     const { call } = await setup();
     const env = await call<{ defined: boolean; result?: unknown }>('opa_query_decision', {

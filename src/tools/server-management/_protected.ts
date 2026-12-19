@@ -23,21 +23,44 @@ export interface ProtectedHit {
   decision?: string;
 }
 
+/** How long the Config API may take before only `system` is assumed. */
+export const CONFIG_READ_TIMEOUT_MS = 2_000;
+/** How long a reading of the configuration is reused: it changes only when OPA restarts. */
+const CONFIG_TTL_MS = 5 * 60_000;
+/** How long a failed reading is reused, so a server without the Config API is not asked on every write. */
+const CONFIG_FAILED_TTL_MS = 60_000;
+
+type Roots = { roots: Set<string>; decision?: string };
+const cache = new WeakMap<OpaClient, { at: number; ttl: number; roots: Promise<Roots> }>();
+
 /**
  * The first names of the protected namespaces. `system` always; the
  * configured authorization decision's, read from the Config API, which may be
- * off or need rights the token lacks, in which case only `system` is known.
+ * off, slow or need rights the token lacks, in which case only `system` is
+ * known. Reused per server for a few minutes.
  */
-async function protectedRoots(
-  opa: OpaClient,
-  signal?: AbortSignal,
-): Promise<{ roots: Set<string>; decision?: string }> {
+function protectedRoots(opa: OpaClient): Promise<Roots> {
+  const hit = cache.get(opa);
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.roots;
+  const entry = { at: Date.now(), ttl: CONFIG_TTL_MS, roots: readRoots(opa) };
+  void entry.roots.then((r) => {
+    if (r.decision === undefined) entry.ttl = CONFIG_FAILED_TTL_MS;
+  });
+  cache.set(opa, entry);
+  return entry.roots;
+}
+
+/**
+ * Reads the Config API under its own time limit only: the reading is shared
+ * by later calls, so one caller cancelling must not stand for the server.
+ */
+async function readRoots(opa: OpaClient): Promise<Roots> {
   const roots = new Set([SYSTEM_ROOT]);
   try {
     const config = await opa.request<{ result?: { default_authorization_decision?: unknown } }>({
       method: 'GET',
       path: '/v1/config',
-      signal,
+      signal: AbortSignal.timeout(CONFIG_READ_TIMEOUT_MS),
     });
     const decision = config?.result?.default_authorization_decision;
     if (typeof decision === 'string') {
@@ -58,13 +81,12 @@ async function protectedRoots(
  */
 export function protectedCheck(
   opa: OpaClient,
-  signal?: AbortSignal,
 ): (root: string | undefined) => Promise<ProtectedHit | undefined> {
   let loaded: ReturnType<typeof protectedRoots> | undefined;
   return async (root) => {
     if (root === undefined) return undefined;
     if (root === SYSTEM_ROOT) return { root };
-    loaded ??= protectedRoots(opa, signal);
+    loaded ??= protectedRoots(opa);
     const { roots, decision } = await loaded;
     return roots.has(root) ? { root, ...(decision !== undefined ? { decision } : {}) } : undefined;
   };
@@ -84,8 +106,24 @@ export function protectedRefusal(
   return err('INVALID_INPUT', `${subject} is in ${where}.`, {
     hint:
       `Changing it can lock every client out of the server or let every request through. If that is the intent, call again with ${flag}: true.` +
-      (flag === 'allowSystemPackage'
-        ? ' OPA 1.23.3 and later refuse system packages through the Policy API by default; load such policies at startup instead.'
+      (flag === 'allowSystemPackage' && hit.root === SYSTEM_ROOT
+        ? ' OPA 1.23.3 and later refuse system packages through the Policy API unless server.apis.policy.allowed_packages admits them.'
         : ''),
   });
+}
+
+/**
+ * The first name of a stored policy's package: from its source, or from the
+ * AST OPA sends alongside it. `null` when the record has neither, which a real
+ * OPA never sends; callers treat that as protected.
+ */
+export function storedPackageHead(
+  record: { raw?: string; ast?: unknown } | undefined,
+  readSource: (source: string) => string | undefined,
+): string | undefined | null {
+  if (typeof record?.raw === 'string') return readSource(record.raw);
+  const path = (record?.ast as { package?: { path?: Array<{ value?: unknown }> } } | undefined)
+    ?.package?.path;
+  if (Array.isArray(path) && typeof path[1]?.value === 'string') return path[1].value;
+  return null;
 }
