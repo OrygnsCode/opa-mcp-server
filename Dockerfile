@@ -1,9 +1,15 @@
 # syntax=docker/dockerfile:1.7
 
+# Pinned tool versions, shared by the stages below and read by
+# scripts/test-docker.mjs.
+ARG OPA_VERSION=1.23.3
+ARG REGAL_VERSION=0.45.0
+ARG CONFTEST_VERSION=0.71.1
+
 # ----------------------------------------------------------------------
 # Build stage: compile TypeScript to dist/
 # ----------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM node:26-alpine AS build
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
@@ -22,18 +28,18 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN npm run build
 
-# Trim to production-only deps for the runtime stage.
-RUN npm prune --omit=dev
+# Trim to production-only deps for the runtime stage. The OPA the npm
+# package brings (@orygn/opa-mcp-<platform>) is dropped too: the image has
+# its own pinned OPA on PATH, which the server uses first, so that copy was
+# never run and only doubled the OPA in the image.
+RUN npm prune --omit=dev && rm -rf node_modules/@orygn
 
 # ----------------------------------------------------------------------
-# OPA, Regal and Conftest binary stage
+# OPA: the released binary, built with go1.27.5.
 # ----------------------------------------------------------------------
-# Pinned versions. Bumped via Dependabot or manual PR.
 FROM alpine:3.24 AS binaries
 
-ARG OPA_VERSION=1.23.3
-ARG REGAL_VERSION=0.45.0
-ARG CONFTEST_VERSION=0.71.1
+ARG OPA_VERSION
 ARG TARGETARCH
 
 RUN apk add --no-cache curl ca-certificates
@@ -56,43 +62,57 @@ RUN set -eux; \
     chmod +x /usr/local/bin/opa; \
     /usr/local/bin/opa version
 
-# Regal binary, checked against the release's checksums.txt.
-RUN set -eux; \
-    case "${TARGETARCH}" in \
-      amd64) REGAL_ASSET="regal_Linux_x86_64"; \
-             REGAL_SHA256="1fcefefe6d0e038dfa129914d96a7e3b3341b149c7d33a964b6db4bf1e8ef732" ;; \
-      arm64) REGAL_ASSET="regal_Linux_arm64"; \
-             REGAL_SHA256="329e515b2f3d9a12ae708224bfb109e679c1edbc0d91f2f95c763a7df111a549" ;; \
-      *) echo "Unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL -o /usr/local/bin/regal \
-      "https://github.com/open-policy-agent/regal/releases/download/v${REGAL_VERSION}/${REGAL_ASSET}"; \
-    echo "${REGAL_SHA256}  /usr/local/bin/regal" | sha256sum -c -; \
-    chmod +x /usr/local/bin/regal; \
-    /usr/local/bin/regal version
+# ----------------------------------------------------------------------
+# Regal and Conftest, built from their release tags with a current Go.
+#
+# Their released binaries were built with older Go releases (Regal 0.45.0
+# with go1.27.0, Conftest 0.71.1 with go1.27.1), and Conftest 0.71.1 embeds
+# OPA 1.21.1; both have published security fixes since. Each is built the
+# way its .goreleaser config builds it, with the same build tags and version
+# flags, so `regal version` and `conftest --version` report the release.
+# Regal is built as tagged. Conftest is built with OPA_VERSION and the Go
+# libraries below in place of the older ones its go.mod names, and says so
+# in `conftest --version` ("OPA: ..."). Every module is checked against the
+# Go checksum database.
+# ----------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS gotools
 
-# Conftest, checked against the release's checksums.txt. The digest covers the
-# archive, so it is checked before the binary is unpacked.
+ARG OPA_VERSION
+ARG REGAL_VERSION
+ARG CONFTEST_VERSION
+ARG TARGETARCH
+# The commit Regal's release tag points at, for `regal version`.
+ARG REGAL_COMMIT=f38f7153bac36a1b761abaa97eb1772fbb8af274
+# Current releases of the Go libraries that scanners flag in Conftest
+# 0.71.1, in place of the versions its go.mod names.
+ARG CONFTEST_GO_UPDATES="golang.org/x/net@v0.65.0 golang.org/x/crypto@v0.62.0 github.com/go-jose/go-jose/v4@v4.1.9 github.com/klauspost/compress@v1.21.0"
+
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
+
 RUN set -eux; \
-    case "${TARGETARCH}" in \
-      amd64) CONFTEST_ASSET="conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"; \
-             CONFTEST_SHA256="c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985" ;; \
-      arm64) CONFTEST_ASSET="conftest_${CONFTEST_VERSION}_Linux_arm64.tar.gz"; \
-             CONFTEST_SHA256="218c682e110ae7e826dc14a746a6f9b43eb782643dbe730b771fd305634e3f47" ;; \
-      *) echo "Unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL -o /tmp/conftest.tar.gz \
-      "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/${CONFTEST_ASSET}"; \
-    echo "${CONFTEST_SHA256}  /tmp/conftest.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/conftest.tar.gz -C /usr/local/bin conftest; \
-    rm /tmp/conftest.tar.gz; \
-    chmod +x /usr/local/bin/conftest; \
-    /usr/local/bin/conftest --version
+    go mod download "github.com/open-policy-agent/regal@v${REGAL_VERSION}"; \
+    cd "$(go env GOMODCACHE)/github.com/open-policy-agent/regal@v${REGAL_VERSION}"; \
+    GOOS=linux GOARCH="${TARGETARCH}" go build -mod=readonly \
+      -tags regal_standalone,regal_enable_novelty \
+      -ldflags "-s -w -X github.com/open-policy-agent/regal/pkg/version.Version=${REGAL_VERSION} -X github.com/open-policy-agent/regal/pkg/version.Commit=${REGAL_COMMIT}" \
+      -o /out/regal .
+
+RUN set -eux; \
+    go mod download "github.com/open-policy-agent/conftest@v${CONFTEST_VERSION}"; \
+    cp -R "$(go env GOMODCACHE)/github.com/open-policy-agent/conftest@v${CONFTEST_VERSION}" /src; \
+    chmod -R u+w /src; \
+    cd /src; \
+    go get "github.com/open-policy-agent/opa@v${OPA_VERSION}" ${CONFTEST_GO_UPDATES}; \
+    go mod tidy; \
+    test "$(go list -m -f '{{.Version}}' github.com/open-policy-agent/opa)" = "v${OPA_VERSION}"; \
+    GOOS=linux GOARCH="${TARGETARCH}" go build -mod=readonly \
+      -ldflags "-s -w -X github.com/open-policy-agent/conftest/internal/version.Version=${CONFTEST_VERSION}" \
+      -o /out/conftest .
 
 # ----------------------------------------------------------------------
 # Runtime stage: minimal Node + bundled binaries
 # ----------------------------------------------------------------------
-FROM node:26-alpine AS runtime
+FROM node:26.15.1-alpine AS runtime
 
 LABEL org.opencontainers.image.title="orygn-opa-mcp"
 LABEL org.opencontainers.image.description="Model Context Protocol server for Open Policy Agent (OPA)"
@@ -106,8 +126,12 @@ LABEL org.opencontainers.image.vendor="Orygn LLC"
 # the OCI entry in server.json with HTTP 400.
 LABEL io.modelcontextprotocol.server.name="io.github.OrygnsCode/opa-mcp"
 
-# conftest pull fetches Git URLs, github.com ones included, by running git.
-RUN apk add --no-cache git
+# Alpine fixes published after the base image was built, and git, which
+# conftest pull runs to fetch Git URLs, github.com ones included. npm and npx
+# come with the base image; the server never runs them, and the packages they
+# bundle carry known vulnerabilities of their own.
+RUN apk upgrade --no-cache && apk add --no-cache git && \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Run as non-root.
 RUN addgroup -g 1001 -S app && adduser -u 1001 -S app -G app
@@ -118,8 +142,8 @@ COPY --from=build --chown=app:app /app/dist ./dist
 COPY --from=build --chown=app:app /app/node_modules ./node_modules
 COPY --from=build --chown=app:app /app/package.json ./
 COPY --from=binaries /usr/local/bin/opa /usr/local/bin/opa
-COPY --from=binaries /usr/local/bin/regal /usr/local/bin/regal
-COPY --from=binaries /usr/local/bin/conftest /usr/local/bin/conftest
+COPY --from=gotools /out/regal /usr/local/bin/regal
+COPY --from=gotools /out/conftest /usr/local/bin/conftest
 
 USER app
 
