@@ -8,9 +8,10 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { Config } from '../../config.js';
 import { OpaClient, OpaHttpError } from '../../lib/opa-client.js';
-import { err, ok } from '../../lib/errors.js';
+import { ok } from '../../lib/errors.js';
 import { packageHead } from '../../lib/rego-names.js';
 import { withToolEnvelope } from '../../lib/tool-helpers.js';
+import { protectedCheck, protectedRefusal } from './_protected.js';
 import { compileFailure, mapOpaClientError, protectedPackageFailure } from './_shared.js';
 
 interface OpaPolicyRecord {
@@ -47,7 +48,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
     {
       title: 'List OPA policies',
       description:
-        'List policies registered on the running OPA server. Returns the policy IDs and a count. Set `includeSource` for the Rego text of every policy, or `includeAst` for the parsed AST of every policy; both are off by default because either one pushes a list of any real size past the response cap.',
+        'List policies registered on the running OPA server. Returns the policy IDs and a count. OPA 1.23.3 and later leave out policies in protected packages (`system` and below by default). Set `includeSource` for the Rego text of every policy, or `includeAst` for the parsed AST of every policy; both are off by default because either one pushes a list of any real size past the response cap.',
       inputSchema: {
         includeSource: z
           .boolean()
@@ -123,7 +124,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
             policy: trimPolicy(data.result, { source: true, ast: includeAst === true }),
           });
         } catch (e) {
-          return protectedPackageFailure(e) ?? mapOpaClientError(e, 'POLICY_NOT_FOUND');
+          return protectedPackageFailure(e, 'stored') ?? mapOpaClientError(e, 'POLICY_NOT_FOUND');
         }
       });
     },
@@ -134,7 +135,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
     {
       title: 'Upload or replace OPA policy',
       description:
-        "Upload a Rego policy under the given ID. Replaces any existing policy with that ID; `replaced` says whether one existed. The policy is uploaded as raw text/plain and OPA compiles it on the server, so a policy that does not compile comes back as INVALID_REGO with OPA's errors, and nothing is stored. A policy in package `system` or below configures the server itself (data.system.authz decides who may call its API) and is refused unless `allowSystemPackage` is true; OPA 1.23.3 and later refuse it through the API either way.",
+        "Upload a Rego policy under the given ID. Replaces any existing policy with that ID; `replaced` says whether one existed. The policy is uploaded as raw text/plain and OPA compiles it on the server, so a policy that does not compile comes back as INVALID_REGO with OPA's errors, and nothing is stored. A policy that configures the server itself, in package `system` or below (data.system.authz decides who may call the API by default) or in the package of the server's configured authorization decision, is neither uploaded nor replaced unless `allowSystemPackage` is true; OPA 1.23.3 and later also refuse system packages through the API by default.",
       inputSchema: {
         id: z.string().min(1).describe('Policy ID to create or replace.'),
         source: z.string().min(1).describe('Rego source.'),
@@ -142,7 +143,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
           .boolean()
           .optional()
           .describe(
-            "Upload a policy in package `system` or below, such as the server's own authorization policy system.authz. Off by default: replacing it can lock every client out of the server or let every request through.",
+            'Upload or replace a policy that configures the server itself, such as its authorization policy system.authz. Off by default: changing it can lock every client out of the server or let every request through.',
           ),
       },
       annotations: {
@@ -154,28 +155,36 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
     },
     async ({ id, source, allowSystemPackage }, { signal }) => {
       return withToolEnvelope<{ id: string; replaced: boolean }>(config, async () => {
-        // OPA before 1.23.3 accepts a system package through the API, which
-        // lets the caller replace the policy that decides who may call it
-        // (GHSA-vr2q-gvqr-8546).
-        if (packageHead(source) === 'system' && allowSystemPackage !== true) {
-          return err(
-            'INVALID_INPUT',
-            'The policy is in package `system` or below, which configures the OPA server itself: data.system.authz decides who may call its API.',
-            {
-              hint: 'Replacing it can lock every client out of the server or let every request through. If that is the intent, call again with allowSystemPackage: true. OPA 1.23.3 and later refuse such policies through the API regardless; load them at startup instead.',
-            },
-          );
+        // OPA before 1.23.3 lets the caller replace the policy that decides who
+        // may call it, by uploading one in its package or by uploading anything
+        // over it under its id (GHSA-vr2q-gvqr-8546).
+        const isProtected = protectedCheck(opa, signal);
+        if (allowSystemPackage !== true) {
+          const hit = await isProtected(packageHead(source));
+          if (hit) return protectedRefusal('The policy', hit, 'allowSystemPackage');
         }
         const path = `/v1/policies/${encodeURIComponent(id)}`;
         // OPA answers a create and a replace alike, so look first; `replaced`
         // used to be true for every upload.
-        let existed: boolean;
+        let existing: OpaPolicyRecord | undefined;
         try {
-          await opa.request({ method: 'GET', path, signal });
-          existed = true;
+          existing = (
+            await opa.request<{ result: OpaPolicyRecord }>({ method: 'GET', path, signal })
+          ).result;
         } catch (e) {
-          if (e instanceof OpaHttpError && e.status === 404) existed = false;
-          else return protectedPackageFailure(e) ?? mapOpaClientError(e);
+          if (!(e instanceof OpaHttpError && e.status === 404)) {
+            return protectedPackageFailure(e, 'put') ?? mapOpaClientError(e);
+          }
+        }
+        if (existing !== undefined && allowSystemPackage !== true) {
+          const hit = await isProtected(packageHead(existing.raw ?? ''));
+          if (hit) {
+            return protectedRefusal(
+              `The policy stored under id \`${id}\``,
+              hit,
+              'allowSystemPackage',
+            );
+          }
         }
         try {
           await opa.request({
@@ -185,9 +194,9 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
             rawContentType: 'text/plain',
             signal,
           });
-          return ok({ id, replaced: existed });
+          return ok({ id, replaced: existing !== undefined });
         } catch (e) {
-          return compileFailure(e) ?? protectedPackageFailure(e) ?? mapOpaClientError(e);
+          return compileFailure(e) ?? protectedPackageFailure(e, 'put') ?? mapOpaClientError(e);
         }
       });
     },
@@ -197,9 +206,16 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
     'opa_delete_policy',
     {
       title: 'Delete OPA policy',
-      description: 'Delete a policy by ID from the running OPA server.',
+      description:
+        "Delete a policy by ID from the running OPA server. A policy that configures the server itself, in package `system` or below or in the package of the server's configured authorization decision, is not deleted unless `allowSystemPackage` is true: without its authorization policy, a server started with --authorization refuses every request.",
       inputSchema: {
         id: z.string().min(1).describe('Policy ID to delete.'),
+        allowSystemPackage: z
+          .boolean()
+          .optional()
+          .describe(
+            'Delete a policy that configures the server itself, such as its authorization policy system.authz. Off by default.',
+          ),
       },
       annotations: {
         readOnlyHint: false,
@@ -208,17 +224,33 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ id }, { signal }) => {
+    async ({ id, allowSystemPackage }, { signal }) => {
       return withToolEnvelope<{ id: string; deleted: boolean }>(config, async () => {
+        const path = `/v1/policies/${encodeURIComponent(id)}`;
+        if (allowSystemPackage !== true) {
+          // Read it first: OPA before 1.23.3 deletes a system policy on request.
+          let stored: OpaPolicyRecord;
+          try {
+            stored = (
+              await opa.request<{ result: OpaPolicyRecord }>({ method: 'GET', path, signal })
+            ).result;
+          } catch (e) {
+            return protectedPackageFailure(e, 'stored') ?? mapOpaClientError(e, 'POLICY_NOT_FOUND');
+          }
+          const hit = await protectedCheck(opa, signal)(packageHead(stored?.raw ?? ''));
+          if (hit) {
+            return protectedRefusal(
+              `The policy stored under id \`${id}\``,
+              hit,
+              'allowSystemPackage',
+            );
+          }
+        }
         try {
-          await opa.request({
-            method: 'DELETE',
-            path: `/v1/policies/${encodeURIComponent(id)}`,
-            signal,
-          });
+          await opa.request({ method: 'DELETE', path, signal });
           return ok({ id, deleted: true });
         } catch (e) {
-          return protectedPackageFailure(e) ?? mapOpaClientError(e, 'POLICY_NOT_FOUND');
+          return protectedPackageFailure(e, 'stored') ?? mapOpaClientError(e, 'POLICY_NOT_FOUND');
         }
       });
     },

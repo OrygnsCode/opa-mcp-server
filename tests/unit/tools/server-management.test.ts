@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { baseConfig, callTool, makeServer } from './_helpers.js';
 import { registerServerManagementTools } from '../../../src/tools/server-management/index.js';
@@ -8,7 +8,7 @@ import { registerServerManagementTools } from '../../../src/tools/server-managem
  * (URL construction, header handling, body serialization, error
  * mapping) and only stub the network boundary.
  */
-type FetchMock = ReturnType<typeof vi.fn>;
+type FetchMock = Mock<(url: string | URL, init?: RequestInit) => Promise<Response>>;
 let fetchMock: FetchMock;
 const realFetch = globalThis.fetch;
 
@@ -18,9 +18,25 @@ const okResponse = (body: unknown, init: { status?: number; contentType?: string
     headers: { 'Content-Type': init.contentType ?? 'application/json' },
   });
 
+/**
+ * The server's configuration, which the policy and data tools read to learn
+ * its authorization decision. Answered apart from `fetchMock`, so the
+ * responses queued there stay in the order of the calls a test is about.
+ */
+let configMock: Mock<() => Response>;
+/** Off where a test is about the tools that read /v1/config themselves. */
+let routeConfig = true;
+
 beforeEach(() => {
   fetchMock = vi.fn();
-  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  configMock = vi.fn(() =>
+    okResponse({ result: { default_authorization_decision: '/system/authz/allow' } }),
+  );
+  routeConfig = true;
+  globalThis.fetch = ((url: string | URL, init?: RequestInit) =>
+    routeConfig && String(url).endsWith('/v1/config')
+      ? Promise.resolve(configMock())
+      : fetchMock(url, init)) as typeof fetch;
 });
 
 afterEach(() => {
@@ -31,7 +47,7 @@ afterEach(() => {
 const lastFetchCall = (): { url: string; init: RequestInit } => {
   const call = fetchMock.mock.calls.at(-1)!;
   const [url, init] = call;
-  return { url: typeof url === 'string' ? url : (url as URL).toString(), init };
+  return { url: String(url), init: init ?? {} };
 };
 
 // ─── Policies ─────────────────────────────────────────────────────────────
@@ -176,7 +192,7 @@ describe('opa_put_policy', () => {
     });
 
     expect(env.data).toEqual({ id: 'rbac', replaced: false });
-    expect(fetchMock.mock.calls[0]![1].method).toBe('GET');
+    expect(fetchMock.mock.calls[0]![1]?.method).toBe('GET');
     const { url, init } = lastFetchCall();
     expect(url).toBe('http://localhost:8181/v1/policies/rbac');
     expect(init.method).toBe('PUT');
@@ -314,7 +330,7 @@ describe('opa_put_policy', () => {
         allowSystemPackage: true,
       });
       expect(env.error?.code).toBe('INVALID_INPUT');
-      expect(env.error?.message).toMatch(/package is protected/);
+      expect(env.error?.message).toMatch(/in a protected package/);
       expect(env.error?.hint).toMatch(/server\.apis\.policy\.protected_packages/);
     });
 
@@ -327,7 +343,7 @@ describe('opa_put_policy', () => {
         source: 'package app\n\nx := 1\n',
       });
       expect(env.error?.code).toBe('INVALID_INPUT');
-      expect(env.error?.message).toMatch(/package is protected/);
+      expect(env.error?.message).toMatch(/in a protected package/);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
@@ -339,7 +355,7 @@ describe('opa_put_policy', () => {
         registerServerManagementTools(server, baseConfig);
         const env = await callTool(server, tool, { id: 'authz' });
         expect(env.error?.code).toBe('INVALID_INPUT');
-        expect(env.error?.message).toMatch(/package is protected/);
+        expect(env.error?.message).toMatch(/in a protected package/);
       },
     );
 
@@ -371,8 +387,10 @@ describe('opa_put_policy', () => {
 });
 
 describe('opa_delete_policy', () => {
-  it('issues DELETE and reports deletion', async () => {
-    fetchMock.mockResolvedValueOnce(okResponse({}));
+  it('reads the policy, then issues DELETE and reports deletion', async () => {
+    fetchMock
+      .mockResolvedValueOnce(okResponse({ result: { id: 'rbac', raw: 'package rbac\n' } }))
+      .mockResolvedValueOnce(okResponse({}));
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
     const env = await callTool<{ deleted: boolean }>(server, 'opa_delete_policy', {
@@ -1096,6 +1114,10 @@ describe('opa_health', () => {
 });
 
 describe('service header redaction', () => {
+  beforeEach(() => {
+    routeConfig = false;
+  });
+
   // OPA drops the `credentials` block from GET /v1/config but returns
   // `headers` verbatim, and a header is the ordinary place to put an API key.
   const configDoc = {
@@ -1164,6 +1186,10 @@ describe('service header redaction', () => {
   });
 });
 describe('opa_status and opa_config', () => {
+  beforeEach(() => {
+    routeConfig = false;
+  });
+
   it('opa_status fetches /v1/config and returns the result under the status key', async () => {
     const configBody = {
       default_decision: '/system/main',
@@ -1220,5 +1246,170 @@ describe('opa_status and opa_config', () => {
     registerServerManagementTools(server, baseConfig);
     const env = await callTool(server, 'opa_config', {});
     expect(env.error?.code).toBe('OPA_AUTH_FAILED');
+  });
+});
+
+// ─── Protected namespaces ─────────────────────────────────────────────────
+
+describe('protected namespaces', () => {
+  const notFound = () => okResponse({ code: 'resource_not_found' }, { status: 404 });
+  const stored = (raw: string) => okResponse({ result: { id: 'p', raw } });
+  const authzElsewhere = () =>
+    configMock.mockImplementation(() =>
+      okResponse({ result: { default_authorization_decision: '/authz/allow' } }),
+    );
+  const setup = () => {
+    const server = makeServer();
+    registerServerManagementTools(server, baseConfig);
+    return server;
+  };
+
+  describe('opa_put_policy', () => {
+    it('does not replace a system policy stored under the id', async () => {
+      fetchMock.mockResolvedValueOnce(stored('package system.authz\n\ndefault allow := true\n'));
+      const env = await callTool(setup(), 'opa_put_policy', {
+        id: 'p',
+        source: 'package app\n\nx := 1\n',
+      });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toMatch(/stored under id `p` is in package `system`/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('replaces it with allowSystemPackage: true', async () => {
+      fetchMock
+        .mockResolvedValueOnce(stored('package system.authz\n\ndefault allow := true\n'))
+        .mockResolvedValueOnce(okResponse({}));
+      const env = await callTool(setup(), 'opa_put_policy', {
+        id: 'p',
+        source: 'package app\n\nx := 1\n',
+        allowSystemPackage: true,
+      });
+      expect(env.data).toEqual({ id: 'p', replaced: true });
+    });
+
+    it("refuses the package of the server's configured authorization decision", async () => {
+      authzElsewhere();
+      const env = await callTool(setup(), 'opa_put_policy', {
+        id: 'p',
+        source: 'package authz\n\ndefault allow := true\n',
+      });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toMatch(
+        /package `authz`.*default_authorization_decision \/authz\/allow/,
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('uploads any other package on that server', async () => {
+      authzElsewhere();
+      fetchMock.mockResolvedValueOnce(notFound()).mockResolvedValueOnce(okResponse({}));
+      const env = await callTool(setup(), 'opa_put_policy', {
+        id: 'p',
+        source: 'package app\n\nx := 1\n',
+      });
+      expect(env.ok).toBe(true);
+    });
+
+    it('knows only system when the configuration cannot be read', async () => {
+      configMock.mockImplementation(() => okResponse({ code: 'unauthorized' }, { status: 403 }));
+      fetchMock.mockResolvedValueOnce(notFound()).mockResolvedValueOnce(okResponse({}));
+      const env = await callTool(setup(), 'opa_put_policy', {
+        id: 'p',
+        source: 'package authz\n\nx := 1\n',
+      });
+      expect(env.ok).toBe(true);
+    });
+
+    it('does not read the configuration for a system package', async () => {
+      await callTool(setup(), 'opa_put_policy', { id: 'p', source: 'package system\n\nx := 1\n' });
+      expect(configMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('opa_delete_policy', () => {
+    it('does not delete a system policy', async () => {
+      fetchMock.mockResolvedValueOnce(stored('package system.authz\n\ndefault allow := true\n'));
+      const env = await callTool(setup(), 'opa_delete_policy', { id: 'p' });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toMatch(/stored under id `p` is in package `system`/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('deletes it with allowSystemPackage: true, without reading it first', async () => {
+      fetchMock.mockResolvedValueOnce(okResponse({}));
+      const env = await callTool(setup(), 'opa_delete_policy', {
+        id: 'p',
+        allowSystemPackage: true,
+      });
+      expect(env.data).toEqual({ id: 'p', deleted: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(lastFetchCall().init.method).toBe('DELETE');
+    });
+
+    it('says a missing policy is not found, from the read', async () => {
+      fetchMock.mockResolvedValueOnce(notFound());
+      const env = await callTool(setup(), 'opa_delete_policy', { id: 'p' });
+      expect(env.error?.code).toBe('POLICY_NOT_FOUND');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('data tools', () => {
+    it.each([
+      ['opa_put_data', { path: 'system/authz/tokens', value: ['agent'] }],
+      ['opa_put_data', { path: 'system.authz', value: {} }],
+      ['opa_put_data', { segments: ['system', 'authz'], value: {} }],
+      ['opa_delete_data', { path: 'system/authz' }],
+      ['opa_patch_data', { path: 'system', operations: [{ op: 'add', path: '/x', value: 1 }] }],
+      ['opa_patch_data', { operations: [{ op: 'add', path: '/system/authz/x', value: 1 }] }],
+      ['opa_patch_data', { operations: [{ op: 'replace', path: '', value: {} }] }],
+      [
+        'opa_patch_data',
+        {
+          operations: [
+            { op: 'add', path: '/app', value: 1 },
+            { op: 'remove', path: '/system' },
+          ],
+        },
+      ],
+    ])('%s refuses %j under system', async (tool, args) => {
+      const env = await callTool(setup(), tool, args);
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.hint).toMatch(/allowSystemData: true/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses the configured authorization decision's data too", async () => {
+      authzElsewhere();
+      const env = await callTool(setup(), 'opa_put_data', { path: 'authz/users', value: [] });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toMatch(/`authz`.*default_authorization_decision/);
+    });
+
+    it.each([
+      ['opa_put_data', { path: 'system/authz/tokens', value: ['agent'], allowSystemData: true }],
+      ['opa_delete_data', { path: 'system/authz', allowSystemData: true }],
+      [
+        'opa_patch_data',
+        { operations: [{ op: 'remove', path: '/system' }], allowSystemData: true },
+      ],
+    ])('%s writes with allowSystemData: true', async (tool, args) => {
+      fetchMock.mockResolvedValueOnce(okResponse({}));
+      const env = await callTool(setup(), tool, args);
+      expect(env.ok).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['opa_put_data', { path: 'systemd/x', value: 1 }],
+      ['opa_put_data', { segments: ['app', 'system'], value: 1 }],
+      ['opa_patch_data', { operations: [{ op: 'add', path: '/sys~1tem', value: 1 }] }],
+      ['opa_patch_data', { operations: [{ op: 'add', path: '/', value: 1 }] }],
+    ])('%s leaves %j alone', async (tool, args) => {
+      fetchMock.mockResolvedValueOnce(okResponse({}));
+      const env = await callTool(setup(), tool, args);
+      expect(env.ok).toBe(true);
+    });
   });
 });

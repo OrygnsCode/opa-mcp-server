@@ -10,6 +10,7 @@ import { OpaClient } from '../../lib/opa-client.js';
 import { err, ok } from '../../lib/errors.js';
 import { coerceJsonArg } from '../../lib/json-coerce.js';
 import { withToolEnvelope } from '../../lib/tool-helpers.js';
+import { protectedCheck, protectedRefusal, SYSTEM_ROOT, type ProtectedHit } from './_protected.js';
 import { mapOpaClientError, OPA_DATA_ROOT, parseOpaDataPath } from './_shared.js';
 
 export function registerDataTools(server: McpServer, config: Config): void {
@@ -83,6 +84,12 @@ export function registerDataTools(server: McpServer, config: Config): void {
             'Path as literal key segments, e.g. ["labels", "app.kubernetes.io/name"]. Use instead of `path` when a key contains a dot or a slash.',
           ),
         value: z.unknown().describe('JSON value to store at this path.'),
+        allowSystemData: z
+          .boolean()
+          .optional()
+          .describe(
+            "Write under data that configures the server itself: `system` and below, or the package of the server's configured authorization decision. Off by default: an authorization policy that reads this data decides who may call the API.",
+          ),
       },
       annotations: {
         readOnlyHint: false,
@@ -91,7 +98,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ path, segments, value }, { signal }) => {
+    async ({ path, segments, value, allowSystemData }, { signal }) => {
       return withToolEnvelope<{ path: string; segments: string[]; written: boolean }>(
         config,
         async () => {
@@ -104,6 +111,10 @@ export function registerDataTools(server: McpServer, config: Config): void {
           }
           const parsed = parseOpaDataPath(target);
           if (!parsed.ok) return parsed.error;
+          if (allowSystemData !== true) {
+            const hit = await protectedCheck(opa, signal)(parsed.segments[0]);
+            if (hit) return protectedRefusal('The data path', hit, 'allowSystemData');
+          }
           try {
             await opa.request({
               method: 'PUT',
@@ -149,6 +160,12 @@ export function registerDataTools(server: McpServer, config: Config): void {
           )
           .min(1)
           .describe('Array of JSON Patch operations.'),
+        allowSystemData: z
+          .boolean()
+          .optional()
+          .describe(
+            "Write under data that configures the server itself: `system` and below, or the package of the server's configured authorization decision. Off by default: an authorization policy that reads this data decides who may call the API.",
+          ),
       },
       annotations: {
         readOnlyHint: false,
@@ -157,7 +174,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ path, segments, operations }, { signal }) => {
+    async ({ path, segments, operations, allowSystemData }, { signal }) => {
       return withToolEnvelope<{ path: string; segments: string[]; patched: boolean }>(
         config,
         async () => {
@@ -173,6 +190,14 @@ export function registerDataTools(server: McpServer, config: Config): void {
             if (!parsed.ok) return parsed.error;
             apiPath = parsed.apiPath;
             addressed = parsed.segments;
+          }
+          if (allowSystemData !== true) {
+            const hit = await patchTouchesProtected(
+              addressed,
+              operations.map((op) => op.path),
+              protectedCheck(opa, signal),
+            );
+            if (hit) return protectedRefusal('The patch', hit, 'allowSystemData');
           }
           try {
             await opa.request({
@@ -214,6 +239,12 @@ export function registerDataTools(server: McpServer, config: Config): void {
           .describe(
             'Path as literal key segments, e.g. ["labels", "app.kubernetes.io/name"]. Use instead of `path` when a key contains a dot or a slash.',
           ),
+        allowSystemData: z
+          .boolean()
+          .optional()
+          .describe(
+            "Write under data that configures the server itself: `system` and below, or the package of the server's configured authorization decision. Off by default: an authorization policy that reads this data decides who may call the API.",
+          ),
       },
       annotations: {
         readOnlyHint: false,
@@ -222,7 +253,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ path, segments }, { signal }) => {
+    async ({ path, segments, allowSystemData }, { signal }) => {
       return withToolEnvelope<{ path: string; segments: string[]; deleted: boolean }>(
         config,
         async () => {
@@ -235,6 +266,10 @@ export function registerDataTools(server: McpServer, config: Config): void {
           }
           const parsed = parseOpaDataPath(target);
           if (!parsed.ok) return parsed.error;
+          if (allowSystemData !== true) {
+            const hit = await protectedCheck(opa, signal)(parsed.segments[0]);
+            if (hit) return protectedRefusal('The data path', hit, 'allowSystemData');
+          }
           try {
             await opa.request({
               method: 'DELETE',
@@ -253,4 +288,25 @@ export function registerDataTools(server: McpServer, config: Config): void {
       );
     },
   );
+}
+
+/**
+ * Does a JSON Patch reach a protected namespace? Addressed at a path, by that
+ * path's first key; at the root, by the first key of each operation's
+ * pointer, and an empty pointer replaces the whole document, protected parts
+ * included.
+ */
+async function patchTouchesProtected(
+  addressed: readonly string[],
+  pointers: readonly string[],
+  isProtected: (root: string | undefined) => Promise<ProtectedHit | undefined>,
+): Promise<ProtectedHit | undefined> {
+  if (addressed.length > 0) return isProtected(addressed[0]);
+  for (const pointer of pointers) {
+    if (pointer === '') return { root: SYSTEM_ROOT };
+    const first = pointer.split('/')[1]?.replace(/~1/g, '/').replace(/~0/g, '~');
+    const hit = await isProtected(first);
+    if (hit) return hit;
+  }
+  return undefined;
 }

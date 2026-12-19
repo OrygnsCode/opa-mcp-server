@@ -307,12 +307,18 @@ describe('policy lifecycle (list / get / put / delete)', () => {
     if (major > 1 || (major === 1 && (minor > 23 || (minor === 23 && patch >= 3)))) {
       // OPA 1.23.3 and later refuse it themselves (GHSA-vr2q-gvqr-8546).
       expect(forced.error?.code).toBe('INVALID_INPUT');
-      expect(forced.error?.message).toMatch(/package is protected/);
+      expect(forced.error?.message).toMatch(/in a protected package/);
     } else {
       // An older OPA stores it; this server runs without --authorization, so
-      // it decides nothing. Take it out again.
+      // it decides nothing. Once stored, it is neither replaced by an upload
+      // under its id nor deleted, unless asked.
       expect(forced.ok).toBe(true);
-      expect((await call('opa_delete_policy', { id })).ok).toBe(true);
+      const over = await call('opa_put_policy', { id, source: 'package app\n\nx := 1\n' });
+      expect(over.error?.code).toBe('INVALID_INPUT');
+      expect(over.error?.message).toMatch(/stored under id/);
+      const del = await call('opa_delete_policy', { id });
+      expect(del.error?.code).toBe('INVALID_INPUT');
+      expect((await call('opa_delete_policy', { id, allowSystemPackage: true })).ok).toBe(true);
     }
     expect((await call('opa_health', {})).ok).toBe(true);
   });

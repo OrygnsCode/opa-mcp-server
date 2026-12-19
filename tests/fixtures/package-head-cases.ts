@@ -23,4 +23,12 @@ export const PACKAGE_HEAD_CASES: Array<[string, string, string | undefined]> = [
   ['no package', 'x := 1\n', undefined],
   ['a package after an import', 'import rego.v1\npackage system\n', undefined],
   ['packages, not package', 'packages system\nx := 1\n', undefined],
+  ['a Unicode digit in the name', 'package system\u0661\nx := 1\n', 'system\u0661'],
+  ['a letter from another script first', 'package \u0455ystem\nx := 1\n', undefined],
+  ['a letter outside ASCII later', 'package syst\u00E9m\nx := 1\n', undefined],
+  ['a fullwidth digit in the name', 'package system\uFF11\nx := 1\n', 'system\uFF11'],
+  ['an underscore first', 'package _system\nx := 1\n', '_system'],
+  ['a no-break space first', '\u00A0package system\nx := 1\n', undefined],
+  ['a vertical tab after package', 'package\vsystem\nx := 1\n', undefined],
+  ['a comment between package and the name', 'package # c\nsystem.authz\nx := 1\n', 'system'],
 ];

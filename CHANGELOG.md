@@ -34,10 +34,16 @@ not part of the public surface and may change in minor releases.
   copy of OPA from the npm package. Docker Scout found 8 critical and 105 high
   in the 0.12.0 image, and 1 high in a build of this one (zod 3,
   GHSA-mrhx-c7xc-m3w5).
-- `opa_put_policy` refuses a policy in package `system` or below unless
-  `allowSystemPackage` is true. OPA before 1.23.3 lets a Policy API client
-  replace `data.system.authz`, the policy that decides who may call the
-  server, this way (GHSA-vr2q-gvqr-8546).
+- The policy and data tools leave alone what configures the OPA server
+  itself: package and data `system` and below, and the package of the
+  server's configured authorization decision. `opa_put_policy` neither
+  uploads such a policy nor replaces one stored under the id, and
+  `opa_delete_policy` does not delete one, unless `allowSystemPackage` is
+  true; `opa_put_data`, `opa_patch_data` and `opa_delete_data` need
+  `allowSystemData`. OPA before 1.23.3 lets a Policy API client replace or
+  delete the policy that decides who may call the server
+  (GHSA-vr2q-gvqr-8546), and no OPA protects the data under it, so a tool
+  call could lock every client out or let every request through.
 
 ### Fixed
 

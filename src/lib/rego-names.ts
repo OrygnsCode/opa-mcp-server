@@ -154,19 +154,48 @@ export function ruleRefName(
   return { name, keyed: false };
 }
 
-/** Whitespace and comments, which Rego allows before and inside a package statement. */
-const SKIPPABLE = /^(?:\s|#[^\n]*)+/;
+/** Rego's whitespace: exactly these four (OPA's scanner, ast/internal/scanner). */
+const REGO_SPACE = new Set([' ', '\t', '\r', '\n']);
+
+/** The index after any whitespace and `#` comments from `i`. */
+function skipSpace(source: string, i: number): number {
+  for (;;) {
+    while (i < source.length && REGO_SPACE.has(source[i]!)) i++;
+    if (source[i] !== '#') return i;
+    const end = source.indexOf('\n', i);
+    if (end === -1) return source.length;
+    i = end + 1;
+  }
+}
+
+/**
+ * A Rego identifier as OPA 1.23 scans one: an ASCII letter or `_`, then ASCII
+ * letters, `_` and digits, where a digit may be any Unicode decimal digit. Any
+ * other letter outside ASCII is an error.
+ */
+const IDENTIFIER = /[A-Za-z_][A-Za-z_\p{Nd}]*/uy;
+const IDENTIFIER_CHAR = /[A-Za-z_\p{Nd}]/uy;
+const LETTER = /\p{L}/uy;
 
 /**
  * The first name of the package a Rego module declares, without the `data`
  * root: `system` for `package system.authz` and for `package system["authz"]`.
- * Read the way OPA reads it: a byte order mark, comments and line breaks may
- * come before the name. Undefined when the source does not start with a
- * package statement, which OPA then rejects itself.
+ * Read the way OPA reads it: a byte order mark at the start, then whitespace
+ * (space, tab, CR, LF) and comments may come before the name. Undefined when
+ * the source does not start with a package statement, which OPA then rejects
+ * itself. Scans without backtracking, so input of any size is fine.
  */
 export function packageHead(source: string): string | undefined {
-  let rest = source.replace(/^\uFEFF/, '').replace(SKIPPABLE, '');
-  if (!/^package(?![A-Za-z0-9_])/.test(rest)) return undefined;
-  rest = rest.slice('package'.length).replace(SKIPPABLE, '');
-  return /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest)?.[0];
+  let i = skipSpace(source, source.startsWith('\uFEFF') ? 1 : 0);
+  if (!source.startsWith('package', i)) return undefined;
+  i += 'package'.length;
+  // `packages` is another word.
+  IDENTIFIER_CHAR.lastIndex = i;
+  if (IDENTIFIER_CHAR.test(source)) return undefined;
+  IDENTIFIER.lastIndex = skipSpace(source, i);
+  const name = IDENTIFIER.exec(source)?.[0];
+  if (name === undefined) return undefined;
+  // A letter outside ASCII right after the name is one OPA rejects.
+  LETTER.lastIndex = IDENTIFIER.lastIndex;
+  return LETTER.test(source) ? undefined : name;
 }

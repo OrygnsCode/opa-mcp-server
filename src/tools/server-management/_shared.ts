@@ -190,15 +190,24 @@ export function mapOpaClientError(
  * packages, `system` and below by default (GHSA-vr2q-gvqr-8546), with an HTTP
  * 400 that read as an unknown error.
  */
-export function protectedPackageFailure(e: unknown): ToolEnvelope<never> | undefined {
+export function protectedPackageFailure(
+  e: unknown,
+  request: 'put' | 'stored',
+): ToolEnvelope<never> | undefined {
   if (!(e instanceof OpaHttpError) || e.status !== 400) return undefined;
   const message = (e.body as { message?: unknown } | undefined)?.message;
   if (typeof message !== 'string' || !/protected packages/i.test(message)) return undefined;
+  const which =
+    request === 'put'
+      ? 'the policy, or the one already stored under this id, is'
+      : 'the policy stored under this id is';
   return err(
     'INVALID_INPUT',
-    'The OPA server refuses Policy API access to this policy: its package is protected (`system` and below by default).',
+    `The OPA server refuses Policy API access here: ${which} in a protected package (\`system\` and below by default).`,
     {
-      hint: 'Policies in protected packages configure the server itself, such as data.system.authz, which decides who may call its API. Load them at startup from files or a bundle, or change server.apis.policy.protected_packages and allowed_packages in the server configuration.',
+      hint:
+        'Policies in protected packages configure the server itself, such as data.system.authz, which decides who may call its API. Load them at startup from files or a bundle, or change server.apis.policy.protected_packages and allowed_packages in the server configuration.' +
+        (request === 'put' ? ' To upload a policy of your own, use another id.' : ''),
       details: { status: e.status, body: e.body },
     },
   );
