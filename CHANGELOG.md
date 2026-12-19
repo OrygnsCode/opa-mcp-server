@@ -44,18 +44,48 @@ not part of the public surface and may change in minor releases.
   `allowSystemData`. OPA before 1.23.3 lets a Policy API client replace or
   delete the policy that decides who may call the server
   (GHSA-vr2q-gvqr-8546), and no OPA protects the data under it, so a tool
-  call could lock every client out or let every request through.
+  call could lock every client out or let every request through. Only these
+  five tools check; a policy evaluated with `http.send` can still reach the
+  server at `OPA_URL`.
+- `conftest_pull` could bring files from elsewhere on the machine into an
+  allowed folder: conftest unpacks a local archive given as the source, or
+  named by an HTTP server's `X-Terraform-Get` answer for a URL ending in `/`,
+  clones a local repository given with `git::`, links a local folder, and
+  prints a value read from a local `checksum=file:` source when the checksum
+  does not match. Those sources are now refused before conftest runs, and git
+  runs with its network transports only, which also covers submodules.
+- `conftest_pull` could write a source's `.git`, `.claude` or `.codex` folder
+  into an allowed folder, where git or an agent then runs the hook,
+  `core.fsmonitor` command or MCP server it holds, and a `//subfolder`
+  pull deleted everything in the target first, a repository included, even
+  when the target was an allowed folder itself. The pull now
+  lands in a staging folder first: links are refused, version-control and
+  agent settings folders are left out (`leftOut` lists them), and a target
+  that is an allowed folder, holds one, holds a repository or is a link is
+  refused, as is one holding a link, anything but files and folders, or the
+  server's working folder. `rego_format_write`, `rego_fix`,
+  `opa_bundle_build` and `opa_bundle_sign` refuse such write targets too,
+  along with any folder that is a git folder by its content (a bare
+  repository, the `.bare` of a worktree layout) and the hooks folder a
+  repository's `core.hooksPath` names; a `dryRun` may still look. A pull
+  that brings no files leaves the folder as it was, and a download or old
+  folder that cannot be deleted afterwards is reported with its location.
 
 ### Fixed
 
 - In Codex, file tools work without `OPA_MCP_ALLOWED_PATHS`: they use the
   folder Codex started the server in. Codex shares no MCP roots, so every file
   tool returned `PATH_NOT_ALLOWED` there. `mcp_server_info` reports this as
-  `client-cwd`. The folder is used only inside a git repository, and not
-  when it is a home folder or above one, the top of a drive or mounted
-  volume, a system or program folder, a plugin's folder, inside Codex's own
-  folder or this server's install, or in a container; `allowedPathsNote`
-  then says why.
+  `client-cwd`. The folder is used only inside a git repository whose top
+  is not a home folder, a drive or a mounted volume, nor inside an agent's
+  settings unless it is a worktree; and not when it is a home folder or
+  above one, the top of a drive or mounted volume, a system or program
+  folder, a plugin's folder, inside the repository's `.git` or an agent's
+  settings, inside Codex's own folder (its `worktrees` excepted) or this
+  server's install, or in a container. The rules hold for any spelling of
+  the folder, a network path back to this machine included, and for a WSL
+  distribution's folders opened from Windows; `allowedPathsNote` says why a
+  folder is not used.
 - `rego_fix` works with Regal 0.45.0, whose `regal fix` panics when the
   project has no Regal configuration.
 - OPA 1.23.3 refuses `system` packages through the Policy API by default,
@@ -64,6 +94,21 @@ not part of the public surface and may change in minor releases.
 - Conftest results that list their passing rules, as Conftest 1.0 plans, are
   counted. Read as zero, every passing run looked like one that evaluated no
   rule.
+- `conftest_pull` with GitHub shorthand keeps a ref that holds a slash:
+  conftest read `github.com/org/repo?ref=feature/policies` as the ref
+  `feature` and a subfolder `policies`.
+- `rego_capabilities` with `builtins` and no `version` returns the records
+  from the installed OPA instead of the list of version names.
+- A quoted entry in `OPA_MCP_ALLOWED_PATHS` (`"C:\My Policies"`) is read
+  without its quotes, and a comma or semicolon inside the quotes belongs to
+  the path; an entry that is still not an absolute path is named in the
+  startup error.
+- With no allowed folders, the error says whether the client shares none or
+  `OPA_MCP_NO_CLIENT_ROOTS` is set, instead of blaming an empty
+  `OPA_MCP_ALLOWED_PATHS`. The `OUTPUT_TOO_LARGE` hint says what to narrow
+  instead of pointing at an `--explain` flag most tools do not take.
+- The `--help` header box fits two-digit version numbers, and the startup
+  line names the conftest binary.
 
 ### Changed
 

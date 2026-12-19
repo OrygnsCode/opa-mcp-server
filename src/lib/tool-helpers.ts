@@ -65,7 +65,7 @@ export function mapSubprocessFailure(
       'OUTPUT_TOO_LARGE',
       `${binary} produced more output than the capture limit (OPA_MCP_MAX_SUBPROCESS_BYTES) allows, and was stopped.`,
       {
-        hint: 'Narrow the query, or drop `--explain full` in favour of a shallower explanation. Trace output grows with the square of the data iterated, so a comprehension over a large collection produces hundreds of megabytes from a small policy.',
+        hint: 'Narrow the query, input or data. A trace (the explain tools, rego_test with explain) grows with the square of the data iterated, so a comprehension over a large collection produces hundreds of megabytes from a small policy; evaluate without a trace to get the result, or raise OPA_MCP_MAX_SUBPROCESS_BYTES if a run is meant to be that large.',
         details: { durationMs: result.durationMs },
       },
     );

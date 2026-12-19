@@ -234,13 +234,19 @@ Codex does not share MCP roots. It starts the server in the folder you
 opened, and the file tools use that folder when it is inside a git
 repository, as Codex expects a project to be, and is not a home folder or
 above one, the top of a drive or mounted volume, a system or program
-folder, a plugin's folder, inside Codex's own folder or this server's
-install, or in a container. `mcp_server_info` says which folder is used,
-or why none is. For other folders, set `OPA_MCP_ALLOWED_PATHS` to absolute
-paths in an `env` table under the server. Codex asks before every call to
-a tool that is not marked read-only;
-`default_tools_approval_mode = "approve"` under the server turns that off
-for this server.
+folder, a plugin's folder, inside the repository's `.git` or an agent's
+or editor's settings, inside Codex's own folder (its `worktrees` excepted)
+or this server's install, or in a container. These hold under any
+spelling of the folder, a network path back to this machine included, and
+for a WSL distribution's folders opened from Windows. A repository whose top
+is a home folder (a dotfiles repository), a drive or a mounted volume does
+not count, and nor does one kept inside an agent's settings folder, other
+than a worktree. `mcp_server_info` says which folder is used, or why none
+is. For other folders, set
+`OPA_MCP_ALLOWED_PATHS` to absolute paths in an `env` table under the
+server. Codex asks before every call to a tool that is not marked
+read-only; `default_tools_approval_mode = "approve"` under the server turns
+that off for this server.
 
 ### Cursor
 
@@ -520,12 +526,12 @@ YAML/JSON/HCL/TOML/INI against Rego policies using
 [conftest](https://www.conftest.dev/). Requires `conftest` on `PATH` or
 `CONFTEST_BINARY` set; all four tools return `CONFTEST_NOT_FOUND` otherwise.
 
-| Tool              | What it does                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `conftest_test`   | Evaluate config files or an inline document against Rego policies with `conftest test`. Per-file, per-namespace results with arrays always present, and a summary that counts files by name. Parser names are a closed set. A run that evaluated no rule (wrong `namespace`, or no `deny`/`violation`/`warn` rules) is reported as `passed: false` with `nothingEvaluated: true`, where conftest itself exits 0. |
-| `conftest_verify` | Run the `test_*` rules in a conftest policy directory with `conftest verify`. Reports per-rule results and `NO_TESTS_FOUND` when there are none.                                                                                                                                                                                                                                                                 |
-| `conftest_pull`   | Pull a policy bundle from an OCI registry or Git repo into a local directory with `conftest pull`. The target directory need not exist; conftest creates it, and empties it first, so do not point it at one holding anything else. Omitting `policy` uses the conftest default, which must itself sit inside an allowed root.                                                                                   |
-| `conftest_push`   | Package a local policy directory as an OCI artifact and push to a registry with `conftest push`. Registry credentials come from the host environment (`docker login`, ORAS keychain, etc.) -- credentials are never passed through tools.                                                                                                                                                                        |
+| Tool              | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `conftest_test`   | Evaluate config files or an inline document against Rego policies with `conftest test`. Per-file, per-namespace results with arrays always present, and a summary that counts files by name. Parser names are a closed set. A run that evaluated no rule (wrong `namespace`, or no `deny`/`violation`/`warn` rules) is reported as `passed: false` with `nothingEvaluated: true`, where conftest itself exits 0.                                                                                                                                                                                                                                       |
+| `conftest_verify` | Run the `test_*` rules in a conftest policy directory with `conftest verify`. Reports per-rule results and `NO_TESTS_FOUND` when there are none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `conftest_pull`   | Pull a policy bundle from an OCI registry, a Git host or an HTTPS archive into a local directory with `conftest pull`. The directory need not exist; its contents are replaced by the pull, so do not point it at one holding anything else. It may not be an allowed folder or hold one, hold the server's working folder, a repository, a folder git or an agent runs, a link, or anything but files and folders. Omitting `policy` uses the conftest default, which must itself sit inside an allowed root. Sources on this machine are refused, and version-control and agent settings folders in the source are left out and listed in `leftOut`. |
+| `conftest_push`   | Package a local policy directory as an OCI artifact and push to a registry with `conftest push`. Registry credentials come from the host environment (`docker login`, ORAS keychain, etc.) -- credentials are never passed through tools.                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 #### Featured: `conftest_test` with inline config
 
@@ -712,7 +718,8 @@ be exposed on the network.
   client shares as MCP roots (for Codex, which shares none, the folder it
   started the server in, when that is inside a git repository and not a
   home, system, program, plugin or Codex folder, the top of a drive or
-  volume, this server's install, or in a container). With neither, file
+  volume, inside `.git` or an agent's settings, this server's install, or
+  in a container, by any spelling of the path). With neither, file
   tools return `PATH_NOT_ALLOWED`. If the client's roots cannot be read,
   file tools are disabled rather than left on the previous list. A folder
   is refused when a link anywhere inside it leads outside those folders,
@@ -720,6 +727,41 @@ be exposed on the network.
   on Windows a path whose parts end in a dot or a space, or name a data
   stream, is refused because Windows opens something other than the path
   checked.
+- **Write tools stay out of folders that other programs run.**
+  `rego_format_write`, `rego_fix`, `opa_bundle_build` (its output),
+  `opa_bundle_sign` and `conftest_pull` refuse a target inside `.git`,
+  `.husky`, `.githooks` or another version-control folder, any folder that
+  is a git folder by its content (a bare repository, the `.bare` of a
+  worktree layout), the hooks folder a repository's `core.hooksPath` names,
+  or an AI agent's or editor's settings (`.claude`, `.codex`, `.agents`,
+  `.cursor`, `.vscode`, `.mcp.json` and similar), since git and agents run
+  the hooks and MCP servers they find there. Reading those paths is allowed,
+  so conftest can still check them, and so is a `dryRun` of
+  `rego_format_write` or `rego_fix`.
+  All path checks look at the filesystem when the call is made: a link
+  swapped in between the check and the moment a tool opens the path is not
+  caught.
+- **`conftest_pull` fetches from the network only.** A local path, a
+  `file://` or `git::` source on the machine, an HTTP URL ending in `/`
+  (whose server can name another source, a local one included) and
+  `checksum=file:` are refused before conftest runs, and git runs with its
+  network transports only, which covers submodules. The pull lands in a
+  staging folder; links in it are refused, version-control and agent
+  settings folders are left out, and only then does it replace the target.
+  A pull that brings no files leaves the target as it was, and a staging or
+  old folder that cannot be removed afterwards is reported, not left quietly
+  in place.
+- **The OPA server's own configuration is guarded, within limits.**
+  `opa_put_policy`, `opa_delete_policy`, `opa_put_data`, `opa_patch_data`
+  and `opa_delete_data` refuse `system`, and the first package of the
+  configured authorization decision when the server's Config API can be
+  read, unless `allowSystemPackage` or `allowSystemData` is set. Only these
+  five tools check: a policy run by `rego_eval` or another evaluating tool
+  can still call the server at `OPA_URL` with `http.send`, and data the
+  authorization policy reads from another package stays writable.
+  `opa_put_policy` reads the stored policy before replacing it, and
+  `opa_delete_policy` before deleting it unless `allowSystemPackage` is
+  set, so they need read access to the Policy API as well.
 - **Conftest policies cannot read files by name.** conftest's
   `parse_config_file` and `parse_combined_config_files` read a file named
   relative to the policy, and `..` reaches any file on the drive, so a policy

@@ -25,23 +25,29 @@ export function defaultPolicyPath(): string | undefined {
   }
 }
 
-const NO_WORKING_DIRECTORY = err(
-  'PATH_NOT_FOUND',
-  "No policy was given, and the server's working directory no longer exists.",
-  { hint: 'Pass `policy` with a policy directory inside the allowed roots, or `inlinePolicy`.' },
-);
-
 /**
  * The default policy directory, validated, or the error to return. `mustExist`
- * is for the tools that read it; conftest_pull creates it.
+ * is for the tools that read it; conftest_pull creates it and writes there.
+ * `inline` says whether the tool also takes `inlinePolicy`, for the hints.
  */
 export function defaultPolicyDir(
   config: Config,
-  options: { mustExist?: boolean; write?: boolean } = {},
+  options: { mustExist?: boolean; write?: boolean; inline?: boolean } = {},
 ): { ok: true; path: string } | { ok: false; error: ToolEnvelope<never> } {
+  const { inline = false, ...pathOptions } = options;
+  const passPolicy = `Pass \`policy\` with a policy directory inside the allowed roots${inline ? ', or `inlinePolicy`' : ''}.`;
   const DEFAULT_POLICY_DIR = defaultPolicyPath();
-  if (DEFAULT_POLICY_DIR === undefined) return { ok: false, error: NO_WORKING_DIRECTORY };
-  const v = validatePaths([DEFAULT_POLICY_DIR], config, options);
+  if (DEFAULT_POLICY_DIR === undefined) {
+    return {
+      ok: false,
+      error: err(
+        'PATH_NOT_FOUND',
+        "No policy was given, and the server's working directory no longer exists.",
+        { hint: passPolicy },
+      ),
+    };
+  }
+  const v = validatePaths([DEFAULT_POLICY_DIR], config, pathOptions);
   if (v.ok) return { ok: true, path: v.resolved[0]! };
   const code = v.error.error?.code;
   if (code === 'PATH_NOT_FOUND') {
@@ -51,11 +57,16 @@ export function defaultPolicyDir(
         'PATH_NOT_FOUND',
         `No policy was given, and ${DEFAULT_POLICY_DIR} does not exist.`,
         {
-          hint: 'Pass `policy` with a policy directory inside the allowed roots, or `inlinePolicy`.',
+          hint: passPolicy,
           details: { defaultPolicyDir: DEFAULT_POLICY_DIR },
         },
       ),
     };
+  }
+  // A refusal for another reason (no allowed folders at all, a protected
+  // folder) says so itself.
+  if (!/outside allowed roots/.test(v.error.error?.message ?? '')) {
+    return v;
   }
   return {
     ok: false,

@@ -1601,6 +1601,16 @@ describe('conftest_pull', () => {
     },
   );
 
+  it('says why the implicit default is refused when it sits in a settings folder', async () => {
+    const inside = join(work, '.claude');
+    await mkdir(inside, { recursive: true });
+    vi.spyOn(process, 'cwd').mockReturnValue(inside);
+    const env = await pull({ url: testUrl });
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/does not write inside \.claude/);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
   it('refuses the implicit default when it falls outside the allowed roots', async () => {
     // Omitting `policy` meant conftest's own default, resolved against the
     // working directory of the server, and the tool ran without checking it.
@@ -1826,5 +1836,25 @@ describe('conftest_push', () => {
     const env = await callTool(server, 'conftest_push', { repository, policy: policyDir });
 
     expect(env.error?.code).toBe('CANCELLED');
+  });
+});
+
+describe('the default policy folder, when it is missing', () => {
+  it('suggests inlinePolicy only to conftest_test, the tool that takes it', async () => {
+    const empty = await mkdtemp(join(tmpdir(), 'orygn-no-policy-'));
+    try {
+      vi.spyOn(process, 'cwd').mockReturnValue(empty);
+      const server = makeServer();
+      registerConftestTools(server, { ...baseConfig, allowedPaths: [empty, fixturesDir] });
+      const test = await callTool(server, 'conftest_test', { files: [passingConfig] });
+      expect(test.error?.code).toBe('PATH_NOT_FOUND');
+      expect(test.error?.hint).toMatch(/inlinePolicy/);
+      const verify = await callTool(server, 'conftest_verify', {});
+      expect(verify.error?.code).toBe('PATH_NOT_FOUND');
+      expect(verify.error?.hint).not.toMatch(/inlinePolicy/);
+      expect(mockRun).not.toHaveBeenCalled();
+    } finally {
+      await rm(empty, { recursive: true, force: true });
+    }
   });
 });

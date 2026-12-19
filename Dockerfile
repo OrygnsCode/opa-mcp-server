@@ -25,6 +25,7 @@ COPY package.json package-lock.json* ./
 RUN npm install --no-audit --no-fund --loglevel=error
 
 COPY tsconfig.json tsconfig.build.json ./
+COPY scripts/prune-dist.mjs ./scripts/
 COPY src ./src
 RUN npm run build
 

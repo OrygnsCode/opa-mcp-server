@@ -12,7 +12,7 @@
  * tagging a release; CI runs it in the release workflow.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -118,6 +118,15 @@ describe('built dist/ tree', () => {
     for (const rel of expected) {
       expect(existsSync(join(REPO_ROOT, 'dist', rel)), `missing dist/${rel}`).toBe(true);
     }
+  });
+
+  it('holds no output for a module that is gone from src', () => {
+    // tsc never deletes; the build prunes what it would otherwise pack.
+    const orphans = (readdirSync(join(REPO_ROOT, 'dist'), { recursive: true }) as string[])
+      .map((f) => f.replace(/\\/g, '/'))
+      .filter((f) => f.endsWith('.js'))
+      .filter((f) => !existsSync(join(REPO_ROOT, 'src', f.replace(/\.js$/, '.ts'))));
+    expect(orphans).toEqual([]);
   });
 
   it('emits .d.ts declaration files for the public surface', () => {

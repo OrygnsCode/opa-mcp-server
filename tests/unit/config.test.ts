@@ -152,6 +152,67 @@ describe('loadConfig — OPA_MCP_ALLOWED_PATHS parsing', () => {
     expect(loadConfig().allowedPaths).toEqual(['/a', '/b', '/c']);
   });
 
+  it('takes the quotes off an entry copied with them', () => {
+    const spaced = process.platform === 'win32' ? 'C:\\My Policies' : '/my policies';
+    process.env['OPA_MCP_ALLOWED_PATHS'] = `"${spaced}", '/b' ,"/c d"`;
+    expect(loadConfig().allowedPaths).toEqual([spaced, '/b', '/c d']);
+  });
+
+  it('takes off quotes added twice over', () => {
+    process.env['OPA_MCP_ALLOWED_PATHS'] = `"'/a'",'"/b"'`;
+    expect(loadConfig().allowedPaths).toEqual(['/a', '/b']);
+  });
+
+  it('names an entry whose quotes do not pair up', () => {
+    process.env['OPA_MCP_ALLOWED_PATHS'] = `"/a',/b`;
+    vi.spyOn(process, 'exit').mockImplementation(((_code?: number) => {
+      throw new Error('process.exit called');
+    }) as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => loadConfig()).toThrow('process.exit called');
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('its quotes do not pair up'));
+  });
+
+  it('keeps a separator inside quotes as part of the path', () => {
+    const named = process.platform === 'win32' ? 'C:\\Smith, John\\pol' : '/smith, john/pol';
+    process.env['OPA_MCP_ALLOWED_PATHS'] = `"${named}";/b`;
+    expect(loadConfig().allowedPaths).toEqual([named, '/b']);
+  });
+
+  it('reads an apostrophe inside a name as a letter', () => {
+    process.env['OPA_MCP_ALLOWED_PATHS'] = "/home/o'brien/p,/b";
+    expect(loadConfig().allowedPaths).toEqual(["/home/o'brien/p", '/b']);
+  });
+
+  it('does not blame quotes for a relative entry with an apostrophe inside', () => {
+    process.env['OPA_MCP_ALLOWED_PATHS'] = "rel/o'b";
+    vi.spyOn(process, 'exit').mockImplementation(((_code?: number) => {
+      throw new Error('process.exit called');
+    }) as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => loadConfig()).toThrow('process.exit called');
+    const printed = errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(printed).toContain(`"rel/o'b" must be an absolute path`);
+    expect(printed).not.toContain('quotes');
+  });
+
+  it('names a relative entry in the list', () => {
+    process.env['OPA_MCP_ALLOWED_PATHS'] = `${process.platform === 'win32' ? 'C:/a' : '/a'},rel/b`;
+    vi.spyOn(process, 'exit').mockImplementation(((_code?: number) => {
+      throw new Error('process.exit called');
+    }) as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => loadConfig()).toThrow('process.exit called');
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"rel/b" must be an absolute path'),
+    );
+  });
+
+  it('drops an entry that is only a pair of quotes', () => {
+    process.env['OPA_MCP_ALLOWED_PATHS'] = `"",/a`;
+    expect(loadConfig().allowedPaths).toEqual(['/a']);
+  });
+
   it('drops empty entries from trailing or doubled separators', () => {
     process.env['OPA_MCP_ALLOWED_PATHS'] = '/a,,/b,';
     expect(loadConfig().allowedPaths).toEqual(['/a', '/b']);
