@@ -192,8 +192,10 @@ describe('Codex over stdio: no roots, started in the workspace', () => {
     );
     expect(info.data?.allowedPathsSource).toBe('client-cwd');
     // The working directory is the real location, which on macOS differs from
-    // the temp path through /var.
-    expect(info.data?.allowedPaths?.map((p) => realpathSync.native(p))).toEqual([
+    // the temp path through /var. Where it was started under another spelling
+    // (a CI runner's 8.3 temp folder) that spelling is listed too, for the
+    // same folder.
+    expect([...new Set(info.data?.allowedPaths?.map((p) => realpathSync.native(p)))]).toEqual([
       realpathSync.native(shared),
     ]);
   });
