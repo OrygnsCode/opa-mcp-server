@@ -31,8 +31,8 @@ RUN npm prune --omit=dev
 # Pinned versions. Bumped via Dependabot or manual PR.
 FROM alpine:3.24 AS binaries
 
-ARG OPA_VERSION=1.23.0
-ARG REGAL_VERSION=0.43.0
+ARG OPA_VERSION=1.23.3
+ARG REGAL_VERSION=0.45.0
 ARG CONFTEST_VERSION=0.71.1
 ARG TARGETARCH
 
@@ -45,9 +45,9 @@ RUN apk add --no-cache curl ca-certificates
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) OPA_ASSET="opa_linux_amd64"; \
-             OPA_SHA256="e017efe78c61f66c2a242b8493ddad9a94dd704d839cb806a857d7cdfed41ee5" ;; \
+             OPA_SHA256="c6baaefd4d426a92ec01dad00aa0602c5c7feada316d6d0939b1222adfeda022" ;; \
       arm64) OPA_ASSET="opa_linux_arm64"; \
-             OPA_SHA256="ece9528770475698999b38b8372182e5d93e8d64b718a3e95afb87fc81ecd8a6" ;; \
+             OPA_SHA256="8b9501c680ffe9dc083fc396a530ae7e6992e57c99b09ef50b52a14ce95dffec" ;; \
       *) echo "Unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o /usr/local/bin/opa \
@@ -60,9 +60,9 @@ RUN set -eux; \
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) REGAL_ASSET="regal_Linux_x86_64"; \
-             REGAL_SHA256="5e7d030064e307d54e6ffa3d85b8d9052d3d40b7afa10262c86c886f8a76559d" ;; \
+             REGAL_SHA256="1fcefefe6d0e038dfa129914d96a7e3b3341b149c7d33a964b6db4bf1e8ef732" ;; \
       arm64) REGAL_ASSET="regal_Linux_arm64"; \
-             REGAL_SHA256="d4fd44a191d5b12a5ab980f56d7eddfed0718129c43d1ede5e8dbc9d217fdcb8" ;; \
+             REGAL_SHA256="329e515b2f3d9a12ae708224bfb109e679c1edbc0d91f2f95c763a7df111a549" ;; \
       *) echo "Unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o /usr/local/bin/regal \

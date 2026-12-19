@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Config } from '../../../src/config.js';
@@ -238,6 +241,115 @@ describe('RegalCli', () => {
 
     it('throws when paths is empty', async () => {
       await expect(regal.fix({ paths: [] })).rejects.toThrow(/at least one path/);
+    });
+
+    describe('Regal 0.45.0 panicking without a configuration', () => {
+      // What regal 0.45.0 prints, abridged, when no Regal configuration is found.
+      const panicked = {
+        ...okSpawn,
+        exitCode: 2,
+        stderr:
+          'panic: runtime error: invalid memory address or nil pointer dereference\n' +
+          '[signal 0xc0000005 code=0x0 addr=0x48 pc=0x7ff68360b34e]\n\n' +
+          'goroutine 1 [running]:\n' +
+          'github.com/open-policy-agent/regal/cmd.fix({0x2b9d478921c0, 0x1, 0x4}, 0x2b9d47ba46c0)\n' +
+          '\t/home/runner/work/regal/regal/cmd/fix.go:176 +0x128e\n',
+      };
+
+      it('runs again with an empty configuration and returns that run', async () => {
+        let configPath = '';
+        let configText = '';
+        const fixed = { ...okSpawn, stdout: '1 fix to apply:\n' };
+        mockRun.mockResolvedValueOnce(panicked).mockImplementationOnce((_bin, opts) => {
+          const i = opts.args.indexOf('--config-file');
+          configPath = opts.args[i + 1]!;
+          configText = readFileSync(configPath, 'utf8');
+          return Promise.resolve(fixed);
+        });
+
+        const result = await regal.fix({
+          paths: ['/abs/policy.rego'],
+          dryRun: true,
+          disable: ['opa-fmt'],
+        });
+
+        expect(result).toBe(fixed);
+        expect(mockRun).toHaveBeenCalledTimes(2);
+        const [first, second] = [mockRun.mock.calls[0]![1], mockRun.mock.calls[1]![1]];
+        expect(first.args).not.toContain('--config-file');
+        // The same run otherwise, in the same directory.
+        expect(second.args.filter((a) => a !== '--config-file' && a !== configPath)).toEqual(
+          first.args,
+        );
+        expect(second.cwd).toBe(first.cwd);
+        expect(second.args[second.args.length - 1]).toBe('/abs/policy.rego');
+        // Alone in its own directory, which Regal searches for manifests.
+        expect(basename(configPath)).toBe('config.yaml');
+        expect(basename(dirname(configPath))).toMatch(/^orygn-regal-config-/);
+        expect(configText).toBe('rules: {}\n');
+        // Removed once the run is over.
+        expect(existsSync(dirname(configPath))).toBe(false);
+      });
+
+      it('removes the empty configuration when the second run throws', async () => {
+        let configPath = '';
+        mockRun.mockResolvedValueOnce(panicked).mockImplementationOnce((_bin, opts) => {
+          configPath = opts.args[opts.args.indexOf('--config-file') + 1]!;
+          return Promise.reject(new Error('spawn failed'));
+        });
+        await expect(regal.fix({ paths: ['/abs/policy.rego'] })).rejects.toThrow(/spawn failed/);
+        expect(configPath).not.toBe('');
+        expect(existsSync(dirname(configPath))).toBe(false);
+      });
+
+      it('keeps --force on both runs when it is sent', async () => {
+        mockRun
+          .mockResolvedValueOnce({ ...okSpawn, stdout: 'Version: 0.40.0\n' })
+          .mockResolvedValueOnce(panicked)
+          .mockResolvedValueOnce(okSpawn);
+        await regal.fix({ paths: ['/abs/policy.rego'], force: true });
+        // The version is read once.
+        expect(mockRun).toHaveBeenCalledTimes(3);
+        expect(mockRun.mock.calls[1]![1].args).toContain('--force');
+        expect(mockRun.mock.calls[2]![1].args).toContain('--force');
+      });
+
+      it('does not run again when the caller named a configuration', async () => {
+        mockRun.mockResolvedValueOnce(panicked);
+        const result = await regal.fix({
+          paths: ['/abs/policy.rego'],
+          configFile: '/abs/.regal/config.yaml',
+        });
+        expect(result).toBe(panicked);
+        expect(mockRun).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['another exit code', { ...panicked, exitCode: 1 }],
+        [
+          'a panic elsewhere in regal',
+          { ...panicked, stderr: panicked.stderr.replace('cmd.fix(', 'cmd.lint(') },
+        ],
+        [
+          'a different panic',
+          { ...panicked, stderr: panicked.stderr.replace('nil pointer', 'index out of range') },
+        ],
+        ['a time-out', { ...panicked, timedOut: true }],
+        ['a cancelled call', { ...panicked, aborted: true }],
+        ['an ordinary failure', { ...okSpawn, exitCode: 2, stderr: 'some error\n' }],
+      ])('does not run again on %s', async (_name, failure) => {
+        mockRun.mockResolvedValueOnce(failure);
+        const result = await regal.fix({ paths: ['/abs/policy.rego'] });
+        expect(result).toBe(failure);
+        expect(mockRun).toHaveBeenCalledTimes(1);
+      });
+
+      it('runs again only once', async () => {
+        mockRun.mockResolvedValueOnce(panicked).mockResolvedValueOnce(panicked);
+        const result = await regal.fix({ paths: ['/abs/policy.rego'] });
+        expect(result).toBe(panicked);
+        expect(mockRun).toHaveBeenCalledTimes(2);
+      });
     });
   });
 

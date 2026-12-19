@@ -49,6 +49,37 @@ export interface FixInput {
   ignoreFiles?: string[];
 }
 
+function fixArgs(input: FixInput, force: boolean, configFile: string | undefined): string[] {
+  const args = ['fix', '--no-color'];
+  if (input.dryRun) args.push('--dry-run');
+  if (force) args.push('--force');
+  if (configFile) args.push('--config-file', configFile);
+  for (const rule of input.disable ?? []) args.push('--disable', rule);
+  for (const rule of input.enable ?? []) args.push('--enable', rule);
+  for (const cat of input.disableCategory ?? []) args.push('--disable-category', cat);
+  for (const cat of input.enableCategory ?? []) args.push('--enable-category', cat);
+  for (const pattern of input.ignoreFiles ?? []) args.push('--ignore-files', pattern);
+  args.push(...input.paths);
+  return args;
+}
+
+/**
+ * The panic Regal 0.45.0 ends `regal fix` with when it finds no user
+ * configuration: Go's nil pointer message, raised in the fix command itself,
+ * exit code 2.
+ */
+function crashedWithoutConfig(result: SpawnResult): boolean {
+  return (
+    result.exitCode === 2 &&
+    !result.timedOut &&
+    !result.aborted &&
+    result.stderr.includes(
+      'panic: runtime error: invalid memory address or nil pointer dereference',
+    ) &&
+    /regal\/cmd\.fix\(/.test(result.stderr)
+  );
+}
+
 /** Input for `regal lint`. */
 export interface LintInput {
   /** Inline Rego source. Mutually exclusive with `paths`. */
@@ -215,17 +246,34 @@ export class RegalCli {
     if (input.paths.length === 0) {
       throw new Error('regal fix requires at least one path');
     }
-    const args = ['fix', '--no-color'];
-    if (input.dryRun) args.push('--dry-run');
-    if (input.force && (await this.hasGitCheck(signal))) args.push('--force');
-    if (input.configFile) args.push('--config-file', input.configFile);
-    for (const rule of input.disable ?? []) args.push('--disable', rule);
-    for (const rule of input.enable ?? []) args.push('--enable', rule);
-    for (const cat of input.disableCategory ?? []) args.push('--disable-category', cat);
-    for (const cat of input.enableCategory ?? []) args.push('--enable-category', cat);
-    for (const pattern of input.ignoreFiles ?? []) args.push('--ignore-files', pattern);
-    args.push(...input.paths);
-    return this.run(args, signal, this.configDiscoveryDir(input.paths));
+    const force = input.force === true && (await this.hasGitCheck(signal));
+    const cwd = this.configDiscoveryDir(input.paths);
+    const result = await this.run(fixArgs(input, force, input.configFile), signal, cwd);
+    if (input.configFile || !crashedWithoutConfig(result)) return result;
+    // Regal 0.45.0 reads the ignore list of the user configuration before
+    // checking that one was found, so `regal fix` panics in any project that
+    // has no Regal configuration. The panic comes before any file is read or
+    // written, and an empty configuration means the defaults, the same as
+    // none, so the fix runs again with one.
+    return this.withEmptyConfig((configFile) =>
+      this.run(fixArgs(input, force, configFile), signal, cwd),
+    );
+  }
+
+  /**
+   * Run `fn` with the path of an empty Regal configuration, alone in a fresh
+   * directory: Regal looks through the directory that holds the
+   * configuration for bundle manifests.
+   */
+  private async withEmptyConfig<T>(fn: (path: string) => Promise<T>): Promise<T> {
+    const dir = await mkdtemp(join(tmpdir(), 'orygn-regal-config-'));
+    const path = join(dir, 'config.yaml');
+    try {
+      await writeFile(path, 'rules: {}\n', 'utf8');
+      return await fn(path);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   /**

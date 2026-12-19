@@ -1,6 +1,6 @@
 {
   "_comment": "Pinned manifest of the OPA binaries bundled as platform-specific optional dependencies. Versions and sha256 hashes are taken from OPA's official GitHub release assets and verified at fetch time. To bump OPA: change opaVersion, refresh every sha256 from the release's .sha256 files, and re-run the cross-platform CI matrix. Binaries themselves are never committed (fetched in CI at publish time); only this manifest and the package.json scaffolds live in git.",
-  "opaVersion": "1.23.0",
+  "opaVersion": "1.23.3",
   "baseUrl": "https://github.com/open-policy-agent/opa/releases/download",
   "license": "scripts/opa-LICENSE",
   "packages": {
@@ -10,7 +10,7 @@
       "cpu": "x64",
       "asset": "opa_linux_amd64",
       "binary": "opa",
-      "sha256": "e017efe78c61f66c2a242b8493ddad9a94dd704d839cb806a857d7cdfed41ee5"
+      "sha256": "c6baaefd4d426a92ec01dad00aa0602c5c7feada316d6d0939b1222adfeda022"
     },
     "@orygn/opa-mcp-linux-arm64": {
       "dir": "packages/opa-mcp-linux-arm64",
@@ -18,7 +18,7 @@
       "cpu": "arm64",
       "asset": "opa_linux_arm64",
       "binary": "opa",
-      "sha256": "ece9528770475698999b38b8372182e5d93e8d64b718a3e95afb87fc81ecd8a6"
+      "sha256": "8b9501c680ffe9dc083fc396a530ae7e6992e57c99b09ef50b52a14ce95dffec"
     },
     "@orygn/opa-mcp-darwin-x64": {
       "dir": "packages/opa-mcp-darwin-x64",
@@ -26,7 +26,7 @@
       "cpu": "x64",
       "asset": "opa_darwin_amd64",
       "binary": "opa",
-      "sha256": "d62067007a9473aa9d7efc5936e901d7ef49afffdbcdadf23f5daa95045f9903"
+      "sha256": "dd9596c39197c7aed6d828c96e44dab7014897f0dc50de1cb2f9c62a7fb8198d"
     },
     "@orygn/opa-mcp-darwin-arm64": {
       "dir": "packages/opa-mcp-darwin-arm64",
@@ -34,7 +34,7 @@
       "cpu": "arm64",
       "asset": "opa_darwin_arm64",
       "binary": "opa",
-      "sha256": "d20ed65d9aefffa419eb59a270f95f00104d98177649c292eb2761eaa1e03651"
+      "sha256": "25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1"
     },
     "@orygn/opa-mcp-win32-x64": {
       "dir": "packages/opa-mcp-win32-x64",
@@ -42,7 +42,7 @@
       "cpu": "x64",
       "asset": "opa_windows_amd64.exe",
       "binary": "opa.exe",
-      "sha256": "ceac79fc9f9ee73a27429e8f291f8841d6638768db2e93be2bab277f5fdfaf1c"
+      "sha256": "1e437b6baad831479e3a87a269095cfd2886c1e0c2fe50b017137e25beee650e"
     }
   }
 }
