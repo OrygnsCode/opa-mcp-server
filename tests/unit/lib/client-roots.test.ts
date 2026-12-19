@@ -7,8 +7,16 @@
  * the roots that is PATH_NOT_FOUND, outside them PATH_NOT_ALLOWED, and no
  * binary is ever run.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { dirname, join, parse, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -35,6 +43,8 @@ const scratch = mkdtempSync(join(tmpdir(), 'opa-mcp-roots-'));
 const dirA = mkdtempSync(join(scratch, 'a-'));
 const dirB = mkdtempSync(join(scratch, 'b-'));
 const dirC = mkdtempSync(join(scratch, 'c-'));
+// A project: Codex's folder is used only inside a git repository.
+mkdirSync(join(dirA, '.git'));
 const missingBinary = join(scratch, 'no-such-binary');
 
 afterAll(() => {
@@ -462,8 +472,37 @@ describe('Codex, which shares no roots and starts the server in its workspace', 
     expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
     expect(refused.error?.hint).toContain('the folder it started the server in');
     const info = await call<ServerInfo>(client, 'mcp_server_info', {});
-    expect(info.data?.allowedPaths).toEqual([dirA]);
+    // The real location first; the started spelling too when it differs, as
+    // under a CI runner's 8.3 temp folder.
+    expect(info.data?.allowedPaths[0]).toBe(realpathSync.native(dirA));
+    expect(info.data?.allowedPaths.map((p) => realpathSync.native(p))).toEqual(
+      info.data?.allowedPaths.map(() => realpathSync.native(dirA)),
+    );
     expect(info.data?.allowedPathsSource).toBe('client-cwd');
+    await close();
+  });
+
+  it('stops using the folder when it is replaced by a link to another', async () => {
+    const proj = mkdtempSync(join(scratch, 'proj-'));
+    mkdirSync(join(proj, '.git'));
+    const { client, close } = await connectFrom(proj);
+    expect(await access(client, proj)).toBe('PATH_NOT_FOUND');
+    renameSync(proj, `${proj}-moved`);
+    symlinkSync(dirB, proj, WINDOWS ? 'junction' : 'dir');
+    const refused = await call(client, 'rego_check', { paths: [join(proj, 'missing.rego')] });
+    expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(refused.error?.message).toContain('no longer resolves to the folder that was checked');
+    await close();
+  });
+
+  it('allows the folder under the spelling it was started with, as through a link', async () => {
+    const link = join(scratch, 'link-to-a');
+    symlinkSync(dirA, link, WINDOWS ? 'junction' : 'dir');
+    const { client, close } = await connectFrom(link);
+    expect(await access(client, link)).toBe('PATH_NOT_FOUND');
+    expect(await access(client, dirA)).toBe('PATH_NOT_FOUND');
+    const info = await call<ServerInfo>(client, 'mcp_server_info', {});
+    expect(info.data?.allowedPaths).toEqual([realpathSync.native(dirA), resolve(link)]);
     await close();
   });
 
@@ -504,7 +543,7 @@ describe('Codex, which shares no roots and starts the server in its workspace', 
     const { client, close } = await connectFrom(homedir());
     const refused = await call(client, 'rego_check', { paths: [join(dirA, 'missing.rego')] });
     expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
-    expect(refused.error?.message).toContain('is your home folder or a folder above it');
+    expect(refused.error?.message).toContain('is a home folder or a folder above one');
     expect(refused.error?.hint).toMatch(/Start the client in your project folder/);
     await close();
   });
@@ -545,8 +584,69 @@ describe('checkLaunchDir', () => {
     KUBERNETES_SERVICE_HOST: undefined,
   };
 
-  it('uses an ordinary folder, at its real location', () => {
-    expect(checkLaunchDir(dirA, env)).toEqual({ path: realpathSync.native(dirA) });
+  it('uses a project folder, at its real location and as spelled', () => {
+    expect(checkLaunchDir(dirA, env)).toEqual({
+      path: realpathSync.native(dirA),
+      spelled: resolve(dirA),
+    });
+    // A folder below the repository's top counts too.
+    const nested = join(dirA, 'policies', 'k8s');
+    mkdirSync(nested, { recursive: true });
+    expect(checkLaunchDir(nested, env)).toMatchObject({ path: realpathSync.native(nested) });
+  });
+
+  it('refuses a folder outside a git repository', () => {
+    expect(checkLaunchDir(dirB, env)).toMatchObject({ refused: 'not-a-repository' });
+  });
+
+  it("refuses a plugin's own folder", () => {
+    const plugin = mkdtempSync(join(scratch, 'plugin-'));
+    mkdirSync(join(plugin, '.git'));
+    mkdirSync(join(plugin, '.claude-plugin'));
+    writeFileSync(join(plugin, '.claude-plugin', 'plugin.json'), '{}');
+    expect(checkLaunchDir(plugin, env)).toMatchObject({ refused: 'plugin' });
+  });
+
+  it('refuses the home folder whatever HOME or USERPROFILE say', () => {
+    // Outside the real home: a stand-in below it would make the real home a
+    // folder above a home, refused for that reason instead.
+    const fake = WINDOWS ? 'C:\\opa-mcp-no-such-home' : '/opa-mcp-no-such-home';
+    const saved = { HOME: process.env['HOME'], USERPROFILE: process.env['USERPROFILE'] };
+    const realHome = userInfo().homedir;
+    process.env['HOME'] = fake;
+    process.env['USERPROFILE'] = fake;
+    try {
+      expect(
+        checkLaunchDir(realHome, {
+          ...env,
+          HOME: fake,
+          USERPROFILE: fake,
+          HOMEDRIVE: undefined,
+          HOMEPATH: undefined,
+        }),
+      ).toMatchObject({
+        refused: 'home',
+      });
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('does not take a sibling whose name starts with two dots for a child', () => {
+    const codexHome = mkdtempSync(join(scratch, 'codex-home-'));
+    const sibling = `${codexHome}..x`;
+    mkdirSync(join(sibling, '.git'), { recursive: true });
+    expect(checkLaunchDir(sibling, { ...env, CODEX_HOME: codexHome })).toMatchObject({
+      path: realpathSync.native(sibling),
+    });
+    const inside = join(codexHome, '..x');
+    mkdirSync(join(inside, '.git'), { recursive: true });
+    expect(checkLaunchDir(inside, { ...env, CODEX_HOME: codexHome })).toMatchObject({
+      refused: 'codex-home',
+    });
   });
 
   it('refuses a folder it cannot read', () => {

@@ -12,8 +12,24 @@ import { err } from '../../lib/errors.js';
 import { validatePaths } from '../../lib/tool-helpers.js';
 import type { ToolEnvelope } from '../../types.js';
 
-/** `policy` in the server's working directory, as an absolute path. */
-export const DEFAULT_POLICY_DIR = resolve('policy');
+/**
+ * `policy` in the server's working directory, as an absolute path. Worked
+ * out when asked: at load time it took the server down at start when that
+ * directory had been deleted. Undefined when it no longer exists.
+ */
+export function defaultPolicyPath(): string | undefined {
+  try {
+    return resolve('policy');
+  } catch {
+    return undefined;
+  }
+}
+
+const NO_WORKING_DIRECTORY = err(
+  'PATH_NOT_FOUND',
+  "No policy was given, and the server's working directory no longer exists.",
+  { hint: 'Pass `policy` with a policy directory inside the allowed roots, or `inlinePolicy`.' },
+);
 
 /**
  * The default policy directory, validated, or the error to return. `mustExist`
@@ -23,6 +39,8 @@ export function defaultPolicyDir(
   config: Config,
   options: { mustExist?: boolean } = {},
 ): { ok: true; path: string } | { ok: false; error: ToolEnvelope<never> } {
+  const DEFAULT_POLICY_DIR = defaultPolicyPath();
+  if (DEFAULT_POLICY_DIR === undefined) return { ok: false, error: NO_WORKING_DIRECTORY };
   const v = validatePaths([DEFAULT_POLICY_DIR], config, options);
   if (v.ok) return { ok: true, path: v.resolved[0]! };
   const code = v.error.error?.code;

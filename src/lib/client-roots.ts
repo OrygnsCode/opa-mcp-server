@@ -20,9 +20,9 @@
  * every tool, so `validatePaths` and `withToolEnvelope` can reach it without
  * each tool knowing about roots.
  */
-import { realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -65,18 +65,24 @@ export type LaunchDirRefusal =
   | 'home'
   | 'system'
   | 'codex-home'
-  | 'server-install';
+  | 'plugin'
+  | 'server-install'
+  | 'not-a-repository'
+  | 'changed';
 
 /** The reasons, as the end of "the folder it started the server in ...". */
 export const LAUNCH_DIR_REFUSALS: Readonly<Record<LaunchDirRefusal, string>> = {
   unreadable: 'could not be read',
-  container: "is inside a container, where it is the image's own folder",
-  'drive-top': 'is the top of a drive',
+  container: "is in a container, where it cannot be told from the image's own folder",
+  'drive-top': 'is the top of a drive or network share',
   'mount-top': 'is the top of a mounted volume',
-  home: 'is your home folder or a folder above it',
+  home: 'is a home folder or a folder above one',
   system: 'is a system or program folder',
   'codex-home': "is inside Codex's own folder",
-  'server-install': 'is where this server is installed',
+  plugin: "is a plugin's own folder",
+  'server-install': "is inside this server's install or npm's package cache",
+  'not-a-repository': 'is not inside a git repository',
+  changed: 'no longer resolves to the folder that was checked',
 };
 
 const WINDOWS_PATHS = process.platform === 'win32';
@@ -87,7 +93,7 @@ function within(child: string, parent: string): boolean {
     WINDOWS_PATHS ? parent.toLowerCase() : parent,
     WINDOWS_PATHS ? child.toLowerCase() : child,
   );
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
 }
 
 /** The real location of `p`, or `p` resolved when it cannot be read. */
@@ -99,19 +105,63 @@ function real(p: string): string {
   }
 }
 
+/** Windows Subsystem for Linux, where /mnt/<drive> holds the Windows drives. */
+function isWsl(): boolean {
+  try {
+    return /microsoft/i.test(readFileSync('/proc/sys/kernel/osrelease', 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+/** The Windows drives WSL mounts, such as /mnt/c. */
+function wslDrives(): string[] {
+  try {
+    return readdirSync('/mnt')
+      .filter((d) => /^[a-z]$/i.test(d))
+      .map((d) => join('/mnt', d));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Every home folder the process can name: the environment's (HOME or
+ * USERPROFILE, which a caller can change), the account's own, Windows'
+ * HOMEDRIVE and HOMEPATH (a mapped network drive in many companies), and
+ * under WSL the Windows profiles folder.
+ */
+function homeFolders(env: NodeJS.ProcessEnv): string[] {
+  const homes = [homedir()];
+  try {
+    homes.push(userInfo().homedir);
+  } catch {
+    // No account entry.
+  }
+  if (WINDOWS_PATHS) {
+    if (env['USERPROFILE']) homes.push(env['USERPROFILE']);
+    if (env['HOMEDRIVE'] && env['HOMEPATH']) homes.push(env['HOMEDRIVE'] + env['HOMEPATH']);
+  } else if (env['HOME']) {
+    homes.push(env['HOME']);
+  }
+  return homes.filter((h) => h.length > 0).map(real);
+}
+
 /** Folders whose files are the system's or installed programs', never a project. */
-function systemFolders(env: NodeJS.ProcessEnv = process.env): string[] {
+function systemFolders(env: NodeJS.ProcessEnv): string[] {
   if (WINDOWS_PATHS) {
     const local = env['LOCALAPPDATA'];
     return [
-      env['SystemRoot'] ?? env['windir'] ?? 'C:\\Windows',
+      'C:\\Windows',
+      env['SystemRoot'],
+      env['windir'],
       env['ProgramFiles'],
       env['ProgramFiles(x86)'],
       env['ProgramW6432'],
       env['ProgramData'],
       env['APPDATA'],
-      local === undefined ? undefined : join(local, 'Programs'),
-      local === undefined ? undefined : join(local, 'Microsoft', 'WindowsApps'),
+      local ? join(local, 'Programs') : undefined,
+      local ? join(local, 'Microsoft', 'WindowsApps') : undefined,
     ].filter((p): p is string => typeof p === 'string' && p.length > 0);
   }
   const unix = [
@@ -134,20 +184,60 @@ function systemFolders(env: NodeJS.ProcessEnv = process.env): string[] {
   if (process.platform === 'darwin') {
     unix.push('/Applications', '/Library', '/System', '/private/etc', join(homedir(), 'Library'));
   }
+  if (isWsl()) {
+    for (const drive of wslDrives()) {
+      unix.push(
+        join(drive, 'Windows'),
+        join(drive, 'Program Files'),
+        join(drive, 'Program Files (x86)'),
+        join(drive, 'ProgramData'),
+      );
+    }
+  }
   return unix;
+}
+
+/** Under WSL, a Windows profile folder or the folder of profiles above it. */
+function wslWindowsHome(dir: string): boolean {
+  if (!isWsl()) return false;
+  return wslDrives().some((drive) => {
+    const users = join(drive, 'Users');
+    if (!within(dir, users)) return false;
+    const rel = relative(users, dir);
+    return rel === '' || !rel.includes(sep);
+  });
+}
+
+/** A folder holding a plugin's manifest is the plugin's, not a project. */
+function isPluginFolder(dir: string): boolean {
+  return ['.claude-plugin', '.codex-plugin'].some((d) => existsSync(join(dir, d, 'plugin.json')));
+}
+
+/** Is `dir` inside a git work tree: does it or a folder above it hold `.git`? */
+function inGitRepository(dir: string): boolean {
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, '.git'))) return true;
+    if (dirname(d) === d) return false;
+  }
 }
 
 /**
  * The folder the server started in, as the allowed root for a CWD_CLIENTS
- * client, or why it is not used. Fails closed: a folder that would allow
- * a whole drive, a home folder with its keys and tokens, a system folder or
- * this server's own install is refused, since it is a sign the client was not
- * started in a project.
+ * client, or why it is not used. Fails closed. The folder has to be inside a
+ * git repository, as Codex expects of a project by default: that one sign
+ * rules out the system, profile and program folders an app falls back to. On
+ * top of it, folders that would allow a whole drive, a home folder with its
+ * keys and tokens, a system folder, a plugin or this server's own install are
+ * refused by name, in case one of them holds a repository.
+ *
+ * Returns the folder's real location and the spelling it was started with,
+ * which differ for an 8.3 short name or a link: paths the client sends use
+ * the spelling.
  */
 export function checkLaunchDir(
   launchCwd: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
-): { path: string } | { refused: LaunchDirRefusal; path?: string } {
+): { path: string; spelled: string } | { refused: LaunchDirRefusal; path?: string } {
   if (launchCwd === undefined) return { refused: 'unreadable' };
   if (runContext(env) === 'container') return { refused: 'container', path: launchCwd };
   let dir: string;
@@ -163,15 +253,18 @@ export function checkLaunchDir(
   } catch {
     return { refused: 'unreadable', path: dir };
   }
-  const home = real(homedir());
-  if (within(home, dir)) return { refused: 'home', path: dir };
+  if (homeFolders(env).some((home) => within(home, dir)) || wslWindowsHome(dir)) {
+    return { refused: 'home', path: dir };
+  }
   if (systemFolders(env).some((f) => within(dir, real(f)))) return { refused: 'system', path: dir };
-  const codexHome = env['CODEX_HOME'] ? real(env['CODEX_HOME']) : join(home, '.codex');
+  const codexHome = env['CODEX_HOME'] ? real(env['CODEX_HOME']) : join(real(homedir()), '.codex');
   if (within(dir, codexHome)) return { refused: 'codex-home', path: dir };
+  if (isPluginFolder(dir)) return { refused: 'plugin', path: dir };
   if (within(dir, real(PACKAGE_ROOT)) || /[\\/](?:_npx|npm-cache|\.npm)(?:[\\/]|$)/i.test(dir)) {
     return { refused: 'server-install', path: dir };
   }
-  return { path: dir };
+  if (!inGitRepository(dir)) return { refused: 'not-a-repository', path: dir };
+  return { path: dir, spelled: resolve(launchCwd) };
 }
 
 /**
@@ -459,8 +552,21 @@ export function allowedRoots(config: Config): {
   const clientRoots = clientSupportsRoots(state);
   const launch = launchDirFor(state);
   if (launch !== undefined) {
-    if (!('refused' in launch)) return { paths: [launch.path], source: 'client-cwd', clientRoots };
-    return { paths: [], source: 'none', clientRoots, launchDirRefused: launch };
+    if ('refused' in launch) {
+      return { paths: [], source: 'none', clientRoots, launchDirRefused: launch };
+    }
+    // Checked once, so checked again here: a folder renamed and replaced by
+    // a link since then must not carry the old verdict to the new target.
+    if (real(launch.path) !== launch.path || real(launch.spelled) !== launch.path) {
+      return {
+        paths: [],
+        source: 'none',
+        clientRoots,
+        launchDirRefused: { refused: 'changed', path: launch.spelled },
+      };
+    }
+    const paths = launch.spelled === launch.path ? [launch.path] : [launch.path, launch.spelled];
+    return { paths, source: 'client-cwd', clientRoots };
   }
   if (state.inflight !== undefined) {
     // The list held now predates a change the client reported. Nothing is

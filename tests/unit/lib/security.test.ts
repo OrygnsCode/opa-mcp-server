@@ -190,6 +190,26 @@ describe('validatePath — mustExist option', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('says a missing file is missing when it is spelled through a link to the root', async (ctx) => {
+    // The root is the link; the path names the target. Both lead to one folder,
+    // so the file is missing there, not outside the roots.
+    const link = join(allowedRoot, '..', `link-${Date.now()}`);
+    if (!(await linkDir(link, allowedRoot))) return ctx.skip();
+    try {
+      const viaTarget = validatePath(join(allowedRoot, 'gone.rego'), [link], { mustExist: true });
+      expect(viaTarget.error?.error?.code).toBe('PATH_NOT_FOUND');
+      const viaLink = validatePath(join(link, 'gone.rego'), [allowedRoot], { mustExist: true });
+      expect(viaLink.error?.error?.code).toBe('PATH_NOT_FOUND');
+      // A missing file outside both is still outside.
+      const outside = validatePath(join(link, '..', 'elsewhere', 'gone.rego'), [link], {
+        mustExist: true,
+      });
+      expect(outside.error?.error?.code).toBe('PATH_NOT_ALLOWED');
+    } finally {
+      await rm(link, { recursive: false, force: true });
+    }
+  });
+
   it('passes when mustExist is false and the file is missing (write case)', () => {
     const futureFile = join(allowedRoot, 'future.tar.gz');
     const result = validatePath(futureFile, [allowedRoot], { mustExist: false });

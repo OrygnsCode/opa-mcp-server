@@ -279,8 +279,23 @@ export function validatePath(
       }),
     };
   }
+  // A root that is itself a link, or spelled with a short name, compares
+  // correctly only in canonical form. A root that does not exist stays as
+  // written; nothing under it can resolve to it anyway.
+  const realRoots = resolvedRoots.map((r) => {
+    try {
+      return canonical(r);
+    } catch {
+      return r;
+    }
+  });
+
   if (options.mustExist && !location.exists) {
-    if (!syntacticallyInside) return { ok: false, error: outsideRoots() };
+    // By real location as well as by spelling: a missing file spelled through
+    // a root's link or short name is missing, not outside.
+    if (!syntacticallyInside && !isUnderRoots(location.path, realRoots, false)) {
+      return { ok: false, error: outsideRoots() };
+    }
     // An allowed folder that is not there at all is usually a container run
     // with nothing mounted at it, not a mistyped file name.
     const missingRoot = resolvedRoots.find(
@@ -296,17 +311,6 @@ export function validatePath(
       }),
     };
   }
-
-  // A root that is itself a link, or spelled with a short name, compares
-  // correctly only in canonical form. A root that does not exist stays as
-  // written; nothing under it can resolve to it anyway.
-  const realRoots = resolvedRoots.map((r) => {
-    try {
-      return canonical(r);
-    } catch {
-      return r;
-    }
-  });
 
   if (!isUnderRoots(location.path, realRoots, false)) {
     if (!syntacticallyInside) return { ok: false, error: outsideRoots() };

@@ -218,6 +218,21 @@ const SET_ALLOWED_PATHS =
  * the error says why file tools are off instead of always blaming the
  * environment variable.
  */
+const DEFAULT_LAUNCH_DIR_HINT =
+  'Start the client in your project folder, or set OPA_MCP_ALLOWED_PATHS to a comma-separated list of directories the server may read or write.';
+
+const LAUNCH_DIR_HINTS: Partial<Record<keyof typeof LAUNCH_DIR_REFUSALS, string>> = {
+  'not-a-repository':
+    'Open your project, a git repository, in the client, or set OPA_MCP_ALLOWED_PATHS to a comma-separated list of directories the server may read or write.',
+  system:
+    process.platform === 'win32'
+      ? 'If you opened a network or WSL folder, Windows started the server in C:\\Windows instead. Set OPA_MCP_ALLOWED_PATHS to the folders the server may read or write.'
+      : DEFAULT_LAUNCH_DIR_HINT,
+  changed:
+    'The folder was replaced or moved after the server started. Restart the client in your project folder, or set OPA_MCP_ALLOWED_PATHS.',
+  container: 'In a container, set OPA_MCP_ALLOWED_PATHS to the folder your project is mounted at.',
+};
+
 function messagesFor(
   roots: ReturnType<typeof allowedRoots>,
 ): Pick<PathValidationOptions, 'noRoots' | 'outsideHint'> {
@@ -234,7 +249,7 @@ function messagesFor(
     return {
       noRoots: {
         message: `File-based tools are disabled: OPA_MCP_ALLOWED_PATHS is not set, the client shares no folders (MCP roots), and the folder it started the server in${where} ${LAUNCH_DIR_REFUSALS[refused]}, so it is not used.`,
-        hint: 'Start the client in your project folder, or set OPA_MCP_ALLOWED_PATHS to a comma-separated list of directories the server may read or write.',
+        hint: LAUNCH_DIR_HINTS[refused] ?? DEFAULT_LAUNCH_DIR_HINT,
       },
     };
   }

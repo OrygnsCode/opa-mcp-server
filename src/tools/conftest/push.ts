@@ -15,8 +15,6 @@
  */
 import { z } from 'zod';
 
-import { resolve } from 'node:path';
-
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { Config } from '../../config.js';
@@ -25,6 +23,7 @@ import { err, ok } from '../../lib/errors.js';
 import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
 import { v0CompatibleField } from '../_rego-version.js';
 import { conftestFailure } from './_failure.js';
+import { defaultPolicyPath } from './_default-policy.js';
 
 const ConftestPushInput = {
   repository: z
@@ -54,9 +53,6 @@ export interface ConftestPushOutput {
   policyDir: string;
 }
 
-/** Where conftest looks when `--policy` is not given, as an absolute path. */
-const DEFAULT_POLICY_DIR = resolve('policy');
-
 export function registerConftestPush(server: McpServer, config: Config): void {
   const conftest = new ConftestCli(config);
 
@@ -84,7 +80,15 @@ export function registerConftestPush(server: McpServer, config: Config): void {
         // An omitted path means the conftest default, resolved against the
         // working directory. This publishes whatever it finds there, so the
         // default is checked against the allow-list like an explicit one.
-        const v = validatePaths([input.policy ?? DEFAULT_POLICY_DIR], config, { mustExist: true });
+        const DEFAULT_POLICY_DIR = input.policy ?? defaultPolicyPath();
+        if (DEFAULT_POLICY_DIR === undefined) {
+          return err(
+            'PATH_NOT_FOUND',
+            "No policy was given, and the server's working directory no longer exists.",
+            { hint: 'Pass `policy` with the policy directory to push.' },
+          );
+        }
+        const v = validatePaths([DEFAULT_POLICY_DIR], config, { mustExist: true });
         if (!v.ok) {
           if (input.policy !== undefined) return v.error;
           return err(
