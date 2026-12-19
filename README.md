@@ -28,23 +28,21 @@ Claude Code tests a pod policy against the real OPA, finds the pods it lets
 through, and fixes it ([1 min video](https://youtu.be/trr0vwYJtjw)). Setup
 in Claude Code, step by step: [2 min walkthrough](https://youtu.be/GhuMid9tNl0).
 
-> **Status:** v0.12.0. Tool surface, error codes, and
+> **Status:** v0.13.0. Tool surface, error codes, and
 > environment variables follow [SemVer](https://semver.org/) from
 > v0.1.0 forward.
 
-> **Upgrading to 0.12.0:** the bundled OPA is 1.23.0, which roots a bundle
-> directory at the folder holding its `.manifest`, so a directory signed by an
-> earlier OPA has to be signed again. `opa_bundle_build` now names each module
-> by its path from the folder above the paths given: a module that was
-> `/home/alice/policies/authz.rego` is `policies/authz.rego`. Those names are
-> the policy ids a server shows, so rebuild a bundle to drop the old path.
-> Conftest policies that call `parse_config_file` are refused unless
-> `OPA_MCP_CONFTEST_FILE_READS` is set, and a folder with a link inside it
-> that leads outside the allowed folders is refused. `rego_compile_query` and
-> `opa_compile_query` refuse an `input` while `input` itself is unknown, the
-> default, since OPA ignores it then; name the unknown fields instead. A tool
-> that cannot write its output returns `PATH_NOT_WRITABLE` where it returned
-> `INVALID_REGO`, `INVALID_BUNDLE` or `UNKNOWN_ERROR`.
+> **Upgrading to 0.13.0:** the bundled OPA is 1.23.3, which fixes eight
+> advisories in 1.23.0. `opa_put_policy` and `opa_delete_policy` no longer
+> change the server's own authorization policy (package `system`, or the one
+> its configuration names) without `allowSystemPackage: true`, and the data
+> tools need `allowSystemData: true` under it; both policy tools read the
+> stored policy first, so they need read access too. Write tools refuse
+> targets inside `.git`, hooks folders and agent or editor settings such as
+> `.claude` and `.vscode`. `conftest_pull` replaces the contents of the folder
+> it is given, refuses sources on this machine and HTTP URLs ending in `/`,
+> and refuses a target that is an allowed folder or holds a repository. In
+> Codex, file tools now work in the git repository it was started in.
 
 > Upgrading from an earlier version? What changed in each release, and what
 > you may have to act on, is in the [CHANGELOG](CHANGELOG.md).
