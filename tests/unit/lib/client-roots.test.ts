@@ -7,9 +7,9 @@
  * the roots that is PATH_NOT_FOUND, outside them PATH_NOT_ALLOWED, and no
  * binary is ever run.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, parse, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,7 @@ import { ListRootsRequestSchema, McpError } from '@modelcontextprotocol/sdk/type
 
 import type { Config } from '../../../src/config.js';
 import {
+  checkLaunchDir,
   ROOTS_REQUEST_TIMEOUT_MS,
   ROOTS_RETRY_AFTER_MS,
   ROOTS_WAIT_MS,
@@ -499,6 +500,15 @@ describe('Codex, which shares no roots and starts the server in its workspace', 
     await close();
   });
 
+  it('says why it does not use a home folder, and what to do', async () => {
+    const { client, close } = await connectFrom(homedir());
+    const refused = await call(client, 'rego_check', { paths: [join(dirA, 'missing.rego')] });
+    expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(refused.error?.message).toContain('is your home folder or a folder above it');
+    expect(refused.error?.hint).toMatch(/Start the client in your project folder/);
+    await close();
+  });
+
   it.each(['codex', 'Codex', 'codex-mcp-client-fork', 'roots-test'])(
     'leaves file tools off for another client without roots (%s)',
     async (name) => {
@@ -523,6 +533,67 @@ describe('Codex, which shares no roots and starts the server in its workspace', 
     const info = await call<ServerInfo>(client, 'mcp_server_info', {});
     expect(info.data?.allowedPathsSource).toBe('none');
     await close();
+  });
+});
+
+describe('checkLaunchDir', () => {
+  const REPO_ROOT = resolve(__dirname, '..', '..', '..');
+  // No container markers, the real system folders.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPA_MCP_PACKAGING: undefined,
+    KUBERNETES_SERVICE_HOST: undefined,
+  };
+
+  it('uses an ordinary folder, at its real location', () => {
+    expect(checkLaunchDir(dirA, env)).toEqual({ path: realpathSync.native(dirA) });
+  });
+
+  it('refuses a folder it cannot read', () => {
+    expect(checkLaunchDir(undefined, env)).toEqual({ refused: 'unreadable' });
+    expect(checkLaunchDir(join(scratch, 'gone'), env)).toMatchObject({ refused: 'unreadable' });
+  });
+
+  it('refuses inside a container', () => {
+    expect(checkLaunchDir(dirA, { ...env, OPA_MCP_PACKAGING: 'docker' })).toMatchObject({
+      refused: 'container',
+    });
+  });
+
+  it('refuses the top of a drive, also through a link to it', () => {
+    const top = parse(dirA).root;
+    expect(checkLaunchDir(top, env)).toMatchObject({ refused: 'drive-top' });
+    const link = join(scratch, 'to-top');
+    symlinkSync(top, link, WINDOWS ? 'junction' : 'dir');
+    expect(checkLaunchDir(link, env)).toMatchObject({ refused: 'drive-top' });
+  });
+
+  it('refuses the home folder and the folders above it, not a project inside it', () => {
+    expect(checkLaunchDir(homedir(), env)).toMatchObject({ refused: 'home' });
+    expect(checkLaunchDir(dirname(homedir()), env)).toMatchObject({ refused: 'home' });
+  });
+
+  it('refuses a system folder', () => {
+    const system = WINDOWS ? join(env['SystemRoot'] ?? 'C:\\Windows', 'System32') : '/usr/bin';
+    expect(checkLaunchDir(system, env)).toMatchObject({ refused: 'system' });
+  });
+
+  it("refuses Codex's own folder", () => {
+    const codexHome = mkdtempSync(join(scratch, 'codex-home-'));
+    const plugin = join(codexHome, 'plugins', 'opa');
+    mkdirSync(plugin, { recursive: true });
+    expect(checkLaunchDir(plugin, { ...env, CODEX_HOME: codexHome })).toMatchObject({
+      refused: 'codex-home',
+    });
+  });
+
+  it("refuses this server's install and npm's caches", () => {
+    expect(checkLaunchDir(join(REPO_ROOT, 'src'), env)).toMatchObject({
+      refused: 'server-install',
+    });
+    const cache = join(scratch, '_npx', 'abc123');
+    mkdirSync(cache, { recursive: true });
+    expect(checkLaunchDir(cache, env)).toMatchObject({ refused: 'server-install' });
   });
 });
 

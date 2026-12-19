@@ -15,7 +15,6 @@
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
-  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -40,6 +39,7 @@ import {
   flush,
   isInstalled,
   packagedAs,
+  runContext,
   startCounting,
   usageDir,
   usageSwitch,
@@ -47,6 +47,8 @@ import {
   type DayTally,
   type UsageSwitch,
 } from './usage-stats.js';
+
+export { runContext };
 
 export const REPORT_BASE = 'https://telemetry.orygn.tech';
 export const REPORT_PATH = '/opa-mcp/v1/report';
@@ -168,21 +170,6 @@ export function installKind(env: Env = process.env, root: string = PACKAGE_ROOT)
   if (/\/(?:lib|npm)\/node_modules\/@orygn\/opa-mcp\/$/.test(p)) return 'global';
   if (/\/global\/\d+\/node_modules\//.test(p)) return 'global';
   return 'local';
-}
-
-/** A container, as far as the process can tell. */
-export function runContext(
-  env: Env = process.env,
-  platform: string = process.platform,
-  fileExists: (p: string) => boolean = existsSync,
-): string {
-  if (packagedAs(env) === 'docker') return 'container';
-  if (env['KUBERNETES_SERVICE_HOST']) return 'container';
-  // Docker and Podman each leave a marker file at the container root.
-  if (platform === 'linux' && (fileExists('/.dockerenv') || fileExists('/run/.containerenv'))) {
-    return 'container';
-  }
-  return 'default';
 }
 
 /** `1.22.4` becomes `1.22`; anything else is unknown. */

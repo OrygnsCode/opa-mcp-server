@@ -10,7 +10,7 @@
 import { statSync } from 'node:fs';
 
 import type { Config } from '../config.js';
-import { allowedRoots, awaitClientRoots } from './client-roots.js';
+import { allowedRoots, awaitClientRoots, LAUNCH_DIR_REFUSALS } from './client-roots.js';
 import { err } from './errors.js';
 import { logger } from './logger.js';
 import { formatEnvelope, type McpToolResult, type Shrink } from './output.js';
@@ -225,7 +225,17 @@ function messagesFor(
   if (roots.source === 'client-cwd') {
     return {
       outsideHint:
-        'OPA_MCP_ALLOWED_PATHS is not set and the client shares no folders (MCP roots), so the allowed root is the folder it started the server in, its workspace. Use a path inside it, or set OPA_MCP_ALLOWED_PATHS.',
+        'OPA_MCP_ALLOWED_PATHS is not set and the client shares no folders (MCP roots), so the allowed root is the folder it started the server in. Use a path inside it, start the client in the folder you want, or set OPA_MCP_ALLOWED_PATHS.',
+    };
+  }
+  if (roots.launchDirRefused !== undefined) {
+    const { refused, path } = roots.launchDirRefused;
+    const where = path === undefined ? '' : ` (${path})`;
+    return {
+      noRoots: {
+        message: `File-based tools are disabled: OPA_MCP_ALLOWED_PATHS is not set, the client shares no folders (MCP roots), and the folder it started the server in${where} ${LAUNCH_DIR_REFUSALS[refused]}, so it is not used.`,
+        hint: 'Start the client in your project folder, or set OPA_MCP_ALLOWED_PATHS to a comma-separated list of directories the server may read or write.',
+      },
     };
   }
   if (roots.source === 'client-roots') {

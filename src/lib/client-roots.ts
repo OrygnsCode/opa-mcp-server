@@ -20,7 +20,9 @@
  * every tool, so `validatePaths` and `withToolEnvelope` can reach it without
  * each tool knowing about roots.
  */
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -29,6 +31,7 @@ import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/ty
 
 import type { Config } from '../config.js';
 import { logger } from './logger.js';
+import { PACKAGE_ROOT, runContext } from './usage-stats.js';
 
 /** Where the allowed roots came from. */
 export type AllowedPathsSource = 'env' | 'client-roots' | 'client-cwd' | 'none';
@@ -36,18 +39,140 @@ export type AllowedPathsSource = 'env' | 'client-roots' | 'client-cwd' | 'none';
 /**
  * Clients that never declare the roots capability but start a stdio server
  * in the folder the user is working in, by the name they give in
- * `initialize`. For them the server's working directory is used as the one
- * allowed folder.
+ * `initialize`. For them the folder the server started in is used as the one
+ * allowed folder, when it passes `checkLaunchDir`.
  *
  * Codex (`codex-mcp-client`, the name since at least 0.140): its MCP client
  * declares elicitation only, and it starts a stdio server in the session's
- * working directory unless the server's configuration sets `cwd`, which is
- * then the user's own choice (codex-rs/codex-mcp/src/rmcp_client.rs and
- * stdio_server_launcher.rs, read at 0.179). Other clients that share no roots
- * are left out: Claude Desktop, for one, starts servers wherever it happens
- * to be.
+ * working directory unless the server's configuration sets `cwd`
+ * (codex-rs/codex-mcp/src/rmcp_client.rs and stdio_server_launcher.rs, read
+ * at 0.179). That is usually the project the user opened, but not always: a
+ * plugin's configuration can set it to the plugin's own folder, Windows
+ * switches a command started through cmd.exe from a network folder to
+ * C:\\Windows, a container always starts in its image's folder, and an app
+ * started with no folder open runs wherever it was started. Other clients
+ * that share no roots are left out: Claude Desktop, for one, starts servers
+ * wherever it happens to be.
  */
 const CWD_CLIENTS: ReadonlySet<string> = new Set(['codex-mcp-client']);
+
+/** Why the folder a CWD_CLIENTS client started the server in is not used. */
+export type LaunchDirRefusal =
+  | 'unreadable'
+  | 'container'
+  | 'drive-top'
+  | 'mount-top'
+  | 'home'
+  | 'system'
+  | 'codex-home'
+  | 'server-install';
+
+/** The reasons, as the end of "the folder it started the server in ...". */
+export const LAUNCH_DIR_REFUSALS: Readonly<Record<LaunchDirRefusal, string>> = {
+  unreadable: 'could not be read',
+  container: "is inside a container, where it is the image's own folder",
+  'drive-top': 'is the top of a drive',
+  'mount-top': 'is the top of a mounted volume',
+  home: 'is your home folder or a folder above it',
+  system: 'is a system or program folder',
+  'codex-home': "is inside Codex's own folder",
+  'server-install': 'is where this server is installed',
+};
+
+const WINDOWS_PATHS = process.platform === 'win32';
+
+/** Is `child` the folder `parent` or inside it? Both absolute and resolved. */
+function within(child: string, parent: string): boolean {
+  const rel = relative(
+    WINDOWS_PATHS ? parent.toLowerCase() : parent,
+    WINDOWS_PATHS ? child.toLowerCase() : child,
+  );
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/** The real location of `p`, or `p` resolved when it cannot be read. */
+function real(p: string): string {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+/** Folders whose files are the system's or installed programs', never a project. */
+function systemFolders(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (WINDOWS_PATHS) {
+    const local = env['LOCALAPPDATA'];
+    return [
+      env['SystemRoot'] ?? env['windir'] ?? 'C:\\Windows',
+      env['ProgramFiles'],
+      env['ProgramFiles(x86)'],
+      env['ProgramW6432'],
+      env['ProgramData'],
+      env['APPDATA'],
+      local === undefined ? undefined : join(local, 'Programs'),
+      local === undefined ? undefined : join(local, 'Microsoft', 'WindowsApps'),
+    ].filter((p): p is string => typeof p === 'string' && p.length > 0);
+  }
+  const unix = [
+    '/bin',
+    '/boot',
+    '/dev',
+    '/etc',
+    '/lib',
+    '/lib32',
+    '/lib64',
+    '/libx32',
+    '/opt',
+    '/proc',
+    '/run',
+    '/sbin',
+    '/snap',
+    '/sys',
+    '/usr',
+  ];
+  if (process.platform === 'darwin') {
+    unix.push('/Applications', '/Library', '/System', '/private/etc', join(homedir(), 'Library'));
+  }
+  return unix;
+}
+
+/**
+ * The folder the server started in, as the allowed root for a CWD_CLIENTS
+ * client, or why it is not used. Fails closed: a folder that would allow
+ * a whole drive, a home folder with its keys and tokens, a system folder or
+ * this server's own install is refused, since it is a sign the client was not
+ * started in a project.
+ */
+export function checkLaunchDir(
+  launchCwd: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): { path: string } | { refused: LaunchDirRefusal; path?: string } {
+  if (launchCwd === undefined) return { refused: 'unreadable' };
+  if (runContext(env) === 'container') return { refused: 'container', path: launchCwd };
+  let dir: string;
+  try {
+    dir = realpathSync.native(launchCwd);
+  } catch {
+    return { refused: 'unreadable', path: launchCwd };
+  }
+  const parent = dirname(dir);
+  if (parent === dir) return { refused: 'drive-top', path: dir };
+  try {
+    if (statSync(dir).dev !== statSync(parent).dev) return { refused: 'mount-top', path: dir };
+  } catch {
+    return { refused: 'unreadable', path: dir };
+  }
+  const home = real(homedir());
+  if (within(home, dir)) return { refused: 'home', path: dir };
+  if (systemFolders(env).some((f) => within(dir, real(f)))) return { refused: 'system', path: dir };
+  const codexHome = env['CODEX_HOME'] ? real(env['CODEX_HOME']) : join(home, '.codex');
+  if (within(dir, codexHome)) return { refused: 'codex-home', path: dir };
+  if (within(dir, real(PACKAGE_ROOT)) || /[\\/](?:_npx|npm-cache|\.npm)(?:[\\/]|$)/i.test(dir)) {
+    return { refused: 'server-install', path: dir };
+  }
+  return { path: dir };
+}
 
 /**
  * How long one `roots/list` request may take. Clients that support roots
@@ -82,8 +207,10 @@ interface RootsState {
   dirty: boolean;
   /** Why the next request is being made, for the log. */
   reason: string;
-  /** The server's working directory when it started. */
-  launchDir: string;
+  /** The server's working directory when it started; undefined when it could not be read. */
+  launchCwd: string | undefined;
+  /** `checkLaunchDir` of it, worked out the first time a CWD_CLIENTS client needs it. */
+  launchDir?: ReturnType<typeof checkLaunchDir>;
 }
 
 const states = new WeakMap<Config, RootsState>();
@@ -204,16 +331,24 @@ function clientSupportsRoots(state: RootsState): boolean {
 }
 
 /**
- * The folder a CWD_CLIENTS client started the server in, when it is one and
- * shares no roots. Undefined otherwise, and when that folder is the top of a
- * drive, which would allow every file on it.
+ * For a CWD_CLIENTS client that shares no roots, the folder it started the
+ * server in, or why that folder is not used. Undefined for every other client.
  */
-function launchDirRoot(state: RootsState): string | undefined {
+function launchDirFor(state: RootsState): ReturnType<typeof checkLaunchDir> | undefined {
   if (clientSupportsRoots(state)) return undefined;
   const name = state.server.getClientVersion()?.name;
   if (name === undefined || !CWD_CLIENTS.has(name)) return undefined;
-  if (dirname(state.launchDir) === state.launchDir) return undefined;
+  state.launchDir ??= checkLaunchDir(state.launchCwd);
   return state.launchDir;
+}
+
+/** The working directory, or undefined when it no longer exists. */
+function currentDir(): string | undefined {
+  try {
+    return process.cwd();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -233,7 +368,7 @@ export function attachClientRoots(server: McpServer, config: Config): void {
     settled: false,
     dirty: false,
     reason: '',
-    launchDir: resolve(process.cwd()),
+    launchCwd: currentDir(),
   };
   states.set(config, state);
 
@@ -246,11 +381,19 @@ export function attachClientRoots(server: McpServer, config: Config): void {
     });
     if (clientSupportsRoots(state)) {
       void refresh(state, 'initialized');
-    } else if (launchDirRoot(state) !== undefined) {
-      logger.info(
-        'client shares no roots but starts the server in its workspace; using that folder as the allowed path',
-        { path: state.launchDir },
-      );
+    } else if (launchDirFor(state) !== undefined) {
+      const launch = launchDirFor(state)!;
+      if ('refused' in launch) {
+        logger.info(
+          'client shares no roots; the folder it started the server in is not used, so file tools are disabled',
+          { path: launch.path ?? null, reason: launch.refused },
+        );
+      } else {
+        logger.info(
+          'client shares no roots; using the folder it started the server in as the allowed path',
+          { path: launch.path },
+        );
+      }
     } else {
       logger.info(
         'client does not support roots and OPA_MCP_ALLOWED_PATHS is not set; file tools are disabled',
@@ -305,6 +448,8 @@ export function allowedRoots(config: Config): {
   rootsError?: string;
   /** The client said it supports roots. Not looked up when the env list is in use. */
   clientRoots: boolean;
+  /** For a client that shares no roots but starts the server in its folder: why that folder is not used. */
+  launchDirRefused?: { refused: LaunchDirRefusal; path?: string };
 } {
   if (config.allowedPaths.length > 0) {
     return { paths: config.allowedPaths, source: 'env', clientRoots: false };
@@ -312,8 +457,11 @@ export function allowedRoots(config: Config): {
   const state = states.get(config);
   if (state === undefined) return { paths: [], source: 'none', clientRoots: false };
   const clientRoots = clientSupportsRoots(state);
-  const launchDir = launchDirRoot(state);
-  if (launchDir !== undefined) return { paths: [launchDir], source: 'client-cwd', clientRoots };
+  const launch = launchDirFor(state);
+  if (launch !== undefined) {
+    if (!('refused' in launch)) return { paths: [launch.path], source: 'client-cwd', clientRoots };
+    return { paths: [], source: 'none', clientRoots, launchDirRefused: launch };
+  }
   if (state.inflight !== undefined) {
     // The list held now predates a change the client reported. Nothing is
     // allowed until the new one arrives.

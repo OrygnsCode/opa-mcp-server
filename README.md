@@ -231,11 +231,13 @@ args = ["-y", "@orygn/opa-mcp"]
 ```
 
 Codex does not share MCP roots. It starts the server in the folder you
-opened, and the file tools use that folder. For other folders, set
-`OPA_MCP_ALLOWED_PATHS` to absolute paths in an `env` table under the
+opened, and the file tools use that folder. They stay off when that folder
+is your home folder or above it, the top of a drive, a system or program
+folder, inside Codex's own folder, or in a container. For other folders,
+set `OPA_MCP_ALLOWED_PATHS` to absolute paths in an `env` table under the
 server. Codex asks before every call to a tool that is not marked
-read-only; `default_tools_approval_mode = "approve"` under the server
-turns that off for this server.
+read-only; `default_tools_approval_mode = "approve"` under the server turns
+that off for this server.
 
 ### Cursor
 
@@ -705,8 +707,9 @@ be exposed on the network.
 - File-based tools refuse to read or write anything outside
   `OPA_MCP_ALLOWED_PATHS` or, when it is unset, outside the folders the
   client shares as MCP roots (for Codex, which shares none, the folder it
-  started the server in, unless that is the top of a drive). With neither,
-  file tools return
+  started the server in, unless that is a home, system or program folder,
+  the top of a drive or volume, or in a container). With neither, file
+  tools return
   `PATH_NOT_ALLOWED`. If the client's roots cannot be read, file tools are
   disabled rather than left on the previous list. A folder is refused when a
   link anywhere inside it leads outside those folders, since `opa`, `regal`

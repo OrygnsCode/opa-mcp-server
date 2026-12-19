@@ -195,6 +195,6 @@ describe('Codex over stdio: no roots, started in the workspace', () => {
 
   it('logs the folder it uses', () => {
     const log = readFileSync(join(scratch, 'codex.log'), 'utf8');
-    expect(log).toContain('client shares no roots but starts the server in its workspace');
+    expect(log).toContain('client shares no roots; using the folder it started the server in');
   });
 });
