@@ -92,18 +92,12 @@ jobs:
       # vitest.coverage.config.ts) so the report reflects every test
       # that actually exercises src/. That requires opa and regal on
       # PATH - install pinned versions before running coverage.
-      - name: Install OPA
+      # Checked against the digests in scripts/opa-binaries.json and Regal's
+      # checksums.txt.
+      - name: Install OPA and Regal
         run: |
-          curl -fsSL -o /tmp/opa \
-            "https://openpolicyagent.org/downloads/v${OPA_VERSION}/opa_linux_amd64"
-          sudo install -m 0755 /tmp/opa /usr/local/bin/opa
-          opa version
-      - name: Install Regal
-        run: |
-          curl -fsSL -o /tmp/regal \
-            "https://github.com/open-policy-agent/regal/releases/download/v${REGAL_VERSION}/regal_Linux_x86_64"
-          sudo install -m 0755 /tmp/regal /usr/local/bin/regal
-          regal version
+          node scripts/ci-tools.mjs "$RUNNER_TEMP/tools" opa regal
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - run: npm install --no-audit --no-fund --loglevel=error
       - run: npm run test:coverage
       - name: Upload coverage
@@ -127,25 +121,12 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - name: Install OPA
+      # Checked against the digests in scripts/opa-binaries.json and the
+      # checksums.txt of the Regal and Conftest releases.
+      - name: Install OPA, Regal and Conftest
         run: |
-          curl -fsSL -o /tmp/opa \
-            "https://openpolicyagent.org/downloads/v${OPA_VERSION}/opa_linux_amd64"
-          sudo install -m 0755 /tmp/opa /usr/local/bin/opa
-          opa version
-      - name: Install Regal
-        run: |
-          curl -fsSL -o /tmp/regal \
-            "https://github.com/open-policy-agent/regal/releases/download/v${REGAL_VERSION}/regal_Linux_x86_64"
-          sudo install -m 0755 /tmp/regal /usr/local/bin/regal
-          regal version
-      - name: Install Conftest
-        run: |
-          curl -fsSL -o /tmp/conftest.tar.gz \
-            "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
-          tar -xzf /tmp/conftest.tar.gz -C /tmp conftest
-          sudo install -m 0755 /tmp/conftest /usr/local/bin/conftest
-          conftest --version
+          node scripts/ci-tools.mjs "$RUNNER_TEMP/tools" opa regal conftest
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - run: npm install --no-audit --no-fund --loglevel=error
       - run: npm run build
       - run: npm run test:integration
@@ -171,15 +152,9 @@ jobs:
       - name: Install OPA, Regal and Conftest
         run: |
           $tools = Join-Path $env:RUNNER_TEMP 'tools'
-          New-Item -ItemType Directory -Force -Path $tools | Out-Null
-          Invoke-WebRequest -Uri "https://openpolicyagent.org/downloads/v$env:OPA_VERSION/opa_windows_amd64.exe" -OutFile (Join-Path $tools 'opa.exe')
-          Invoke-WebRequest -Uri "https://github.com/open-policy-agent/regal/releases/download/v$env:REGAL_VERSION/regal_Windows_x86_64.exe" -OutFile (Join-Path $tools 'regal.exe')
-          Invoke-WebRequest -Uri "https://github.com/open-policy-agent/conftest/releases/download/v$env:CONFTEST_VERSION/conftest_${env:CONFTEST_VERSION}_Windows_x86_64.zip" -OutFile (Join-Path $tools 'conftest.zip')
-          Expand-Archive -Path (Join-Path $tools 'conftest.zip') -DestinationPath $tools -Force
+          node scripts/ci-tools.mjs $tools opa regal conftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_PATH -Value $tools
-          & (Join-Path $tools 'opa.exe') version
-          & (Join-Path $tools 'regal.exe') version
-          & (Join-Path $tools 'conftest.exe') --version
       - run: npm install --no-audit --no-fund --loglevel=error
       - run: npm run build
       - run: npm run test:integration
@@ -233,6 +208,23 @@ jobs:
           load: true
           tags: opa-mcp:ci
       - run: node scripts/test-docker.mjs opa-mcp:ci
+      # The image builds Conftest with a newer OPA and Go modules than the
+      # release the other jobs download, and Regal from source: run their
+      # suites against the binaries the image ships.
+      - run: npm install --no-audit --no-fund --loglevel=error
+      - run: npm run build
+      - name: Integration tests with the image's binaries
+        run: |
+          bin="$RUNNER_TEMP/image-bin"
+          mkdir -p "$bin"
+          id=$(docker create opa-mcp:ci)
+          for b in opa regal conftest; do docker cp "$id:/usr/local/bin/$b" "$bin/$b"; done
+          docker rm "$id"
+          OPA_BINARY="$bin/opa" REGAL_BINARY="$bin/regal" CONFTEST_BINARY="$bin/conftest" \
+            npx vitest run --config vitest.integration.config.ts \
+              tests/integration/conftest-tools.test.ts \
+              tests/integration/conftest-cli.test.ts \
+              tests/integration/regal-cli.test.ts
 
   claude-plugin:
     name: Claude plugin (${{ matrix.os }})

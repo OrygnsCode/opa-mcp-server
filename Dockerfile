@@ -9,7 +9,7 @@ ARG CONFTEST_VERSION=0.71.1
 # ----------------------------------------------------------------------
 # Build stage: compile TypeScript to dist/
 # ----------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM node:26.15.1-alpine AS build
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
@@ -37,7 +37,7 @@ RUN npm prune --omit=dev && rm -rf node_modules/@orygn
 # ----------------------------------------------------------------------
 # OPA: the released binary, built with go1.27.5.
 # ----------------------------------------------------------------------
-FROM alpine:3.24 AS binaries
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS binaries
 
 ARG OPA_VERSION
 ARG TARGETARCH
@@ -67,36 +67,44 @@ RUN set -eux; \
 #
 # Their released binaries were built with older Go releases (Regal 0.45.0
 # with go1.27.0, Conftest 0.71.1 with go1.27.1), and Conftest 0.71.1 embeds
-# OPA 1.21.1; both have published security fixes since. Each is built the
-# way its .goreleaser config builds it, with the same build tags and version
-# flags, so `regal version` and `conftest --version` report the release.
-# Regal is built as tagged. Conftest is built with OPA_VERSION and the Go
-# libraries below in place of the older ones its go.mod names, and says so
-# in `conftest --version` ("OPA: ..."). Every module is checked against the
-# Go checksum database.
+# OPA 1.21.1; both have published security fixes since. Each is built with
+# the build tags and version flags of its .goreleaser config, so `regal
+# version` and `conftest --version` report the release, and without
+# -trimpath, which would drop the version flags from the build information
+# image scanners read. Every module is checked against the Go checksum
+# database.
 # ----------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS gotools
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS gotools
 
 ARG OPA_VERSION
 ARG REGAL_VERSION
 ARG CONFTEST_VERSION
 ARG TARGETARCH
-# The commit Regal's release tag points at, for `regal version`.
-ARG REGAL_COMMIT=f38f7153bac36a1b761abaa97eb1772fbb8af274
-# Current releases of the Go libraries that scanners flag in Conftest
-# 0.71.1, in place of the versions its go.mod names.
+# Current releases of Go libraries that scanners flag in Conftest 0.71.1.
+# `go get` raises these, OPA, and what OPA in turn requires, much as
+# Conftest's own main branch has.
 ARG CONFTEST_GO_UPDATES="golang.org/x/net@v0.65.0 golang.org/x/crypto@v0.62.0 github.com/go-jose/go-jose/v4@v4.1.9 github.com/klauspost/compress@v1.21.0"
 
-ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 
+# Regal as tagged. `go install` of the module records its version in the
+# binary; the commit and time of the tag come from the module proxy.
 RUN set -eux; \
-    go mod download "github.com/open-policy-agent/regal@v${REGAL_VERSION}"; \
-    cd "$(go env GOMODCACHE)/github.com/open-policy-agent/regal@v${REGAL_VERSION}"; \
-    GOOS=linux GOARCH="${TARGETARCH}" go build -mod=readonly \
+    info="$(go mod download -json "github.com/open-policy-agent/regal@v${REGAL_VERSION}")"; \
+    commit="$(printf '%s' "$info" | sed -n 's/^[[:space:]]*"Hash": "\([0-9a-f]\{40\}\)".*/\1/p')"; \
+    infofile="$(printf '%s' "$info" | sed -n 's/^[[:space:]]*"Info": "\([^"]*\)".*/\1/p')"; \
+    time="$(sed -n 's/.*"Time":"\([^"]*\)".*/\1/p' "$infofile")"; \
+    test -n "$time"; \
+    printf '%s' "$info" | grep -q "\"Ref\": \"refs/tags/v${REGAL_VERSION}\""; \
+    test -n "$commit"; \
+    GOOS=linux GOARCH="${TARGETARCH}" go install \
       -tags regal_standalone,regal_enable_novelty \
-      -ldflags "-s -w -X github.com/open-policy-agent/regal/pkg/version.Version=${REGAL_VERSION} -X github.com/open-policy-agent/regal/pkg/version.Commit=${REGAL_COMMIT}" \
-      -o /out/regal .
+      -ldflags "-s -w -X github.com/open-policy-agent/regal/pkg/version.Version=${REGAL_VERSION} -X github.com/open-policy-agent/regal/pkg/version.Commit=${commit} -X github.com/open-policy-agent/regal/pkg/version.Timestamp=${time}" \
+      "github.com/open-policy-agent/regal@v${REGAL_VERSION}"; \
+    mkdir -p /out; \
+    cp "$(go env GOPATH)/bin/linux_${TARGETARCH}/regal" /out/regal 2>/dev/null || cp "$(go env GOPATH)/bin/regal" /out/regal
 
+# Conftest from its tag's source, with OPA_VERSION and the libraries above.
 RUN set -eux; \
     go mod download "github.com/open-policy-agent/conftest@v${CONFTEST_VERSION}"; \
     cp -R "$(go env GOMODCACHE)/github.com/open-policy-agent/conftest@v${CONFTEST_VERSION}" /src; \
@@ -112,7 +120,7 @@ RUN set -eux; \
 # ----------------------------------------------------------------------
 # Runtime stage: minimal Node + bundled binaries
 # ----------------------------------------------------------------------
-FROM node:26.15.1-alpine AS runtime
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 
 LABEL org.opencontainers.image.title="orygn-opa-mcp"
 LABEL org.opencontainers.image.description="Model Context Protocol server for Open Policy Agent (OPA)"

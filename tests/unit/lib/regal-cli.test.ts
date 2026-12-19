@@ -344,6 +344,45 @@ describe('RegalCli', () => {
         expect(mockRun).toHaveBeenCalledTimes(1);
       });
 
+      it('runs again when Regal printed something before the panic', async () => {
+        const warned = { ...panicked, stderr: `some warning${'\n'}${panicked.stderr}` };
+        mockRun.mockResolvedValueOnce(warned).mockResolvedValueOnce(okSpawn);
+        await regal.fix({ paths: ['/abs/policy.rego'] });
+        expect(mockRun).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([
+        [
+          'a panic inside a fixer, with the fix command further down',
+          'panic: runtime error: invalid memory address or nil pointer dereference\n' +
+            'goroutine 1 [running]:\n' +
+            'github.com/open-policy-agent/regal/pkg/fixer.(*Fixer).Fix(0x1)\n' +
+            '\t/home/runner/work/regal/regal/pkg/fixer/fixer.go:120 +0x10\n' +
+            'github.com/open-policy-agent/regal/cmd.fix({0x1})\n' +
+            '\t/home/runner/work/regal/regal/cmd/fix.go:217 +0x20\n',
+        ],
+        [
+          'a panic in the fix command after files were written',
+          'panic: runtime error: invalid memory address or nil pointer dereference\n' +
+            'goroutine 1 [running]:\n' +
+            'github.com/open-policy-agent/regal/cmd.fix({0x1})\n' +
+            '\t/home/runner/work/regal/regal/cmd/fix.go:288 +0x20\n',
+        ],
+        [
+          'a nil pointer panic in another goroutine first',
+          'panic: runtime error: invalid memory address or nil pointer dereference\n' +
+            'goroutine 7 [running]:\n' +
+            'github.com/open-policy-agent/regal/pkg/linter.lint(0x1)\n' +
+            '\t/home/runner/work/regal/regal/pkg/linter/linter.go:50 +0x10\n',
+        ],
+      ])('does not run again on %s', async (_name, stderr) => {
+        const other = { ...panicked, stderr };
+        mockRun.mockResolvedValueOnce(other);
+        const result = await regal.fix({ paths: ['/abs/policy.rego'] });
+        expect(result).toBe(other);
+        expect(mockRun).toHaveBeenCalledTimes(1);
+      });
+
       it('runs again only once', async () => {
         mockRun.mockResolvedValueOnce(panicked).mockResolvedValueOnce(panicked);
         const result = await regal.fix({ paths: ['/abs/policy.rego'] });

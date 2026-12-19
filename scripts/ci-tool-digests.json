@@ -1,0 +1,17 @@
+{
+  "comment": "sha256 of the Regal and Conftest release assets CI downloads (scripts/ci-tools.mjs). Pinned here so a replaced release asset and checksums.txt are caught. Update with the version: take the lines from the release's checksums.txt.",
+  "regal": {
+    "version": "0.45.0",
+    "sha256": {
+      "regal_Linux_x86_64": "1fcefefe6d0e038dfa129914d96a7e3b3341b149c7d33a964b6db4bf1e8ef732",
+      "regal_Windows_x86_64.exe": "1021572199874f36e1d2aa4d2f2d52eab2dbab398430bac73bb85a6b06cff1d6"
+    }
+  },
+  "conftest": {
+    "version": "0.71.1",
+    "sha256": {
+      "conftest_0.71.1_Linux_x86_64.tar.gz": "c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985",
+      "conftest_0.71.1_Windows_x86_64.zip": "34d623334b5e7ed4465bf62a4cb3b092684859cd3d224bbd390925a0852b922a"
+    }
+  }
+}

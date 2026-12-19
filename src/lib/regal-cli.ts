@@ -65,18 +65,26 @@ function fixArgs(input: FixInput, force: boolean, configFile: string | undefined
 
 /**
  * The panic Regal 0.45.0 ends `regal fix` with when it finds no user
- * configuration: Go's nil pointer message, raised in the fix command itself,
- * exit code 2.
+ * configuration: Go's nil pointer message, raised by the fix command itself
+ * at cmd/fix.go:176, where it reads the configuration's ignore list, exit
+ * code 2. Only that frame counts: a panic anywhere else, such as in a fixer
+ * or in the report after files were written, is a different failure and must
+ * not be run again with another configuration.
  */
 function crashedWithoutConfig(result: SpawnResult): boolean {
+  if (result.exitCode !== 2 || result.timedOut || result.aborted) return false;
+  const lines = result.stderr.split(/\r?\n/);
+  const panic = lines.findIndex((l) =>
+    l.startsWith('panic: runtime error: invalid memory address or nil pointer dereference'),
+  );
+  if (panic === -1) return false;
+  const goroutine = lines.findIndex((l, i) => i > panic && /^goroutine \d+ \[running\]:$/.test(l));
+  if (goroutine === -1) return false;
+  const frame = lines[goroutine + 1] ?? '';
+  const where = lines[goroutine + 2] ?? '';
   return (
-    result.exitCode === 2 &&
-    !result.timedOut &&
-    !result.aborted &&
-    result.stderr.includes(
-      'panic: runtime error: invalid memory address or nil pointer dereference',
-    ) &&
-    /regal\/cmd\.fix\(/.test(result.stderr)
+    frame.startsWith('github.com/open-policy-agent/regal/cmd.fix(') &&
+    /[\\/]cmd[\\/]fix\.go:176(?: |$)/.test(where.trim())
   );
 }
 

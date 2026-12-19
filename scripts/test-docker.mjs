@@ -11,7 +11,8 @@
  *   2. the opa, regal and conftest in the image are the versions the
  *      Dockerfile pins
  *   3. rego_eval runs a policy on that opa, and rego_lint runs regal
- *   4. conftest_test reads a file from the mounted folder
+ *   4. conftest_test reads a file from the mounted folder, and conftest_verify
+ *      runs a policy's tests there
  *   5. rego_fix runs in a folder that has no Regal configuration
  *   6. git is on PATH, which conftest pull needs for Git URLs
  *   7. Node is the pinned release, and npm is not in the image
@@ -20,7 +21,7 @@
  * Usage stats are off for the run. Exits 0 on pass, 1 on failure.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +61,18 @@ try {
     {
       mode: 0o644,
     },
+  );
+  // A conftest policy with its tests, for conftest_verify.
+  mkdirSync(join(work, 'k8s'), { mode: 0o755 });
+  writeFileSync(
+    join(work, 'k8s', 'policy.rego'),
+    'package main\n\ndeny contains "no replicas" if not input.spec.replicas\n',
+    { mode: 0o644 },
+  );
+  writeFileSync(
+    join(work, 'k8s', 'policy_test.rego'),
+    'package main\n\ntest_denied if deny["no replicas"] with input as {"spec": {}}\n\ntest_allowed if count(deny) == 0 with input as {"spec": {"replicas": 2}}\n',
+    { mode: 0o644 },
   );
 
   child = spawn(
@@ -170,6 +183,11 @@ try {
     fail(`conftest_test did not report the failure: ${JSON.stringify(tested).slice(0, 300)}`);
   }
   console.log('  conftest_test ok');
+  const verified = await call('conftest_verify', { policy: '/policies/k8s' });
+  if (verified?.data?.passed !== true || verified.data.summary?.totalPassed !== 2) {
+    fail(`conftest_verify did not pass both tests: ${JSON.stringify(verified).slice(0, 300)}`);
+  }
+  console.log('  conftest_verify ok');
 
   // 5. regal fix runs in a folder with no Regal configuration, where Regal
   // 0.45.0 panics unless the server hands it an empty one.
@@ -189,7 +207,9 @@ try {
   console.log(`  ${git.stdout.trim()}`);
 
   // 7. Node is the pinned release, and npm, which the server never runs, is gone.
-  const nodePin = dockerfile.match(/^FROM node:(\d+\.\d+\.\d+)-alpine AS runtime$/m)?.[1];
+  const nodePin = dockerfile.match(
+    /^FROM node:(\d+\.\d+\.\d+)-alpine(?:@sha256:[0-9a-f]{64})? AS runtime$/m,
+  )?.[1];
   const node = inImage('node', '--version');
   if (!nodePin || node.stdout.trim() !== `v${nodePin}`) {
     fail(`the image runs Node ${node.stdout.trim()}, the Dockerfile pins ${nodePin}`);
