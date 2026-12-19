@@ -12,7 +12,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { isDirectory, validatePath, windowsDrivePath } from '../../../src/lib/security.js';
+import {
+  hasProtectedSegment,
+  isDirectory,
+  isProtectedName,
+  validatePath,
+  windowsDrivePath,
+} from '../../../src/lib/security.js';
 
 /**
  * Directory link: a junction on Windows, which needs no privilege, a symlink
@@ -188,6 +194,26 @@ describe('validatePath — mustExist option', () => {
   it('passes when mustExist is true and the file exists', () => {
     const result = validatePath(realFile, [allowedRoot], { mustExist: true });
     expect(result.ok).toBe(true);
+  });
+
+  it('says a missing file is missing when it is spelled through a link to the root', async (ctx) => {
+    // The root is the link; the path names the target. Both lead to one folder,
+    // so the file is missing there, not outside the roots.
+    const link = join(allowedRoot, '..', `link-${Date.now()}`);
+    if (!(await linkDir(link, allowedRoot))) return ctx.skip();
+    try {
+      const viaTarget = validatePath(join(allowedRoot, 'gone.rego'), [link], { mustExist: true });
+      expect(viaTarget.error?.error?.code).toBe('PATH_NOT_FOUND');
+      const viaLink = validatePath(join(link, 'gone.rego'), [allowedRoot], { mustExist: true });
+      expect(viaLink.error?.error?.code).toBe('PATH_NOT_FOUND');
+      // A missing file outside both is still outside.
+      const outside = validatePath(join(link, '..', 'elsewhere', 'gone.rego'), [link], {
+        mustExist: true,
+      });
+      expect(outside.error?.error?.code).toBe('PATH_NOT_ALLOWED');
+    } finally {
+      await rm(link, { recursive: false, force: true });
+    }
   });
 
   it('passes when mustExist is false and the file is missing (write case)', () => {
@@ -455,5 +481,229 @@ describe('validatePath - links inside a folder', () => {
       ctx.skip('cannot create directory links here');
     expect(validatePath(folder, [allowedRoot], { mustExist: true }).ok).toBe(true);
     await rm(folder, { recursive: true, force: true });
+  });
+});
+
+describe('validatePath - write targets in folders other programs act on', () => {
+  const write = { write: true } as const;
+  const refusedWrite = (p: string, roots = [allowedRoot], mustExist = false) => {
+    const r = validatePath(p, roots, { ...write, mustExist });
+    return (
+      !r.ok &&
+      r.error?.error?.code === 'PATH_NOT_ALLOWED' &&
+      /does not write inside/.test(r.error.error.message)
+    );
+  };
+
+  it.each([
+    ['.git', 'hooks', 'pre-commit'],
+    ['.git', 'config'],
+    ['sub', '.git', 'hooks'],
+    ['.claude', 'settings.json'],
+    ['.codex', 'config.toml'],
+    ['.agents', 'skills', 'x', 'SKILL.md'],
+    ['.cursor', 'mcp.json'],
+    ['.vscode', 'tasks.json'],
+    ['.husky', 'pre-commit'],
+    ['.mcp.json'],
+    ['.envrc'],
+    ['.pre-commit-config.yaml'],
+    ['.devcontainer', 'devcontainer.json'],
+    ['.gemini', 'settings.json'],
+    ['.idea', 'workspace.xml'],
+  ])('refuses a write to %s', (...parts) => {
+    expect(refusedWrite(join(allowedRoot, ...parts))).toBe(true);
+  });
+
+  it('allows reading the same paths: conftest checks files such as .mcp.json', async () => {
+    const file = join(allowedRoot, '.mcp.json');
+    await writeFile(file, '{}');
+    try {
+      expect(validatePath(file, [allowedRoot], { mustExist: true }).ok).toBe(true);
+      expect(refusedWrite(file, [allowedRoot], true)).toBe(true);
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  it.each(['.GIT', '.Git', '.Claude', '.VSCode', '.MCP.JSON'])(
+    'compares %s without regard to case',
+    (name) => {
+      expect(refusedWrite(join(allowedRoot, name, 'x'))).toBe(true);
+    },
+  );
+
+  it('ignores code points that some filesystems drop from names', () => {
+    expect(refusedWrite(join(allowedRoot, '.g\u200cit', 'hooks'))).toBe(true);
+    expect(refusedWrite(join(allowedRoot, '\ufeff.claude', 'x'))).toBe(true);
+  });
+
+  it('allows names that only look alike', () => {
+    for (const name of [
+      '.gitignore',
+      '.github',
+      'git',
+      '.gitkeep',
+      'my.git',
+      '.claude-notes',
+      '.vscode-old',
+    ]) {
+      expect(validatePath(join(allowedRoot, name, 'x.rego'), [allowedRoot], write).ok).toBe(true);
+    }
+  });
+
+  it('allows writes below a root that is itself inside such a folder', async () => {
+    const root = join(workDir, '.claude', 'skills', 'policy');
+    await mkdir(root, { recursive: true });
+    expect(validatePath(join(root, 'x.rego'), [root], write).ok).toBe(true);
+    expect(refusedWrite(join(root, '.git', 'x'), [root])).toBe(true);
+  });
+
+  it('allows a path that is clean below one of the roots holding it', async () => {
+    const inner = join(allowedRoot, '.codex', 'policies');
+    await mkdir(inner, { recursive: true });
+    try {
+      expect(validatePath(join(inner, 'x.rego'), [allowedRoot, inner], write).ok).toBe(true);
+      expect(refusedWrite(join(inner, 'x.rego'), [allowedRoot])).toBe(true);
+    } finally {
+      await rm(join(allowedRoot, '.codex'), { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a write reaching such a folder through a link', async (ctx) => {
+    const gitDir = join(allowedRoot, '.git');
+    const innocent = join(allowedRoot, 'innocent');
+    await mkdir(join(gitDir, 'hooks'), { recursive: true });
+    try {
+      if (!(await linkDir(innocent, gitDir))) ctx.skip('cannot create directory links here');
+      expect(refusedWrite(join(innocent, 'hooks', 'pre-commit'))).toBe(true);
+      expect(refusedWrite(join(innocent, 'hooks'), [allowedRoot], true)).toBe(true);
+      // Reading through the link stays allowed, as for the folder itself.
+      expect(validatePath(join(innocent, 'hooks'), [allowedRoot], { mustExist: true }).ok).toBe(
+        true,
+      );
+    } finally {
+      await rm(innocent, { recursive: true, force: true });
+      await rm(gitDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a write through a link named .git, which git follows', async (ctx) => {
+    const clean = join(allowedRoot, 'clean');
+    const named = join(allowedRoot, 'nested', '.git');
+    await mkdir(clean, { recursive: true });
+    await mkdir(join(allowedRoot, 'nested'), { recursive: true });
+    try {
+      if (!(await linkDir(named, clean))) ctx.skip('cannot create directory links here');
+      expect(refusedWrite(join(named, 'config'))).toBe(true);
+    } finally {
+      await rm(join(allowedRoot, 'nested'), { recursive: true, force: true });
+      await rm(clean, { recursive: true, force: true });
+    }
+  });
+
+  it('checks a target that does not exist, with or without mustExist', () => {
+    expect(refusedWrite(join(allowedRoot, 'new', '.git', 'config'))).toBe(true);
+    expect(refusedWrite(join(allowedRoot, 'new', '.git', 'config'), [allowedRoot], true)).toBe(
+      true,
+    );
+  });
+
+  it('reports an outside path as outside, not as protected', () => {
+    const r = validatePath(join(workDir, 'elsewhere', '.git', 'x'), [allowedRoot], write);
+    expect(r.error?.error?.message).toMatch(/outside allowed roots/);
+  });
+
+  it('isProtectedName and hasProtectedSegment', () => {
+    expect(isProtectedName('.git')).toBe(true);
+    expect(isProtectedName('.git ')).toBe(true);
+    expect(isProtectedName('.git.')).toBe(true);
+    expect(isProtectedName('.gitignore')).toBe(false);
+    expect(hasProtectedSegment(join('a', '.codex', 'b'))).toBe('.codex');
+    expect(hasProtectedSegment(join('a', 'b'))).toBeUndefined();
+  });
+});
+
+describe('validatePath - write targets git acts on, whatever their name', () => {
+  let root: string;
+
+  /** A folder git would use as its git folder: HEAD, objects and refs. */
+  async function gitFolder(dir: string): Promise<void> {
+    await mkdir(join(dir, 'objects'), { recursive: true });
+    await mkdir(join(dir, 'refs'), { recursive: true });
+    await writeFile(join(dir, 'HEAD'), 'ref: refs/heads/main\n');
+  }
+
+  const write = (p: string) => validatePath(p, [root], { write: true });
+  const read = (p: string) => validatePath(p, [root], { mustExist: true });
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'orygn-sec-git-'));
+  });
+
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('refuses writes into the git folder of a .git file layout (.bare)', async () => {
+    const proj = join(root, 'proj');
+    await gitFolder(join(proj, '.bare'));
+    await mkdir(join(proj, '.bare', 'hooks'), { recursive: true });
+    await writeFile(join(proj, '.git'), 'gitdir: ./.bare\n');
+    for (const target of [
+      join(proj, '.bare', 'hooks', 'post-checkout'),
+      join(proj, '.bare', 'config'),
+      join(proj, '.bare'),
+    ]) {
+      const r = write(target);
+      expect(r.ok, target).toBe(false);
+      expect(r.error?.error?.message).toMatch(/does not write inside \.bare/);
+    }
+    expect(read(join(proj, '.bare', 'HEAD')).ok).toBe(true);
+    expect(write(join(proj, 'policy', 'x.rego')).ok).toBe(true);
+  });
+
+  it('refuses writes into a bare repository, and the repository folder itself', async () => {
+    const bare = join(root, 'mirror.git');
+    await gitFolder(bare);
+    expect(write(join(bare, 'hooks', 'pre-receive')).ok).toBe(false);
+    expect(write(bare).ok).toBe(false);
+  });
+
+  it('refuses writes into the hooks folder core.hooksPath names', async () => {
+    const repo = join(root, 'with-hooks');
+    await gitFolder(join(repo, '.git'));
+    await writeFile(
+      join(repo, '.git', 'config'),
+      '[core]\n\trepositoryformatversion = 0\n\thooksPath = tools/git-hooks # team hooks\n[remote "origin"]\n\turl = x\n',
+    );
+    await mkdir(join(repo, 'tools', 'git-hooks'), { recursive: true });
+    const r = write(join(repo, 'tools', 'git-hooks', 'pre-commit'));
+    expect(r.ok).toBe(false);
+    expect(r.error?.error?.message).toMatch(/core\.hooksPath/);
+    expect(write(join(repo, 'tools', 'other', 'x.rego')).ok).toBe(true);
+    expect(read(join(repo, 'tools', 'git-hooks')).ok).toBe(true);
+  });
+
+  it('reads core.hooksPath from the common git folder of a worktree too', async () => {
+    const main = join(root, 'main-repo');
+    await gitFolder(join(main, '.git'));
+    await writeFile(join(main, '.git', 'config'), '[core]\n\thooksPath = /abs/never\n');
+    const common = join(root, 'common-store');
+    await gitFolder(common);
+    await writeFile(join(common, 'config'), '[core]\n\thooksPath = hooks-dir\n');
+    const wtGit = join(common, 'worktrees', 'wt');
+    await mkdir(wtGit, { recursive: true });
+    await writeFile(join(wtGit, 'HEAD'), 'ref: refs/heads/wt\n');
+    await writeFile(join(wtGit, 'commondir'), '../..\n');
+    const wt = join(root, 'wt');
+    await mkdir(join(wt, 'hooks-dir'), { recursive: true });
+    await writeFile(join(wt, '.git'), `gitdir: ${wtGit}\n`);
+    expect(write(join(wt, 'hooks-dir', 'pre-commit')).ok).toBe(false);
+    expect(write(join(wt, 'src', 'x.rego')).ok).toBe(true);
+  });
+
+  it('refuses .githooks by name, configured or not', () => {
+    expect(write(join(root, 'any', '.githooks', 'pre-commit')).ok).toBe(false);
   });
 });

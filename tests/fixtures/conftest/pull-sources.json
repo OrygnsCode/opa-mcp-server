@@ -1,0 +1,1793 @@
+{
+ "source": "Sources that conftest v0.71.1 (downloader.Detect, go-getter v1.8.9, go1.27.5, Linux) reads from this machine, or lets a server redirect; generated, then sampled per reason",
+ "refuse": [
+  {
+   "url": "/etc",
+   "why": "local"
+  },
+  {
+   "url": "file:/etc//..",
+   "why": "local"
+  },
+  {
+   "url": "localhost/",
+   "why": "local"
+  },
+  {
+   "url": "git::/etc//..",
+   "why": "local"
+  },
+  {
+   "url": "git::file:/etc/",
+   "why": "local"
+  },
+  {
+   "url": "git:::x",
+   "why": "local"
+  },
+  {
+   "url": "file::./x//..",
+   "why": "local"
+  },
+  {
+   "url": "file::file://localhost/etc/",
+   "why": "local"
+  },
+  {
+   "url": "file::ssh://git@h/x/",
+   "why": "local"
+  },
+  {
+   "url": "file::x.amazonaws.com/y/",
+   "why": "local"
+  },
+  {
+   "url": "file::x/quay.io/",
+   "why": "local"
+  },
+  {
+   "url": "file::localhost",
+   "why": "local"
+  },
+  {
+   "url": "file::https://[::1/x//..",
+   "why": "local"
+  },
+  {
+   "url": "file::docker.io/o/p",
+   "why": "local"
+  },
+  {
+   "url": "hg::/etc//..",
+   "why": "local"
+  },
+  {
+   "url": "hg::file:/etc/",
+   "why": "local"
+  },
+  {
+   "url": "hg:::x",
+   "why": "local"
+  },
+  {
+   "url": "https://user name@h/x%2f",
+   "why": "local"
+  },
+  {
+   "url": "https://h%41/x.tar.gz/",
+   "why": "local"
+  },
+  {
+   "url": "https://h:80x/x/#f",
+   "why": "local"
+  },
+  {
+   "url": "https://[::1/x%2F",
+   "why": "local"
+  },
+  {
+   "url": "https://ex ample.com/x/.",
+   "why": "local"
+  },
+  {
+   "url": "https://h|/%E9/",
+   "why": "local"
+  },
+  {
+   "url": "https://ué@h/x%2f",
+   "why": "local"
+  },
+  {
+   "url": "http://user name@h/x.tar.gz/",
+   "why": "local"
+  },
+  {
+   "url": "http://h%2e/x/#f",
+   "why": "local"
+  },
+  {
+   "url": "http://[::1]x/x",
+   "why": "local"
+  },
+  {
+   "url": "http://[::1/x//sub/",
+   "why": "local"
+  },
+  {
+   "url": "http://h{}/x#frag/",
+   "why": "local"
+  },
+  {
+   "url": "http://h\\x/x/",
+   "why": "local"
+  },
+  {
+   "url": "http://ué@h/",
+   "why": "local"
+  },
+  {
+   "url": "oci://h%41/x/?y",
+   "why": "local"
+  },
+  {
+   "url": "oci://h%2e/x/%2e%2e/",
+   "why": "local"
+  },
+  {
+   "url": "oci://[::1]x",
+   "why": "local"
+  },
+  {
+   "url": "oci://ex ample.com/x%2F?y",
+   "why": "local"
+  },
+  {
+   "url": "oci://h{}/x/..",
+   "why": "local"
+  },
+  {
+   "url": "oci://h\\x/%ff/",
+   "why": "local"
+  },
+  {
+   "url": "ssh://user name@h/x%2F",
+   "why": "local"
+  },
+  {
+   "url": "ssh://h%41/x/.",
+   "why": "local"
+  },
+  {
+   "url": "ssh://h:80x/%E9/",
+   "why": "local"
+  },
+  {
+   "url": "ssh://[::1/x%2f",
+   "why": "local"
+  },
+  {
+   "url": "ssh://ex ample.com/x.tar.gz/",
+   "why": "local"
+  },
+  {
+   "url": "ssh://h|/x/#f",
+   "why": "local"
+  },
+  {
+   "url": "ssh://ué@h/x",
+   "why": "local"
+  },
+  {
+   "url": "git://user name@h/x//sub/",
+   "why": "local"
+  },
+  {
+   "url": "git://h%2e/x#frag/",
+   "why": "local"
+  },
+  {
+   "url": "git://[::1]x/x/",
+   "why": "local"
+  },
+  {
+   "url": "git://[::1/",
+   "why": "local"
+  },
+  {
+   "url": "git://h{}/x/?y",
+   "why": "local"
+  },
+  {
+   "url": "git://h|/x/%2e%2e/",
+   "why": "local"
+  },
+  {
+   "url": "git://ué@h",
+   "why": "local"
+  },
+  {
+   "url": "s3://h%41/x%2F?y",
+   "why": "local"
+  },
+  {
+   "url": "s3://h%2e/x/..",
+   "why": "local"
+  },
+  {
+   "url": "s3://[::1]x/%ff/",
+   "why": "local"
+  },
+  {
+   "url": "s3://ex ample.com/x%2F",
+   "why": "local"
+  },
+  {
+   "url": "s3://h{}/x/.",
+   "why": "local"
+  },
+  {
+   "url": "s3://h\\x/%E9/",
+   "why": "local"
+  },
+  {
+   "url": "ftp://user name@h/x%2f",
+   "why": "local"
+  },
+  {
+   "url": "ftp://h%41/x.tar.gz/",
+   "why": "local"
+  },
+  {
+   "url": "ftp://h:80x/x/#f",
+   "why": "local"
+  },
+  {
+   "url": "ftp://[::1/x",
+   "why": "local"
+  },
+  {
+   "url": "ftp://ex ample.com/x//sub/",
+   "why": "local"
+  },
+  {
+   "url": "ftp://h|/x#frag/",
+   "why": "local"
+  },
+  {
+   "url": "ftp://ué@h/x/",
+   "why": "local"
+  },
+  {
+   "url": "HTTPS://user name@h/",
+   "why": "local"
+  },
+  {
+   "url": "HTTPS://h%2e/x/?y",
+   "why": "local"
+  },
+  {
+   "url": "HTTPS://h:80x/x/%2e%2e/",
+   "why": "local"
+  },
+  {
+   "url": "HTTPS://[::1",
+   "why": "local"
+  },
+  {
+   "url": "HTTPS://h{}/x%2F?y",
+   "why": "local"
+  },
+  {
+   "url": "HTTPS://h|/x/..",
+   "why": "local"
+  },
+  {
+   "url": "HTTPS://ué@h/%ff/",
+   "why": "local"
+  },
+  {
+   "url": "git::https://h%41/x%2F",
+   "why": "local"
+  },
+  {
+   "url": "git::https://h%2e/x/.",
+   "why": "local"
+  },
+  {
+   "url": "git::https://[::1]x/%E9/",
+   "why": "local"
+  },
+  {
+   "url": "git::https://ex ample.com/x%2F?y",
+   "why": "local"
+  },
+  {
+   "url": "git::https://h{}/x/..",
+   "why": "local"
+  },
+  {
+   "url": "git::https://h\\x/%ff/",
+   "why": "local"
+  },
+  {
+   "url": "git::http://user name@h/x%2F",
+   "why": "local"
+  },
+  {
+   "url": "git::http://h%41/x/.",
+   "why": "local"
+  },
+  {
+   "url": "git::http://h:80x/%E9/",
+   "why": "local"
+  },
+  {
+   "url": "git::http://[::1/x%2f",
+   "why": "local"
+  },
+  {
+   "url": "git::http://ex ample.com/x.tar.gz/",
+   "why": "local"
+  },
+  {
+   "url": "git::http://h|/x/#f",
+   "why": "local"
+  },
+  {
+   "url": "git::http://ué@h/x",
+   "why": "local"
+  },
+  {
+   "url": "git::oci://user name@h/x//sub/",
+   "why": "local"
+  },
+  {
+   "url": "git::oci://h%2e/x#frag/",
+   "why": "local"
+  },
+  {
+   "url": "git::oci://[::1]x/x/",
+   "why": "local"
+  },
+  {
+   "url": "git::oci://[::1/",
+   "why": "local"
+  },
+  {
+   "url": "git::oci://h{}/x/?y",
+   "why": "local"
+  },
+  {
+   "url": "git::oci://h|/x/%2e%2e/",
+   "why": "local"
+  },
+  {
+   "url": "git::oci://ué@h",
+   "why": "local"
+  },
+  {
+   "url": "git::ssh://h%41/x%2F?y",
+   "why": "local"
+  },
+  {
+   "url": "git::ssh://h%2e/x/..",
+   "why": "local"
+  },
+  {
+   "url": "git::ssh://[::1]x/%ff/",
+   "why": "local"
+  },
+  {
+   "url": "git::ssh://ex ample.com/x%2F",
+   "why": "local"
+  },
+  {
+   "url": "git::ssh://h{}/x/.",
+   "why": "local"
+  },
+  {
+   "url": "git::ssh://h\\x/%E9/",
+   "why": "local"
+  },
+  {
+   "url": "git::git://user name@h/x%2f",
+   "why": "local"
+  },
+  {
+   "url": "git::git://h%41/x.tar.gz/",
+   "why": "local"
+  },
+  {
+   "url": "git::git://h:80x/x/#f",
+   "why": "local"
+  },
+  {
+   "url": "git::git://[::1/x",
+   "why": "local"
+  },
+  {
+   "url": "git::git://ex ample.com/x//sub/",
+   "why": "local"
+  },
+  {
+   "url": "git::git://h|/x#frag/",
+   "why": "local"
+  },
+  {
+   "url": "git::git://ué@h/x/",
+   "why": "local"
+  },
+  {
+   "url": "git::s3://user name@h/",
+   "why": "local"
+  },
+  {
+   "url": "git::s3://h%2e/x/?y",
+   "why": "local"
+  },
+  {
+   "url": "git::s3://h:80x/x/%2e%2e/",
+   "why": "local"
+  },
+  {
+   "url": "git::s3://[::1",
+   "why": "local"
+  },
+  {
+   "url": "git::s3://h{}/x%2F?y",
+   "why": "local"
+  },
+  {
+   "url": "git::s3://h|/x/..",
+   "why": "local"
+  },
+  {
+   "url": "git::s3://ué@h/%ff/",
+   "why": "local"
+  },
+  {
+   "url": "git::ftp://h%41/x%2F",
+   "why": "local"
+  },
+  {
+   "url": "git::ftp://h%2e/x/.",
+   "why": "local"
+  },
+  {
+   "url": "git::ftp://[::1]x/%E9/",
+   "why": "local"
+  },
+  {
+   "url": "git::ftp://ex ample.com/x%2f",
+   "why": "local"
+  },
+  {
+   "url": "git::ftp://h{}/x.tar.gz/",
+   "why": "local"
+  },
+  {
+   "url": "git::ftp://h\\x/x/#f",
+   "why": "local"
+  },
+  {
+   "url": "git::HTTPS://user name@h/x",
+   "why": "local"
+  },
+  {
+   "url": "git::HTTPS://h%41/x//sub/",
+   "why": "local"
+  },
+  {
+   "url": "git::HTTPS://h:80x/x#frag/",
+   "why": "local"
+  },
+  {
+   "url": "https://h/x/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::?x",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https://h/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https://h:/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https://[fe80::1%25en0]/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https://h\"/x.tar.gz/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https://h'(/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https://h:65536/x/%2e%2e/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http://h:/%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http://[fe80::1%25en0]/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http://h\"/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http://h'(/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http://h:65536/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "HTTPS://h:/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "HTTPS://[::1]:80/x/%2e%2e/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "HTTPS://h\"/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "HTTPS://h'(/x/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "HTTPS://h:65536/%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::https://u@p@h/x.tar.gz/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::https://[::1]/x/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::https://[::1/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::https://h\"/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::https://@h/x/%2e%2e/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::https://localhost:5000/x/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::http://u:p@h/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::http://h:/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::http://[::1]:80/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::http://bücher.de/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::http:///x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::http://h'(/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::http://h:65536/x/%2e%2e/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::oci://h%41/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::oci://[::1]/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::oci://[::1/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::oci://h\"/%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::oci://ué@h/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::oci://localhost:5000/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ssh://u:p@h/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ssh://h:/%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ssh://[::1]:80/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ssh://bücher.de/x.tar.gz/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ssh:///x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ssh://h'(/%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::git://h/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::git://h%41/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::git://[::1]/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::git://ex ample.com/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::git://h\"/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::git://ué@h/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::git://localhost:5000/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::s3://u:p@h/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::s3://h:/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::s3://[::1]:80/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::s3://bücher.de/x/%2e%2e/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::s3:///%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::s3://h'(/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ftp://h/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ftp://h%41/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ftp://[::1]/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ftp://ex ample.com/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ftp://h\"/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ftp://ué@h/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::ftp://localhost:5000/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::HTTPS://u:p@h/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::HTTPS://h:/x.tar.gz/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::HTTPS://[::1]:80/x/%2e%2e/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::HTTPS://h<>/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::HTTPS:///",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "http::HTTPS://h'(/x.tar.gz/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::https://h/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::https://h%2e/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::https://[::1]/x.tar.gz/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::https://h{}/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::https://h|/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::https://h;x/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::https://localhost:5000/x.tar.gz/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::http://u@p@h/x/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::http://h:80/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::http://[fe80::1%25en0]/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::http://h<>/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::http://@h/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::http://127.0.0.1:5000/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::oci://h/x.tar.gz/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::oci://h:80x/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::oci://[::1]x/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::oci://h{}/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::oci://h|/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::oci://h;x/%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::oci://h:65536/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ssh://u@p@h/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ssh://h:80/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ssh://[fe80::1%25en0]/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ssh://h<>/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ssh://@h/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ssh://127.0.0.1:5000/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::git://h/x/%2e%2e/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::git://h:80x/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::git://[::1]x/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::git://h{}/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::git://h\\x/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::git://h;x/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::git://h:65536/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::s3://u@p@h/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::s3://h:80/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::s3://[fe80::1%25en0]/%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::s3://h<>/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::s3://@h/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::s3://127.0.0.1:5000/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ftp://user name@h/x%2f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ftp://h:80x/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ftp://[::1]x/x/?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ftp://bücher.de/x/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ftp://h\\x/x%2F",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ftp://h;x/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::ftp://h:65536/x%2F?y",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::HTTPS://u@p@h/x/#f",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::HTTPS://h:80/%ff/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::HTTPS://[fe80::1%25en0]/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::HTTPS://h<>/x/%2e%2e/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "https::HTTPS://@h/%E9/",
+   "why": "x-terraform-get"
+  },
+  {
+   "url": "hg::C:/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::C:/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::C:/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::C:\\x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::C:\\x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::C:\\x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::c:x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::c:x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::c:x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x///..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x//",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x.tar.gz",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x.tar.gz//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x.tar.gz/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x.tar.gz///..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/x.tar.gz//",
+   "why": "hg"
+  },
+  {
+   "url": "hg::http://h/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::http://h///..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::http://h//",
+   "why": "hg"
+  },
+  {
+   "url": "hg::HTTPS://h/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::HTTPS://h/x///..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::HTTPS://h/x//",
+   "why": "hg"
+  },
+  {
+   "url": "hg::ssh://git@h/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::ssh://git@h/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::ssh://git@h/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git@h:x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git@h:x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git@h:x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git@h:/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git@h:/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git@h:/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::github.com/o/r",
+   "why": "hg"
+  },
+  {
+   "url": "hg::github.com/o/r//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::github.com/o/r/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::github.com/o/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::github.com/o/r/s/t",
+   "why": "hg"
+  },
+  {
+   "url": "hg::github.com/o/r/s/t//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::github.com/o/r/s/t/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::b.s3.amazonaws.com/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::b.s3.amazonaws.com/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::b.s3.amazonaws.com/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x.amazonaws.com/y",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x.amazonaws.com/y//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x.amazonaws.com/y/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::s3.amazonaws.com/b/k",
+   "why": "hg"
+  },
+  {
+   "url": "hg::s3.amazonaws.com/b/k//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::s3.amazonaws.com/b/k/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::storage.googleapis.com/a/b/c/d",
+   "why": "hg"
+  },
+  {
+   "url": "hg::storage.googleapis.com/a/b/c/d//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::storage.googleapis.com/a/b/c/d/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::www.googleapis.com/storage/v1/b/o",
+   "why": "hg"
+  },
+  {
+   "url": "hg::www.googleapis.com/storage/v1/b/o//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::www.googleapis.com/storage/v1/b/o/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::/tmp/x.googleapis.com/y/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::gcr.io/p/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::gcr.io/p/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::gcr.io/p/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x/gcr.io",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x/gcr.io//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x/gcr.io/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::/tmp/gcr.io/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::/tmp/gcr.io/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::/tmp/gcr.io/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::quay.io/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::quay.io/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::quay.io/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::localhost:5000/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::localhost:5000/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::localhost:5000/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::LOCALHOST:5000/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::LOCALHOST:5000/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::LOCALHOST:5000/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::127.0.0.1:5000/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::127.0.0.1:5000/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::127.0.0.1:5000/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::::1:5000/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::::1:5000/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::::1:5000/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::/tmp/localhost:5000/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::/tmp/localhost:5000/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::/tmp/localhost:5000/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::oci://h/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::oci://h/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::oci://h/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::OCI://h/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::OCI://h/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::OCI://h/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::a:b",
+   "why": "hg"
+  },
+  {
+   "url": "hg::a:b//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::a:b/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a%2F",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a%2F//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a%2F/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a/.",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a/.//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a/./",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a/..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a/..//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a/../",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a\\",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a\\//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::https://h/a\\/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git::",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git:://..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::git::/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::pkg.dev/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::pkg.dev/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::pkg.dev/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x.pkg.dev/y",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x.pkg.dev/y//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::x.pkg.dev/y/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::123456789012.dkr.ecr.us-east-1.amazonaws.com/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::123456789012.dkr.ecr.us-east-1.amazonaws.com/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "hg::123456789012.dkr.ecr.us-east-1.amazonaws.com/x/",
+   "why": "hg"
+  },
+  {
+   "url": "hg::azurecr.io/x",
+   "why": "hg"
+  },
+  {
+   "url": "hg::azurecr.io/x//..",
+   "why": "hg"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file:/etc/passwd",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file:/etc/passwd",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file:/etc/passwd",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file:./SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file:./SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file:./SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file:SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file:SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file:SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file:git::/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file:git::/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file:git::/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?a=1&checksum=sha256:00&checksum=file:/etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?a=1&checksum=sha256:00&checksum=file:/etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?a=1&checksum=sha256:00&checksum=file:/etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "oci://h/x?checksum=file:/etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::oci://h/x?checksum=file:/etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::oci://h/x?checksum=file:/etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file%3A%2Fetc%2Fx",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file%3A%2Fetc%2Fx",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file%3A%2Fetc%2Fx",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file:%2Fetc%2Fx",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file:%2Fetc%2Fx",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file:%2Fetc%2Fx",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file:file:///etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file:file:///etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file:file:///etc/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file:hg::https://h/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file:hg::https://h/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file:hg::https://h/x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://h/p.zip?checksum=file:/etc/x+y",
+   "why": "checksum-local"
+  },
+  {
+   "url": "git::https://h/p.zip?checksum=file:/etc/x+y",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https::https://h/p.zip?checksum=file:/etc/x+y",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://user name@h/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://user name@h/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://user name@h/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://user name@h/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://user name@h",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://user name@h",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h:80x/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h:80x/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h:80x/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h:80x/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h:80x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h:80x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://[::1]x/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://[::1]x/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://[::1]x/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://[::1]x/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://[::1]x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://[::1]x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://[::1/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://[::1/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://[::1/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://[::1/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://[::1",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://[::1",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://ex ample.com/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://ex ample.com/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://ex ample.com/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://ex ample.com/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://ex ample.com",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://ex ample.com",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h{}/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h{}/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h{}/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h{}/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h{}",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h{}",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h|/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h|/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h|/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h|/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h|",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h|",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h\\x/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h\\x/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h\\x/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h\\x/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://h\\x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://h\\x",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://ué@h/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://ué@h/SUMS",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://ué@h/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://ué@h/d/",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:https://ué@h",
+   "why": "checksum-local"
+  },
+  {
+   "url": "https://good/p.zip?checksum=file:git::https://ué@h",
+   "why": "checksum-local"
+  }
+ ]
+}

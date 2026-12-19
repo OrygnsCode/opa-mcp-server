@@ -20,18 +20,18 @@ function a(on: boolean, ...codes: string[]): string {
 
 // ─── Box header ───────────────────────────────────────────────────────────────
 
-// Visible content of the middle row (between the │ chars):
-//   "  opa-mcp  v0.1.5  by Orygn " = 28 chars
-// Box top/bottom uses 28 dashes so all three rows are the same width.
+// The top and bottom are as wide as the visible middle row, which grows with
+// the version number: a fixed 28 fitted v0.1.5 and not v0.12.0.
 
 function boxHeader(col: boolean): string {
-  const border = `${a(col, D)}╭────────────────────────────╮${a(col, R)}`;
+  const width = `  opa-mcp  v${SERVER_VERSION}  by Orygn `.length;
+  const border = `${a(col, D)}╭${'─'.repeat(width)}╮${a(col, R)}`;
   const name = `${a(col, B, CY)}opa-mcp${a(col, R)}`;
   const ver = `${a(col, D)}v${SERVER_VERSION}${a(col, R)}`;
   const by = `${a(col, D)}by Orygn${a(col, R)}`;
   const mid =
     `${a(col, D)}│${a(col, R)}` + `  ${name}  ${ver}  ${by} ` + `${a(col, D)}│${a(col, R)}`;
-  const foot = `${a(col, D)}╰────────────────────────────╯${a(col, R)}`;
+  const foot = `${a(col, D)}╰${'─'.repeat(width)}╯${a(col, R)}`;
   return [border, mid, foot].join('\n');
 }
 
@@ -81,7 +81,7 @@ export function formatHelp(col: boolean): string {
   return [
     boxHeader(col),
     '',
-    'Exposes OPA and Regal as MCP tools over stdio.',
+    'Exposes OPA, Regal and Conftest as MCP tools over stdio.',
     'Add to Claude Code, Cursor, or any MCP-compatible client.',
     '',
     h('Configuration (environment variables):'),
@@ -112,6 +112,7 @@ export function formatStartupBanner(config: Config, col: boolean): string {
   const fields = [
     `opa=${config.opaBinary}`,
     `regal=${config.regalBinary}`,
+    `conftest=${config.conftestBinary}`,
     `paths=${paths}`,
     `log=${config.logFile}`,
   ].join('  ');

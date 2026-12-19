@@ -77,7 +77,7 @@ const INSTALLS = new Set([
 ]);
 const CONTEXTS = new Set(['default', 'container']);
 const OPA_SOURCES = new Set(['bundled', 'path', 'custom', 'missing', 'unknown']);
-const FILES = new Set(['allowed_paths', 'roots', 'none']);
+const FILES = new Set(['allowed_paths', 'roots', 'cwd', 'none']);
 const AGES = new Set(['0', '1-7', '8-30', '31-90', '90+']);
 const COUNTS = new Set(['1-9', '10-99', '100+']);
 // The settings a report may name: the documented environment variables

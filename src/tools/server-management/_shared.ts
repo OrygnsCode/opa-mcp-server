@@ -186,6 +186,35 @@ export function mapOpaClientError(
 }
 
 /**
+ * OPA 1.23.3 and later refuse Policy API requests for modules in protected
+ * packages, `system` and below by default (GHSA-vr2q-gvqr-8546), with an HTTP
+ * 400 that read as an unknown error.
+ */
+export function protectedPackageFailure(
+  e: unknown,
+  request: 'upload' | 'stored' | 'stored-put',
+): ToolEnvelope<never> | undefined {
+  if (!(e instanceof OpaHttpError) || e.status !== 400) return undefined;
+  const message = (e.body as { message?: unknown } | undefined)?.message;
+  if (typeof message !== 'string' || !/protected packages/i.test(message)) return undefined;
+  const which =
+    request === 'upload' ? 'the policy uploaded is' : 'the policy stored under this id is';
+  return err(
+    'INVALID_INPUT',
+    `The OPA server refuses Policy API access here: ${which} in a protected package (\`system\` and below by default).`,
+    {
+      hint:
+        request === 'stored-put'
+          ? 'That policy configures the server itself. To upload a policy of your own, use another id.'
+          : request === 'upload'
+            ? 'Policies in protected packages configure the server itself, such as data.system.authz, which decides who may call its API. Load them at startup from files or a bundle, or admit the package with server.apis.policy.allowed_packages in the server configuration.'
+            : 'The server keeps policies in protected packages out of the Policy API. Change it where it was loaded from (a file or bundle at startup), or admit the package with server.apis.policy.allowed_packages in the server configuration.',
+      details: { status: e.status, body: e.body },
+    },
+  );
+}
+
+/**
  * A policy OPA refused to compile: HTTP 400 carrying OPA's error list.
  * Reported as INVALID_REGO with those errors, where it was UNKNOWN_ERROR.
  */

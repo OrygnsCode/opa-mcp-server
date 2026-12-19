@@ -231,7 +231,7 @@ export function registerConftestTest(server: McpServer, config: Config): void {
           if (!v.ok) return v.error;
           input = { ...input, policy: v.resolved[0] };
         } else if (input.inlinePolicy === undefined) {
-          const d = defaultPolicyDir(config, { mustExist: true });
+          const d = defaultPolicyDir(config, { mustExist: true, inline: true });
           if (!d.ok) return d.error;
           input = { ...input, policy: d.path };
         }

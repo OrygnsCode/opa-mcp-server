@@ -99,9 +99,12 @@ const ConfigSchema = z.object({
       // The same configuration would then permit different directories on
       // different machines, so it is refused rather than guessed at, which is
       // what the documentation has always said happens.
-      z.string().refine(isAbsolute, {
-        message: 'must be an absolute path',
-      }),
+      // The entry is named, so a list of several says which one is wrong.
+      z.string().refine(isAbsolute, (entry) => ({
+        message: /^["']|["']$/.test(entry)
+          ? `${JSON.stringify(entry)} must be an absolute path, and its quotes do not pair up`
+          : `${JSON.stringify(entry)} must be an absolute path`,
+      })),
     )
     .default([]),
 
@@ -158,11 +161,37 @@ function parseAllowedPaths(raw: string | undefined): string[] | undefined {
   // An app's placeholder for an empty setting, not a folder called
   // "${user_config.allowed_paths}".
   if (!raw || settingValue(raw) === undefined) return undefined;
-  const parts = raw
-    .split(/[;,]/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-  return parts.length > 0 ? parts : undefined;
+  // A path quoted the way a shell or a Windows dialog copies it ("C:\My
+  // Policies") reached the check with its quotes and matched no folder. A
+  // separator inside quotes ("C:\Smith, John") belongs to the path.
+  const parts: string[] = [];
+  let current = '';
+  let quote: string | undefined;
+  for (const ch of raw) {
+    if (quote !== undefined) {
+      if (ch === quote) quote = undefined;
+      current += ch;
+    } else if (ch === '"' || ch === "'") {
+      // Only a quote that opens an entry starts a quoted part: an apostrophe
+      // inside a name (O'Brien) is a letter.
+      if (current.trim() === '') quote = ch;
+      current += ch;
+    } else if (ch === ',' || ch === ';') {
+      parts.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  parts.push(current);
+  // Quotes inside quotes ("'C:\a'") come from a value quoted twice over, as
+  // a shell and a JSON file each add a pair.
+  const unquote = (s: string): string => {
+    const t = s.trim();
+    return /^(["'])(.*)\1$/s.test(t) ? unquote(t.slice(1, -1)) : t;
+  };
+  const entries = parts.map(unquote).filter((s) => s.length > 0);
+  return entries.length > 0 ? entries : undefined;
 }
 
 const ENV_VAR_NAMES: Record<string, string> = {

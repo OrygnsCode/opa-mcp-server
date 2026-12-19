@@ -10,7 +10,7 @@
 import { statSync } from 'node:fs';
 
 import type { Config } from '../config.js';
-import { allowedRoots, awaitClientRoots } from './client-roots.js';
+import { allowedRoots, awaitClientRoots, LAUNCH_DIR_REFUSALS } from './client-roots.js';
 import { err } from './errors.js';
 import { logger } from './logger.js';
 import { formatEnvelope, type McpToolResult, type Shrink } from './output.js';
@@ -65,7 +65,7 @@ export function mapSubprocessFailure(
       'OUTPUT_TOO_LARGE',
       `${binary} produced more output than the capture limit (OPA_MCP_MAX_SUBPROCESS_BYTES) allows, and was stopped.`,
       {
-        hint: 'Narrow the query, or drop `--explain full` in favour of a shallower explanation. Trace output grows with the square of the data iterated, so a comprehension over a large collection produces hundreds of megabytes from a small policy.',
+        hint: 'Narrow the query, input or data. A trace (the explain tools, rego_test with explain) grows with the square of the data iterated, so a comprehension over a large collection produces hundreds of megabytes from a small policy; evaluate without a trace to get the result, or raise OPA_MCP_MAX_SUBPROCESS_BYTES if a run is meant to be that large.',
         details: { durationMs: result.durationMs },
       },
     );
@@ -218,17 +218,85 @@ const SET_ALLOWED_PATHS =
  * the error says why file tools are off instead of always blaming the
  * environment variable.
  */
+const DEFAULT_LAUNCH_DIR_HINT =
+  'Start the client in your project folder, or set OPA_MCP_ALLOWED_PATHS to a comma-separated list of directories the server may read or write.';
+
+const LAUNCH_DIR_HINTS: Partial<Record<keyof typeof LAUNCH_DIR_REFUSALS, string>> = {
+  'not-a-repository':
+    'Open your project, a git repository, in the client, or set OPA_MCP_ALLOWED_PATHS to a comma-separated list of directories the server may read or write.',
+  protected:
+    "Start the client in the repository's own folder, not inside .git or a settings folder, or set OPA_MCP_ALLOWED_PATHS.",
+  'wsl-drive':
+    'Open the folder by its Windows path (C:\\...) rather than through /mnt in WSL, or set OPA_MCP_ALLOWED_PATHS.',
+  changed:
+    'The folder was replaced or moved after the server started. Restart the client in your project folder, or set OPA_MCP_ALLOWED_PATHS.',
+  container: 'In a container, set OPA_MCP_ALLOWED_PATHS to the folder your project is mounted at.',
+};
+
+/**
+ * The hint for a refused launch folder. Windows starts a program in its own
+ * folder when the client's folder is a network or WSL path, which a command
+ * prompt cannot start in; only then is that the likely story.
+ */
+function launchDirHint(
+  refused: keyof typeof LAUNCH_DIR_REFUSALS,
+  path: string | undefined,
+): string {
+  if (refused === 'system' && process.platform === 'win32' && path !== undefined) {
+    const windows = (process.env['SystemRoot'] ?? 'C:\\Windows').toLowerCase();
+    const p = path.toLowerCase();
+    if (p === windows || p.startsWith(windows + '\\')) {
+      return 'If you opened a network or WSL folder, Windows started the server in the Windows folder instead. Set OPA_MCP_ALLOWED_PATHS to the folders the server may read or write.';
+    }
+  }
+  return LAUNCH_DIR_HINTS[refused] ?? DEFAULT_LAUNCH_DIR_HINT;
+}
+
 function messagesFor(
   roots: ReturnType<typeof allowedRoots>,
+  config: Config,
 ): Pick<PathValidationOptions, 'noRoots' | 'outsideHint'> {
   if (roots.source === 'env') return {};
+  if (roots.source === 'client-cwd') {
+    return {
+      outsideHint:
+        'OPA_MCP_ALLOWED_PATHS is not set and the client shares no folders (MCP roots), so the allowed root is the folder it started the server in. Use a path inside it, start the client in the folder you want, or set OPA_MCP_ALLOWED_PATHS.',
+    };
+  }
+  if (roots.launchDirRefused !== undefined) {
+    const { refused, path } = roots.launchDirRefused;
+    const where = path === undefined ? '' : ` (${path})`;
+    return {
+      noRoots: {
+        message: `File-based tools are disabled: OPA_MCP_ALLOWED_PATHS is not set, the client shares no folders (MCP roots), and the folder it started the server in${where} ${LAUNCH_DIR_REFUSALS[refused]}, so it is not used.`,
+        hint: launchDirHint(refused, path),
+      },
+    };
+  }
   if (roots.source === 'client-roots') {
     return {
       outsideHint:
         "OPA_MCP_ALLOWED_PATHS is not set, so the allowed roots are the folders the client shares (MCP roots). Use a path inside one of them, add the folder to the client's workspace, or set OPA_MCP_ALLOWED_PATHS.",
     };
   }
-  if (!roots.clientRoots) return {};
+  if (!roots.clientRoots) {
+    if (config.ignoreClientRoots) {
+      return {
+        noRoots: {
+          message:
+            'File-based tools are disabled: OPA_MCP_ALLOWED_PATHS is not set, and OPA_MCP_NO_CLIENT_ROOTS keeps the server from using the folders the client shares, or the folder it started the server in.',
+          hint: SET_ALLOWED_PATHS,
+        },
+      };
+    }
+    return {
+      noRoots: {
+        message:
+          'File-based tools are disabled: OPA_MCP_ALLOWED_PATHS is not set, and the client does not share its folders (MCP roots).',
+        hint: `${SET_ALLOWED_PATHS} Inline \`source\` works without it.`,
+      },
+    };
+  }
   if (roots.rootsError !== undefined) {
     return {
       noRoots: {
@@ -303,10 +371,10 @@ export function inputParseFailure(...texts: unknown[]): ToolEnvelope<never> | un
 export function validatePaths(
   paths: string[],
   config: Config,
-  options: { mustExist?: boolean } = {},
+  options: { mustExist?: boolean; write?: boolean } = {},
 ): { ok: true; resolved: string[] } | { ok: false; error: ToolEnvelope<never> } {
   const roots = allowedRoots(config);
-  const pathOptions: PathValidationOptions = { ...options, ...messagesFor(roots) };
+  const pathOptions: PathValidationOptions = { ...options, ...messagesFor(roots, config) };
   const resolved: string[] = [];
   for (const path of paths) {
     const result = validatePath(path, roots.paths, pathOptions);

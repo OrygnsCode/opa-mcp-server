@@ -51,6 +51,18 @@ export interface ConftestFileResult {
 }
 
 /**
+ * Conftest reports the rules that passed as a count. Its v1 plan
+ * (open-policy-agent/conftest discussion #1319) makes that a list of results,
+ * which read as zero would report every passing run as one that evaluated no
+ * rule.
+ */
+function successCount(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  if (Array.isArray(value)) return value.length;
+  return 0;
+}
+
+/**
  * Parse `--output=json` from `conftest test` or `conftest verify` into
  * results whose array fields are always present.
  *
@@ -84,7 +96,7 @@ export function parseConftestResults(stdout: string): ConftestFileResult[] | nul
       ...r,
       filename: typeof r['filename'] === 'string' ? r['filename'] : '',
       namespace: typeof r['namespace'] === 'string' ? r['namespace'] : '',
-      successes: typeof r['successes'] === 'number' ? r['successes'] : 0,
+      successes: successCount(r['successes']),
       failures: messages(r['failures']),
       warnings: messages(r['warnings']),
       skipped: messages(r['skipped']),
@@ -149,6 +161,19 @@ export interface ConftestVerifyInput {
   /** Read the policies as Rego v0 (`--rego-version v0`). */
   regoV0?: boolean;
 }
+
+/**
+ * Git settings for `conftest pull`, which clones Git sources with the git
+ * command. Only network transports are allowed: a repository's submodules,
+ * and a server's X-Terraform-Get answer, can name a repository on this
+ * machine (`file://`, a plain path), which git would clone into the policy
+ * folder. With no terminal, a host that asks for a password fails at once
+ * instead of waiting for the timeout.
+ */
+export const PULL_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_ALLOW_PROTOCOL: 'https:http:ssh:git',
+  GIT_TERMINAL_PROMPT: '0',
+};
 
 /** Input for `conftest pull`. */
 export interface ConftestPullInput {
@@ -423,7 +448,7 @@ export class ConftestCli {
     const args = ['pull', input.url];
     const target = relativeToParent(input.policy);
     if (target) args.push('--policy', target.name);
-    return this.run(args, signal, target?.parent);
+    return this.run(args, signal, target?.parent, PULL_GIT_ENV);
   }
 
   /**
@@ -442,7 +467,12 @@ export class ConftestCli {
    * Run `conftest` with the given argv. Tools should prefer the typed
    * methods above; this is the escape hatch for unusual invocations.
    */
-  async run(args: string[], signal?: AbortSignal, cwd?: string): Promise<SpawnResult> {
+  async run(
+    args: string[],
+    signal?: AbortSignal,
+    cwd?: string,
+    env?: Record<string, string>,
+  ): Promise<SpawnResult> {
     const opts: Parameters<typeof runBinary>[1] = {
       args,
       timeoutMs: this.config.subprocessTimeoutMs,
@@ -450,6 +480,7 @@ export class ConftestCli {
     };
     if (signal !== undefined) opts.signal = signal;
     if (cwd !== undefined) opts.cwd = cwd;
+    if (env !== undefined) opts.env = env;
     return runBinary(this.config.conftestBinary, opts);
   }
 

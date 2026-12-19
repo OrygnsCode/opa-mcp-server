@@ -73,6 +73,21 @@ export function packagedAs(env: Env = process.env): 'docker' | 'mcpb' | 'plugin'
   return v === 'docker' || v === 'mcpb' || v === 'plugin' ? v : undefined;
 }
 
+/** A container, as far as the process can tell. */
+export function runContext(
+  env: Env = process.env,
+  platform: string = process.platform,
+  fileExists: (p: string) => boolean = existsSync,
+): string {
+  if (packagedAs(env) === 'docker') return 'container';
+  if (env['KUBERNETES_SERVICE_HOST']) return 'container';
+  // Docker and Podman each leave a marker file at the container root.
+  if (platform === 'linux' && (fileExists('/.dockerenv') || fileExists('/run/.containerenv'))) {
+    return 'container';
+  }
+  return 'default';
+}
+
 /** An npm install of the package, as opposed to a clone of the repository. */
 export function isInstalled(root: string = PACKAGE_ROOT): boolean {
   return /[\\/]node_modules[\\/]/.test(root + sep);

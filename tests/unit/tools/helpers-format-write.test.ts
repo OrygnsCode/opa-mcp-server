@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { baseConfig, callTool, fixturePath, makeServer, spawnUnreachable } from './_helpers.js';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  baseConfig,
+  callTool,
+  fixturePath,
+  makeServer,
+  spawnSuccess,
+  spawnUnreachable,
+} from './_helpers.js';
 
 vi.mock('../../../src/lib/subprocess.js', () => ({
   runBinary: vi.fn(),
@@ -185,6 +196,41 @@ describe('rego_format_write tool', () => {
     expect(env.ok).toBe(false);
     expect((env as { error: { code: string } }).error.code).toBe('PATH_NOT_ALLOWED');
     // No subprocess call should happen for disallowed paths
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('previews a dry run inside a .git folder, since it writes nothing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orygn-fmt-dry-'));
+    try {
+      await mkdir(join(root, '.git'));
+      await writeFile(join(root, '.git', 'x.rego'), 'package x\n');
+      mockRun.mockResolvedValueOnce(spawnSuccess(''));
+      const server = makeServer();
+      registerRegoFormatWrite(server, { ...baseConfig, allowedPaths: [root] });
+      const dryRun = await callTool(server, 'rego_format_write', {
+        paths: [join(root, '.git', 'x.rego')],
+        dryRun: true,
+      });
+      expect(dryRun.error?.message ?? '').not.toMatch(/does not write inside/);
+      expect(mockRun).toHaveBeenCalled();
+      const write = await callTool(server, 'rego_format_write', {
+        paths: [join(root, '.git', 'x.rego')],
+      });
+      expect(write.error?.message).toMatch(/does not write inside \.git/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not write inside a .git folder', async () => {
+    const server = makeServer();
+    registerRegoFormatWrite(server, baseConfig);
+    const env = await callTool(server, 'rego_format_write', {
+      paths: [fixturePath('.git', 'hooks', 'x.rego')],
+    });
+    expect(env.ok).toBe(false);
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/does not write inside \.git/);
     expect(mockRun).not.toHaveBeenCalled();
   });
 

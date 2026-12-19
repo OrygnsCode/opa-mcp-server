@@ -482,6 +482,8 @@ describe('rego_security_audit', () => {
       { title: 'var-shadows-builtin', match: /variable is named after an OPA builtin/ },
       // `not deny` never holds: the old text said the opposite.
       { title: 'impossible-not', match: /never holds.*count\(deny\) == 0/ },
+      // New in Regal 0.45.
+      { title: 'impossible-default', match: /no conditions.*default is never used/ },
       { title: 'sprintf-arguments-mismatch', match: /sprintf/i },
     ];
     for (const { title, match } of cases) {

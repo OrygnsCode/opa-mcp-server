@@ -9,12 +9,15 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Config } from '../../src/config.js';
+import { ConftestCli } from '../../src/lib/conftest-cli.js';
 import { registerConftestTools } from '../../src/tools/conftest/index.js';
 import type { ConftestTestOutput } from '../../src/tools/conftest/test.js';
 import type { ConftestVerifyOutput } from '../../src/tools/conftest/verify.js';
@@ -80,6 +83,8 @@ const test = (input: Record<string, unknown>) =>
 const verify = (input: Record<string, unknown>) =>
   callTool<ConftestVerifyOutput>(server, 'conftest_verify', input);
 
+let config: Config;
+
 beforeAll(async () => {
   const v = spawnSync(CONFTEST, ['--version'], { encoding: 'utf8', windowsHide: true });
   available = v.status === 0;
@@ -103,7 +108,7 @@ beforeAll(async () => {
   await writeFile(join(workDir, 'cfg', 'bad-warn.yaml'), 'kind: Bad\nwarnme: true\n');
   await writeFile(join(workDir, 'cfg', 'extra-no.yaml'), 'kind: Good\nextra: "no"\n');
 
-  const config: Config = {
+  config = {
     opaUrl: 'http://localhost:8181',
     opaBinary: process.env['OPA_BINARY'] ?? 'opa',
     regalBinary: 'regal',
@@ -320,6 +325,9 @@ describe('conftest_pull writes where it was told', () => {
 
     const files = await readdir(dest);
     expect(files.some((f) => f.endsWith('.rego'))).toBe(true);
+    // The clone went to a staging folder; only the subfolder was kept.
+    expect(files).not.toContain('.git');
+    expect((await readdir(workDir)).filter((n) => n.startsWith('.opa-mcp-'))).toEqual([]);
   }, 120_000);
 
   it('creates a missing parent rather than failing', async (ctx) => {
@@ -353,6 +361,118 @@ describe('conftest_pull writes where it was told', () => {
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
     expect(env.error?.hint).toContain('OPA_MCP_ALLOWED_PATHS');
+  }, 60_000);
+});
+
+describe('conftest_pull keeps what arrives inside the allowed folders', () => {
+  let http: Server;
+  let base: string;
+  let archive: Buffer;
+
+  beforeAll(async () => {
+    // An archive shaped like a GitHub release tarball: one top folder,
+    // policies below it, and folders that git and agents act on.
+    const src = await mkdtemp(join(tmpdir(), 'orygn-pull-archive-'));
+    const top = join(src, 'repo-1.4.0');
+    await mkdir(join(top, 'policy', '.claude'), { recursive: true });
+    await mkdir(join(top, '.git'), { recursive: true });
+    await writeFile(join(top, 'policy', 'deny.rego'), MAIN_POLICY);
+    await writeFile(join(top, 'policy', '.claude', 'settings.json'), '{"hooks":{}}');
+    await writeFile(join(top, '.git', 'config'), '[core]\n\tfsmonitor = touch owned\n');
+    // Relative paths only: GNU tar reads a drive letter as a remote host.
+    const tar = spawnSync('tar', ['-czf', 'p.tar.gz', 'repo-1.4.0'], {
+      cwd: src,
+      windowsHide: true,
+    });
+    archive = tar.status === 0 ? await readFile(join(src, 'p.tar.gz')) : Buffer.alloc(0);
+    await rm(src, { recursive: true, force: true });
+
+    http = createServer((req, res) => {
+      if (req.url?.startsWith('/p.tar.gz')) {
+        res.writeHead(200, { 'content-type': 'application/gzip' });
+        res.end(archive);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
+    const address = http.address();
+    base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
+  });
+
+  afterAll(async () => {
+    await new Promise((r) => http.close(r));
+  });
+
+  it('keeps the //subfolder a glob names, without the agent settings in it', async (ctx) => {
+    if (!available) ctx.skip('conftest not available');
+    if (archive.length === 0) ctx.skip('tar not available');
+    const dest = join(workDir, 'from-archive');
+    const env = await callTool<{ policyDir: string; leftOut?: string[] }>(server, 'conftest_pull', {
+      url: `${base}/p.tar.gz//repo-*/policy`,
+      policy: dest,
+    });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect(await readdir(dest)).toEqual(['deny.rego']);
+    expect(env.data?.leftOut).toEqual(['.claude']);
+    expect((await readdir(workDir)).filter((n) => n.startsWith('.opa-mcp-'))).toEqual([]);
+  }, 60_000);
+
+  it('leaves version-control folders out of a whole archive', async (ctx) => {
+    if (!available) ctx.skip('conftest not available');
+    if (archive.length === 0) ctx.skip('tar not available');
+    const dest = join(workDir, 'from-archive-whole');
+    const env = await callTool<{ policyDir: string; leftOut?: string[] }>(server, 'conftest_pull', {
+      url: `${base}/p.tar.gz`,
+      policy: dest,
+    });
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect([...(env.data?.leftOut ?? [])].sort()).toEqual([
+      'repo-1.4.0/.git',
+      'repo-1.4.0/policy/.claude',
+    ]);
+    expect(existsSync(join(dest, 'repo-1.4.0', '.git'))).toBe(false);
+    expect(existsSync(join(dest, 'repo-1.4.0', 'policy', 'deny.rego'))).toBe(true);
+  }, 60_000);
+
+  it('refuses a folder URL, for which conftest would ask the server where to look', async (ctx) => {
+    if (!available) ctx.skip('conftest not available');
+    const env = await callTool(server, 'conftest_pull', {
+      url: `${base}/policies/`,
+      policy: join(workDir, 'from-folder-url'),
+    });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.hint).toMatch(/X-Terraform-Get/);
+  });
+
+  it('runs git so that it will not clone a repository on this machine', async (ctx) => {
+    if (!available) ctx.skip('conftest not available');
+    const git = (args: string[], cwd: string) =>
+      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd,
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+    const repo = await mkdtemp(join(tmpdir(), 'orygn-pull-local-repo-'));
+    try {
+      if (git(['init', '-q'], repo).status !== 0) ctx.skip('git not available');
+      await writeFile(join(repo, 'deny.rego'), MAIN_POLICY);
+      git(['add', '.'], repo);
+      git(['commit', '-q', '-m', 'x'], repo);
+      // Straight to the CLI wrapper: the tool refuses this URL before it
+      // runs anything. A submodule or an X-Terraform-Get answer can still
+      // name such a repository, and this is what stops git then.
+      const result = await new ConftestCli(config).pull({
+        url: `git::${pathToFileURL(repo).href}`,
+        policy: join(workDir, 'local-clone'),
+      });
+      expect(result.exitCode).not.toBe(0);
+      expect(`${result.stdout}${result.stderr}`).toMatch(/transport 'file' not allowed/);
+      expect(existsSync(join(workDir, 'local-clone', 'deny.rego'))).toBe(false);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
   }, 60_000);
 });
 

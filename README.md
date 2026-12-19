@@ -216,6 +216,38 @@ repetitive setup from every session:
   after Claude writes or edits a `.rego` file and hands any error back to
   Claude, without a manual tool call.
 
+### Codex
+
+```bash
+codex mcp add opa -- npx -y @orygn/opa-mcp
+```
+
+or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.opa]
+command = "npx"
+args = ["-y", "@orygn/opa-mcp"]
+```
+
+Codex does not share MCP roots. It starts the server in the folder you
+opened, and the file tools use that folder when it is inside a git
+repository, as Codex expects a project to be, and is not a home folder or
+above one, the top of a drive or mounted volume, a system or program
+folder, a plugin's folder, inside the repository's `.git` or an agent's
+or editor's settings, inside Codex's own folder (its `worktrees` excepted)
+or this server's install, or in a container. These hold under any
+spelling of the folder, a network path back to this machine included, and
+for a WSL distribution's folders opened from Windows. A repository whose top
+is a home folder (a dotfiles repository), a drive or a mounted volume does
+not count, and nor does one kept inside an agent's settings folder, other
+than a worktree. `mcp_server_info` says which folder is used, or why none
+is. For other folders, set
+`OPA_MCP_ALLOWED_PATHS` to absolute paths in an `env` table under the
+server. Codex asks before every call to a tool that is not marked
+read-only; `default_tools_approval_mode = "approve"` under the server turns
+that off for this server.
+
 ### Cursor
 
 Drop [`examples/cursor.json`](./examples/cursor.json) into either
@@ -286,25 +318,25 @@ The server reads its configuration from environment variables. Every
 variable is optional; defaults are sensible for a local OPA on
 `http://localhost:8181`.
 
-| Variable                       | Default                      | Purpose                                                                                                                                                                                                                                                                                      |
-| ------------------------------ | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPA_URL`                      | `http://localhost:8181`      | Base URL of an OPA REST endpoint, used by `opa_*` tools.                                                                                                                                                                                                                                     |
-| `OPA_TOKEN`                    | _(unset)_                    | Bearer token for OPA, if your instance requires auth. Treated as a secret. Never echoed in logs or tool responses.                                                                                                                                                                           |
-| `OPA_BINARY`                   | `opa` (on `PATH`)            | Path to the `opa` CLI, used by `rego_*` tools. Unset: `opa` on `PATH`, else the bundled copy.                                                                                                                                                                                                |
-| `REGAL_BINARY`                 | `regal` (on `PATH`)          | Path to the `regal` linter. Required by `rego_lint`, `rego_fix`, and `rego_security_audit`.                                                                                                                                                                                                  |
-| `CONFTEST_BINARY`              | `conftest` (on `PATH`)       | Path to the `conftest` binary. Only required by `conftest_*` tools. Returns `CONFTEST_NOT_FOUND` if absent.                                                                                                                                                                                  |
-| `OPA_MCP_ALLOWED_PATHS`        | _(unset)_                    | Comma- or semicolon-separated list of directories the server is allowed to read policies from. **When unset, file tools use the folders the client shares as MCP roots (Claude Code does); with neither, they refuse to read from disk.**                                                    |
-| `OPA_MCP_LOG_FILE`             | `<tmpdir>/orygn-opa-mcp.log` | Path the server appends logs to. The server never writes to stdout; that channel is reserved for the MCP protocol.                                                                                                                                                                           |
-| `OPA_MCP_LOG_LEVEL`            | `info`                       | One of `debug`, `info`, `warn`, `error`.                                                                                                                                                                                                                                                     |
-| `OPA_MCP_MAX_RESPONSE_BYTES`   | `100000`                     | Hard cap on a single tool response. Larger payloads are truncated with a `__truncated: true` marker. Values below 512 are refused.                                                                                                                                                           |
-| `OPA_MCP_TIMEOUT_MS`           | `30000`                      | Hard timeout for any spawned subprocess (`opa`, `regal`). After this, the child gets `SIGTERM` and then `SIGKILL`.                                                                                                                                                                           |
-| `OPA_MCP_HTTP_TIMEOUT_MS`      | `15000`                      | Timeout for each request to the OPA REST API, from the connection attempt to the last byte of the response; reported as `TIMEOUT`.                                                                                                                                                           |
-| `OPA_MCP_TELEMETRY`            | `on`                         | `off` turns off the anonymous daily usage report: tool names, error codes and versions, never policies, inputs or paths. `log` writes it to the log instead of sending it. `DO_NOT_TRACK=1` also turns it off. [What it holds](docs/privacy.md).                                             |
-| `OPA_MCP_NO_CLIENT_ROOTS`      | _(unset)_                    | Set to `1` to ignore the client's MCP roots, so file tools stay off unless `OPA_MCP_ALLOWED_PATHS` is set.                                                                                                                                                                                   |
-| `OPA_MCP_MAX_SUBPROCESS_BYTES` | `33554432` (32 MiB)          | Maximum bytes captured from a subprocess's stdout and stderr, counted separately. On overflow the stream is clamped, the child is stopped, and the tool returns `OUTPUT_TOO_LARGE`. Distinct from `OPA_MCP_MAX_RESPONSE_BYTES`, which trims the reply after the output is already in memory. |
-| `OPA_MCP_PASSTHROUGH_ENV`      | _(unset)_                    | Comma-separated variable names to pass through to `opa`, `regal` and `conftest`. Everything else is withheld. **Anything named here is readable by any policy the server evaluates**, via `opa.runtime().env`, so use it only for values that are safe in that position.                     |
-| `OPA_MCP_BLOCK_ENV`            | _(unset)_                    | Comma-separated variable names to withhold from `opa`, `regal` and `conftest` even when they are on the built-in allow-list. Applied last, so it also overrides `OPA_MCP_PASSTHROUGH_ENV`. Use it to drop the proxy variables, which can carry credentials, at the cost of proxy support.    |
-| `OPA_MCP_CONFTEST_FILE_READS`  | _(unset)_                    | Set to `1` to let conftest policies call `parse_config_file` and `parse_combined_config_files`. They read the file named relative to the policy, and `..` reaches outside the allowed folders, so `conftest_test` and `conftest_verify` refuse a policy that calls them unless this is set.  |
+| Variable                       | Default                      | Purpose                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPA_URL`                      | `http://localhost:8181`      | Base URL of an OPA REST endpoint, used by `opa_*` tools.                                                                                                                                                                                                                                                                              |
+| `OPA_TOKEN`                    | _(unset)_                    | Bearer token for OPA, if your instance requires auth. Treated as a secret. Never echoed in logs or tool responses.                                                                                                                                                                                                                    |
+| `OPA_BINARY`                   | `opa` (on `PATH`)            | Path to the `opa` CLI, used by `rego_*` tools. Unset: `opa` on `PATH`, else the bundled copy.                                                                                                                                                                                                                                         |
+| `REGAL_BINARY`                 | `regal` (on `PATH`)          | Path to the `regal` linter. Required by `rego_lint`, `rego_fix`, and `rego_security_audit`.                                                                                                                                                                                                                                           |
+| `CONFTEST_BINARY`              | `conftest` (on `PATH`)       | Path to the `conftest` binary. Only required by `conftest_*` tools. Returns `CONFTEST_NOT_FOUND` if absent.                                                                                                                                                                                                                           |
+| `OPA_MCP_ALLOWED_PATHS`        | _(unset)_                    | Comma- or semicolon-separated list of directories the server is allowed to read policies from. **When unset, file tools use the folders the client shares as MCP roots (Claude Code does), or for Codex, which shares none, the folder it started the server in (see [Codex](#codex)); with neither, they refuse to read from disk.** |
+| `OPA_MCP_LOG_FILE`             | `<tmpdir>/orygn-opa-mcp.log` | Path the server appends logs to. The server never writes to stdout; that channel is reserved for the MCP protocol.                                                                                                                                                                                                                    |
+| `OPA_MCP_LOG_LEVEL`            | `info`                       | One of `debug`, `info`, `warn`, `error`.                                                                                                                                                                                                                                                                                              |
+| `OPA_MCP_MAX_RESPONSE_BYTES`   | `100000`                     | Hard cap on a single tool response. Larger payloads are truncated with a `__truncated: true` marker. Values below 512 are refused.                                                                                                                                                                                                    |
+| `OPA_MCP_TIMEOUT_MS`           | `30000`                      | Hard timeout for any spawned subprocess (`opa`, `regal`). After this, the child gets `SIGTERM` and then `SIGKILL`.                                                                                                                                                                                                                    |
+| `OPA_MCP_HTTP_TIMEOUT_MS`      | `15000`                      | Timeout for each request to the OPA REST API, from the connection attempt to the last byte of the response; reported as `TIMEOUT`.                                                                                                                                                                                                    |
+| `OPA_MCP_TELEMETRY`            | `on`                         | `off` turns off the anonymous daily usage report: tool names, error codes and versions, never policies, inputs or paths. `log` writes it to the log instead of sending it. `DO_NOT_TRACK=1` also turns it off. [What it holds](docs/privacy.md).                                                                                      |
+| `OPA_MCP_NO_CLIENT_ROOTS`      | _(unset)_                    | Set to `1` to ignore the client's MCP roots, so file tools stay off unless `OPA_MCP_ALLOWED_PATHS` is set.                                                                                                                                                                                                                            |
+| `OPA_MCP_MAX_SUBPROCESS_BYTES` | `33554432` (32 MiB)          | Maximum bytes captured from a subprocess's stdout and stderr, counted separately. On overflow the stream is clamped, the child is stopped, and the tool returns `OUTPUT_TOO_LARGE`. Distinct from `OPA_MCP_MAX_RESPONSE_BYTES`, which trims the reply after the output is already in memory.                                          |
+| `OPA_MCP_PASSTHROUGH_ENV`      | _(unset)_                    | Comma-separated variable names to pass through to `opa`, `regal` and `conftest`. Everything else is withheld. **Anything named here is readable by any policy the server evaluates**, via `opa.runtime().env`, so use it only for values that are safe in that position.                                                              |
+| `OPA_MCP_BLOCK_ENV`            | _(unset)_                    | Comma-separated variable names to withhold from `opa`, `regal` and `conftest` even when they are on the built-in allow-list. Applied last, so it also overrides `OPA_MCP_PASSTHROUGH_ENV`. Use it to drop the proxy variables, which can carry credentials, at the cost of proxy support.                                             |
+| `OPA_MCP_CONFTEST_FILE_READS`  | _(unset)_                    | Set to `1` to let conftest policies call `parse_config_file` and `parse_combined_config_files`. They read the file named relative to the policy, and `..` reaches outside the allowed folders, so `conftest_test` and `conftest_verify` refuse a policy that calls them unless this is set.                                           |
 
 Paths in `OPA_MCP_ALLOWED_PATHS` must be absolute, and a `*_BINARY` value is
 either a bare command name looked up on `PATH` or an absolute path; anything
@@ -450,21 +482,21 @@ Package, sign, and verify deployable bundles. Wrap `opa build`, `opa sign`, and 
 Talk to a running OPA server over its REST API. Require `OPA_URL` to
 point at a reachable server.
 
-| Tool                 | What it does                                                                                                                                                                |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `opa_list_policies`  | List the policy IDs registered on the server, with a count. `includeSource` and `includeAst` add the Rego text or the parsed AST.                                           |
-| `opa_get_policy`     | Get a single policy by ID. Returns the Rego source; `includeAst` adds OPA's parsed AST.                                                                                     |
-| `opa_put_policy`     | Upload or replace a policy; `replaced` says whether one existed. A policy that does not compile returns `INVALID_REGO` with OPA's errors and is not stored.                 |
-| `opa_delete_policy`  | Delete a policy by ID.                                                                                                                                                      |
-| `opa_get_data`       | Read a path from the data hierarchy.                                                                                                                                        |
-| `opa_put_data`       | Write to a path in the data hierarchy.                                                                                                                                      |
-| `opa_patch_data`     | Apply a JSON Patch to the data hierarchy.                                                                                                                                   |
-| `opa_delete_data`    | Delete a document from the data hierarchy.                                                                                                                                  |
-| `opa_query_decision` | POST to a `/v1/data/...` decision endpoint with input. `defined: false` means the path produced no value, which is not the same as `false`.                                 |
-| `opa_compile_query`  | Partially evaluate a query against the running server, or with `target` turn a filter rule into a SQL WHERE clause, a UCAST tree or a Lucene query.                         |
-| `opa_health`         | Liveness / readiness check. A server that answers reports `healthy: true` or `healthy: false` with OPA's reason; `OPA_UNREACHABLE` means it could not be reached at all.    |
-| `opa_status`         | The same `GET /v1/config` document as `opa_config`, under a `status` key. Bundle and decision-log status (`/v1/status`) is not exposed. Service header values are redacted. |
-| `opa_config`         | Server configuration from `GET /v1/config`. OPA drops the `credentials` block but returns service headers verbatim, so header values are redacted here and the names kept.  |
+| Tool                 | What it does                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `opa_list_policies`  | List the policy IDs registered on the server, with a count. `includeSource` and `includeAst` add the Rego text or the parsed AST. OPA 1.23.3 and later leave out policies in protected packages (`system` and below by default).                                                                                                                                                                       |
+| `opa_get_policy`     | Get a single policy by ID. Returns the Rego source; `includeAst` adds OPA's parsed AST.                                                                                                                                                                                                                                                                                                                |
+| `opa_put_policy`     | Upload or replace a policy; `replaced` says whether one existed. A policy that does not compile returns `INVALID_REGO` with OPA's errors and is not stored. A policy that configures the server itself (package `system` or below, or the first package of its configured authorization decision when the Config API can be read) is neither uploaded nor replaced without `allowSystemPackage: true`. |
+| `opa_delete_policy`  | Delete a policy by ID. One that configures the server itself needs `allowSystemPackage: true`.                                                                                                                                                                                                                                                                                                         |
+| `opa_get_data`       | Read a path from the data hierarchy.                                                                                                                                                                                                                                                                                                                                                                   |
+| `opa_put_data`       | Write to a path in the data hierarchy. Under `system`, or the first package of the configured authorization decision when the server's Config API can be read, it needs `allowSystemData: true`.                                                                                                                                                                                                       |
+| `opa_patch_data`     | Apply a JSON Patch to the data hierarchy, with the same `allowSystemData` rule.                                                                                                                                                                                                                                                                                                                        |
+| `opa_delete_data`    | Delete a document from the data hierarchy, with the same `allowSystemData` rule.                                                                                                                                                                                                                                                                                                                       |
+| `opa_query_decision` | POST to a `/v1/data/...` decision endpoint with input. `defined: false` means the path produced no value, which is not the same as `false`.                                                                                                                                                                                                                                                            |
+| `opa_compile_query`  | Partially evaluate a query against the running server, or with `target` turn a filter rule into a SQL WHERE clause, a UCAST tree or a Lucene query.                                                                                                                                                                                                                                                    |
+| `opa_health`         | Liveness / readiness check. A server that answers reports `healthy: true` or `healthy: false` with OPA's reason; `OPA_UNREACHABLE` means it could not be reached at all.                                                                                                                                                                                                                               |
+| `opa_status`         | The same `GET /v1/config` document as `opa_config`, under a `status` key. Bundle and decision-log status (`/v1/status`) is not exposed. Service header values are redacted.                                                                                                                                                                                                                            |
+| `opa_config`         | Server configuration from `GET /v1/config`. OPA drops the `credentials` block but returns service headers verbatim, so header values are redacted here and the names kept.                                                                                                                                                                                                                             |
 
 ### Category E: Higher-level helpers
 
@@ -494,12 +526,12 @@ YAML/JSON/HCL/TOML/INI against Rego policies using
 [conftest](https://www.conftest.dev/). Requires `conftest` on `PATH` or
 `CONFTEST_BINARY` set; all four tools return `CONFTEST_NOT_FOUND` otherwise.
 
-| Tool              | What it does                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `conftest_test`   | Evaluate config files or an inline document against Rego policies with `conftest test`. Per-file, per-namespace results with arrays always present, and a summary that counts files by name. Parser names are a closed set. A run that evaluated no rule (wrong `namespace`, or no `deny`/`violation`/`warn` rules) is reported as `passed: false` with `nothingEvaluated: true`, where conftest itself exits 0. |
-| `conftest_verify` | Run the `test_*` rules in a conftest policy directory with `conftest verify`. Reports per-rule results and `NO_TESTS_FOUND` when there are none.                                                                                                                                                                                                                                                                 |
-| `conftest_pull`   | Pull a policy bundle from an OCI registry or Git repo into a local directory with `conftest pull`. The target directory need not exist; conftest creates it, and empties it first, so do not point it at one holding anything else. Omitting `policy` uses the conftest default, which must itself sit inside an allowed root.                                                                                   |
-| `conftest_push`   | Package a local policy directory as an OCI artifact and push to a registry with `conftest push`. Registry credentials come from the host environment (`docker login`, ORAS keychain, etc.) -- credentials are never passed through tools.                                                                                                                                                                        |
+| Tool              | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `conftest_test`   | Evaluate config files or an inline document against Rego policies with `conftest test`. Per-file, per-namespace results with arrays always present, and a summary that counts files by name. Parser names are a closed set. A run that evaluated no rule (wrong `namespace`, or no `deny`/`violation`/`warn` rules) is reported as `passed: false` with `nothingEvaluated: true`, where conftest itself exits 0.                                                                                                                                                                                                                                       |
+| `conftest_verify` | Run the `test_*` rules in a conftest policy directory with `conftest verify`. Reports per-rule results and `NO_TESTS_FOUND` when there are none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `conftest_pull`   | Pull a policy bundle from an OCI registry, a Git host or an HTTPS archive into a local directory with `conftest pull`. The directory need not exist; its contents are replaced by the pull, so do not point it at one holding anything else. It may not be an allowed folder or hold one, hold the server's working folder, a repository, a folder git or an agent runs, a link, or anything but files and folders. Omitting `policy` uses the conftest default, which must itself sit inside an allowed root. Sources on this machine are refused, and version-control and agent settings folders in the source are left out and listed in `leftOut`. |
+| `conftest_push`   | Package a local policy directory as an OCI artifact and push to a registry with `conftest push`. Registry credentials come from the host environment (`docker login`, ORAS keychain, etc.) -- credentials are never passed through tools.                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 #### Featured: `conftest_test` with inline config
 
@@ -683,13 +715,53 @@ be exposed on the network.
 
 - File-based tools refuse to read or write anything outside
   `OPA_MCP_ALLOWED_PATHS` or, when it is unset, outside the folders the
-  client shares as MCP roots. With neither, file tools return
-  `PATH_NOT_ALLOWED`. If the client's roots cannot be read, file tools are
-  disabled rather than left on the previous list. A folder is refused when a
-  link anywhere inside it leads outside those folders, since `opa`, `regal`
-  and `conftest` follow links when they walk it, and on Windows a path whose
-  parts end in a dot or a space, or name a data stream, is refused because
-  Windows opens something other than the path checked.
+  client shares as MCP roots (for Codex, which shares none, the folder it
+  started the server in, when that is inside a git repository and not a
+  home, system, program, plugin or Codex folder, the top of a drive or
+  volume, inside `.git` or an agent's settings, this server's install, or
+  in a container, by any spelling of the path). With neither, file
+  tools return `PATH_NOT_ALLOWED`. If the client's roots cannot be read,
+  file tools are disabled rather than left on the previous list. A folder
+  is refused when a link anywhere inside it leads outside those folders,
+  since `opa`, `regal` and `conftest` follow links when they walk it, and
+  on Windows a path whose parts end in a dot or a space, or name a data
+  stream, is refused because Windows opens something other than the path
+  checked.
+- **Write tools stay out of folders that other programs run.**
+  `rego_format_write`, `rego_fix`, `opa_bundle_build` (its output),
+  `opa_bundle_sign` and `conftest_pull` refuse a target inside `.git`,
+  `.husky`, `.githooks` or another version-control folder, any folder that
+  is a git folder by its content (a bare repository, the `.bare` of a
+  worktree layout), the hooks folder a repository's `core.hooksPath` names,
+  or an AI agent's or editor's settings (`.claude`, `.codex`, `.agents`,
+  `.cursor`, `.vscode`, `.mcp.json` and similar), since git and agents run
+  the hooks and MCP servers they find there. Reading those paths is allowed,
+  so conftest can still check them, and so is a `dryRun` of
+  `rego_format_write` or `rego_fix`.
+  All path checks look at the filesystem when the call is made: a link
+  swapped in between the check and the moment a tool opens the path is not
+  caught.
+- **`conftest_pull` fetches from the network only.** A local path, a
+  `file://` or `git::` source on the machine, an HTTP URL ending in `/`
+  (whose server can name another source, a local one included) and
+  `checksum=file:` are refused before conftest runs, and git runs with its
+  network transports only, which covers submodules. The pull lands in a
+  staging folder; links in it are refused, version-control and agent
+  settings folders are left out, and only then does it replace the target.
+  A pull that brings no files leaves the target as it was, and a staging or
+  old folder that cannot be removed afterwards is reported, not left quietly
+  in place.
+- **The OPA server's own configuration is guarded, within limits.**
+  `opa_put_policy`, `opa_delete_policy`, `opa_put_data`, `opa_patch_data`
+  and `opa_delete_data` refuse `system`, and the first package of the
+  configured authorization decision when the server's Config API can be
+  read, unless `allowSystemPackage` or `allowSystemData` is set. Only these
+  five tools check: a policy run by `rego_eval` or another evaluating tool
+  can still call the server at `OPA_URL` with `http.send`, and data the
+  authorization policy reads from another package stays writable.
+  `opa_put_policy` reads the stored policy before replacing it, and
+  `opa_delete_policy` before deleting it unless `allowSystemPackage` is
+  set, so they need read access to the Policy API as well.
 - **Conftest policies cannot read files by name.** conftest's
   `parse_config_file` and `parse_combined_config_files` read a file named
   relative to the policy, and `..` reaches any file on the drive, so a policy
@@ -726,8 +798,11 @@ be exposed on the network.
   and building.
 - Releases are published with
   [npm provenance](https://docs.npmjs.com/generating-provenance-statements);
-  the Docker image is built from the committed `Dockerfile`, with pinned
-  versions of `opa` and `regal` checked against their published digests.
+  the Docker image is built from the committed `Dockerfile`: `opa` is the
+  released binary, checked against its published digest, and `regal` and
+  `conftest` are built from their release tags with every Go module checked
+  against the Go checksum database (Conftest with OPA and Go libraries newer
+  than its release names).
 
 To report a vulnerability, follow [SECURITY.md](./SECURITY.md). **Please
 do not open a public issue for security problems.**
@@ -783,7 +858,8 @@ it calls prints to stdout. The fixed-position safety net is
 **`PATH_NOT_ALLOWED` on a file under my project.**
 
 Without `OPA_MCP_ALLOWED_PATHS`, the server allows only the folders the
-client shares as MCP roots, and not every client shares them.
+client shares as MCP roots, and not every client shares them. Codex shares
+none; the server uses the folder Codex started it in.
 `mcp_server_info` lists the allowed paths and where they came from. Set
 `OPA_MCP_ALLOWED_PATHS` to the absolute path(s) you want the server to read
 from, comma-separated.

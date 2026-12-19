@@ -117,6 +117,8 @@ export const REMEDIATION_HINTS: Record<string, string> = {
     'Replace the deprecated builtin with its current equivalent before upgrading OPA, where deprecated functions may be removed.',
   'duplicate-rule':
     'Two definitions of the rule are identical. Remove one; a duplicate is usually a copy that was meant to check something else.',
+  'impossible-default':
+    'Besides its `default`, the rule has a definition with no conditions that assigns a constant. That definition answers for every input, so the default is never used. Add the missing `if` conditions to it, or remove the default.',
   'impossible-not':
     'The negated reference is always defined, typically a multi-value rule such as `deny`, which is an empty set when nothing matches. So `not deny` never holds and the rule containing it never applies. Test the size instead: `count(deny) == 0`.',
   'if-object-literal':

@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { baseConfig, callTool, fixturePath, makeServer, spawnUnreachable } from './_helpers.js';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  baseConfig,
+  callTool,
+  fixturePath,
+  makeServer,
+  spawnSuccess,
+  spawnUnreachable,
+} from './_helpers.js';
 
 vi.mock('../../../src/lib/subprocess.js', () => ({
   runBinary: vi.fn(),
@@ -292,6 +303,38 @@ describe('rego_fix tool', () => {
     });
     expect(env.ok).toBe(false);
     expect((env as { error: { code: string } }).error.code).toBe('PATH_NOT_ALLOWED');
+  });
+
+  it('previews a dry run inside an agent settings folder, since it writes nothing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orygn-fix-dry-'));
+    try {
+      await mkdir(join(root, '.claude'));
+      await writeFile(join(root, '.claude', 'policy.rego'), 'package x\n');
+      mockRun.mockResolvedValue(spawnSuccess(''));
+      const server = makeServer();
+      registerRegoFix(server, { ...baseConfig, allowedPaths: [root] });
+      const dryRun = await callTool(server, 'rego_fix', {
+        paths: [join(root, '.claude', 'policy.rego')],
+        dryRun: true,
+      });
+      expect(dryRun.error?.message ?? '').not.toMatch(/does not write inside/);
+      expect(mockRun).toHaveBeenCalled();
+    } finally {
+      mockRun.mockReset();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not write inside an agent settings folder', async () => {
+    const server = makeServer();
+    registerRegoFix(server, baseConfig);
+    const env = await callTool(server, 'rego_fix', {
+      paths: [fixturePath('.claude', 'policy.rego')],
+    });
+    expect(env.ok).toBe(false);
+    expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.message).toMatch(/does not write inside \.claude/);
+    expect(mockRun).not.toHaveBeenCalled();
   });
 
   it('rejects configFile outside allowed roots', async () => {

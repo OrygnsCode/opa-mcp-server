@@ -575,6 +575,55 @@ describe('rego_capabilities', () => {
     expect(env.data?.missing).toEqual(['nope']);
   });
 
+  it('reads the installed OPA for `builtins` when no version is named', async () => {
+    mockRun.mockResolvedValueOnce(
+      spawnSuccess(
+        JSON.stringify({ builtins: [{ name: 'http.send', decl: { type: 'function' } }] }),
+      ),
+    );
+    const server = makeServer();
+    registerAuthoringTools(server, baseConfig);
+    const env = await callTool<{ builtins?: Array<{ name: string }>; versions?: string[] }>(
+      server,
+      'rego_capabilities',
+      { builtins: ['http.send'] },
+    );
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect(env.data?.builtins?.map((b) => b.name)).toEqual(['http.send']);
+    expect(env.data?.versions).toBeUndefined();
+    expect(mockRun.mock.calls[0]![1].args).toEqual(['capabilities', '--current']);
+  });
+
+  it('reads a named version for `builtins` when one is given', async () => {
+    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify({ builtins: [{ name: 'plus' }] })));
+    const server = makeServer();
+    registerAuthoringTools(server, baseConfig);
+    await callTool(server, 'rego_capabilities', { version: 'v1.23.0', builtins: ['plus'] });
+    expect(mockRun.mock.calls[0]![1].args).toEqual(['capabilities', '--version', 'v1.23.0']);
+  });
+
+  it('reads an empty version as none, so `builtins` still gets records', async () => {
+    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify({ builtins: [{ name: 'plus' }] })));
+    const server = makeServer();
+    registerAuthoringTools(server, baseConfig);
+    const env = await callTool<{ builtins?: Array<{ name: string }> }>(
+      server,
+      'rego_capabilities',
+      { version: ' ', builtins: ['plus'] },
+    );
+    expect(env.data?.builtins?.map((b) => b.name)).toEqual(['plus']);
+    expect(mockRun.mock.calls[0]![1].args).toEqual(['capabilities', '--current']);
+  });
+
+  it('still lists the versions when nothing else is asked', async () => {
+    mockRun.mockResolvedValueOnce(spawnSuccess('v1.22.0\nv1.23.0\n'));
+    const server = makeServer();
+    registerAuthoringTools(server, baseConfig);
+    const env = await callTool<{ versions?: string[] }>(server, 'rego_capabilities', {});
+    expect(env.data?.versions).toEqual(['v1.22.0', 'v1.23.0']);
+    expect(mockRun.mock.calls[0]![1].args).toEqual(['capabilities']);
+  });
+
   it('returns builtin names and count by default (names_only: true)', async () => {
     mockRun.mockResolvedValueOnce(
       spawnSuccess(

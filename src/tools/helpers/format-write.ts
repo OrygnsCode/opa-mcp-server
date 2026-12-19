@@ -98,7 +98,11 @@ export function registerRegoFormatWrite(server: McpServer, config: Config): void
             '`v0Compatible` and `v1Compatible` ask for opposite Rego versions; set one.',
           );
         }
-        const validation = validatePaths(paths, config, { mustExist: true });
+        // A dry run reads only, so it may look inside a protected folder.
+        const validation = validatePaths(paths, config, {
+          mustExist: true,
+          write: dryRun !== true,
+        });
         if (!validation.ok) return validation.error;
 
         const fmtInput = {
