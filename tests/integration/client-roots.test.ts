@@ -151,7 +151,9 @@ describe('Codex over stdio: no roots, started in the workspace', () => {
 
   beforeAll(async () => {
     // A project: the folder is used only inside a git repository.
-    mkdirSync(join(shared, '.git'), { recursive: true });
+    mkdirSync(join(shared, '.git', 'objects'), { recursive: true });
+    mkdirSync(join(shared, '.git', 'refs'), { recursive: true });
+    writeFileSync(join(shared, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
     delete env['OPA_MCP_ALLOWED_PATHS'];

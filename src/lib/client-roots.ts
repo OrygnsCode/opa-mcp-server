@@ -20,7 +20,7 @@
  * every tool, so `validatePaths` and `withToolEnvelope` can reach it without
  * each tool knowing about roots.
  */
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +31,7 @@ import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/ty
 
 import type { Config } from '../config.js';
 import { logger } from './logger.js';
+import { isProtectedName } from './security.js';
 import { PACKAGE_ROOT, runContext } from './usage-stats.js';
 
 /** Where the allowed roots came from. */
@@ -68,6 +69,8 @@ export type LaunchDirRefusal =
   | 'plugin'
   | 'server-install'
   | 'not-a-repository'
+  | 'protected'
+  | 'wsl-drive'
   | 'changed';
 
 /** The reasons, as the end of "the folder it started the server in ...". */
@@ -82,6 +85,9 @@ export const LAUNCH_DIR_REFUSALS: Readonly<Record<LaunchDirRefusal, string>> = {
   plugin: "is a plugin's own folder",
   'server-install': "is inside this server's install or npm's package cache",
   'not-a-repository': 'is not inside a git repository',
+  protected:
+    "is inside the repository's version-control folder, a git hook folder or an AI agent's or editor's settings",
+  'wsl-drive': 'is a Windows drive reached through WSL',
   changed: 'no longer resolves to the folder that was checked',
 };
 
@@ -94,6 +100,15 @@ function within(child: string, parent: string): boolean {
     WINDOWS_PATHS ? child.toLowerCase() : child,
   );
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
+}
+
+/** The real location of `p`, or undefined when it cannot be read. */
+function realOrNone(p: string): string | undefined {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return undefined;
+  }
 }
 
 /** The real location of `p`, or `p` resolved when it cannot be read. */
@@ -213,11 +228,196 @@ function isPluginFolder(dir: string): boolean {
   return ['.claude-plugin', '.codex-plugin'].some((d) => existsSync(join(dir, d, 'plugin.json')));
 }
 
-/** Is `dir` inside a git work tree: does it or a folder above it hold `.git`? */
-function inGitRepository(dir: string): boolean {
+/**
+ * A folder's identity on disk, its volume and file id, or undefined when
+ * the filesystem gives none. Two spellings of one folder share it: the
+ * loopback admin share `\\localhost\C$\Users\me` is `C:\Users\me`, and the
+ * name rules below compare text, which it got past.
+ */
+function identity(p: string): string | undefined {
+  try {
+    const s = statSync(p, { bigint: true });
+    if (s.ino === 0n) return undefined;
+    return `${s.dev}:${s.ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The identities of `p` and of every folder above it. */
+function lineage(p: string): Set<string> {
+  const out = new Set<string>();
+  for (let d = p; ; d = dirname(d)) {
+    const id = identity(d);
+    if (id !== undefined) out.add(id);
+    if (dirname(d) === d) return out;
+  }
+}
+
+/** Is `dir` the folder `outer` or inside it, by spelling or by identity? */
+function inside(dir: string, outer: string, dirLineage: Set<string>): boolean {
+  if (within(dir, outer)) return true;
+  const id = identity(outer);
+  return id !== undefined && dirLineage.has(id);
+}
+
+const WSL_UNC = /^(\\\\(?:wsl\.localhost|wsl\$)\\[^\\]+)(\\.*)?$/i;
+
+/** A WSL distribution's folder reached from Windows, split into the share and its Linux path. */
+function wslUnc(dir: string): { share: string; linux: string } | undefined {
+  if (!WINDOWS_PATHS) return undefined;
+  const m = WSL_UNC.exec(dir);
+  if (!m) return undefined;
+  return { share: m[1]!, linux: (m[2] ?? '\\').replace(/\\/g, '/') };
+}
+
+/** Read a small text file of a WSL distribution, or '' when there is none. */
+export type WslReader = (share: string, linuxPath: string) => string;
+const readWslFile: WslReader = (share, linuxPath) => {
+  try {
+    return readFileSync(join(share, ...linuxPath.split('/').filter(Boolean)), 'utf8').slice(
+      0,
+      1 << 20,
+    );
+  } catch {
+    return '';
+  }
+};
+
+/** The home folders of a distribution's local accounts, from /etc/passwd. */
+function wslHomes(share: string, read: WslReader): string[] {
+  return read(share, '/etc/passwd')
+    .split('\n')
+    .map((line) => line.split(':')[5]?.trim() ?? '')
+    .filter((home) => home.startsWith('/home/') || home === '/root');
+}
+
+/** Where a distribution mounts the Windows drives, from /etc/wsl.conf; /mnt/ by default. */
+function wslDriveRoot(share: string, read: WslReader): string {
+  let section = '';
+  let root = '/mnt/';
+  for (const raw of read(share, '/etc/wsl.conf').split('\n')) {
+    const line = raw.replace(/[#;].*$/, '').trim();
+    const header = /^\[([^\]]+)\]$/.exec(line);
+    if (header) {
+      section = header[1]!.trim().toLowerCase();
+      continue;
+    }
+    const kv = /^([A-Za-z]+)\s*=\s*(.*)$/.exec(line);
+    if (section === 'automount' && kv && kv[1]!.toLowerCase() === 'root') {
+      root = kv[2]!.trim().replace(/^["']|["']$/g, '');
+    }
+  }
+  if (!root.startsWith('/')) root = `/${root}`;
+  return root.endsWith('/') ? root : `${root}/`;
+}
+
+/** A Linux home folder or a folder above one. */
+function isLinuxHome(linux: string, homes: string[]): boolean {
+  if (linux === '/' || linux === '/home' || linux === '/root') return true;
+  if (/^\/home\/[^/]+$/.test(linux)) return true;
+  return homes.some((home) => home === linux || home.startsWith(`${linux}/`));
+}
+
+const LINUX_SYSTEM =
+  /^\/(?:bin|boot|dev|etc|lib|lib32|lib64|libx32|opt|proc|run|sbin|snap|sys|usr)(?:\/|$)/;
+
+/**
+ * The home, system and drive rules for a WSL distribution's folders reached
+ * from Windows (`\\wsl.localhost\Ubuntu\home\me`), which the Windows folder
+ * rules do not recognise. Homes come from the distribution's /etc/passwd and
+ * the drive mounts from its /etc/wsl.conf. Exported for tests.
+ */
+export function wslRefusal(
+  dir: string,
+  read: WslReader = readWslFile,
+): LaunchDirRefusal | undefined {
+  const wsl = wslUnc(dir);
+  if (wsl === undefined) return undefined;
+  if (isLinuxHome(wsl.linux, wslHomes(wsl.share, read))) return 'home';
+  if (LINUX_SYSTEM.test(wsl.linux)) return 'system';
+  const root = wslDriveRoot(wsl.share, read);
+  const drive = new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[A-Za-z](?:/|$)`);
+  if (drive.test(wsl.linux)) return 'wsl-drive';
+  return undefined;
+}
+
+const isFile = (p: string) => {
+  try {
+    return lstatSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+const isRealDir = (p: string) => {
+  try {
+    return lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+/** A folder, through links: git-new-workdir links objects and refs. */
+const isDirThrough = (p: string) => {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** What git looks for in a git folder: HEAD, and objects and refs or (for a worktree) commondir. */
+function isGitFolder(p: string): boolean {
+  return (
+    isFile(join(p, 'HEAD')) &&
+    ((isDirThrough(join(p, 'objects')) && isDirThrough(join(p, 'refs'))) ||
+      isFile(join(p, 'commondir')))
+  );
+}
+
+/**
+ * Does `d` hold a git repository: a `.git` folder git would use, or a `.git`
+ * file (a worktree or submodule) whose first line names one? An empty `.git`
+ * folder, a link, a `gitdir:` on a later line or naming `d` itself does not
+ * count, and a `gitdir:` on a network share is not looked up: reaching it
+ * can send the account's credentials to that host.
+ */
+function holdsRepository(d: string): boolean {
+  const dotGit = join(d, '.git');
+  if (isRealDir(dotGit)) return isGitFolder(dotGit);
+  if (!isFile(dotGit)) return false;
+  let text: string;
+  try {
+    text = readFileSync(dotGit, 'utf8').slice(0, 4096);
+  } catch {
+    return false;
+  }
+  const m = /^gitdir:[ \t]*(.+?)[ \t\r]*$/.exec(text.split('\n', 1)[0]!);
+  if (!m || /^[\\/]{2}/.test(m[1]!)) return false;
+  const gitdir = resolve(d, m[1]!);
+  if (relative(d, gitdir) === '') return false;
+  return isGitFolder(gitdir);
+}
+
+/**
+ * The top of the git work tree `dir` is in, or undefined. The walk up stops
+ * at a home folder or a folder above one (a dotfiles repository there would
+ * make every folder in the profile a project), at the top of a drive, and at
+ * the top of a mounted volume: a `.git` planted at any of those does not
+ * count.
+ */
+function repositoryTop(dir: string, isHomeOrAbove: (d: string) => boolean): string | undefined {
   for (let d = dir; ; d = dirname(d)) {
-    if (existsSync(join(d, '.git'))) return true;
-    if (dirname(d) === d) return false;
+    const parent = dirname(d);
+    if (parent === d) return undefined;
+    if (isHomeOrAbove(d)) return undefined;
+    let mountTop: boolean;
+    try {
+      mountTop = statSync(d).dev !== statSync(parent).dev;
+    } catch {
+      return undefined;
+    }
+    if (mountTop) return undefined;
+    if (holdsRepository(d)) return d;
   }
 }
 
@@ -228,7 +428,8 @@ function inGitRepository(dir: string): boolean {
  * rules out the system, profile and program folders an app falls back to. On
  * top of it, folders that would allow a whole drive, a home folder with its
  * keys and tokens, a system folder, a plugin or this server's own install are
- * refused by name, in case one of them holds a repository.
+ * refused, by spelling and by identity, in case one of them holds a
+ * repository.
  *
  * Returns the folder's real location and the spelling it was started with,
  * which differ for an 8.3 short name or a link: paths the client sends use
@@ -253,17 +454,60 @@ export function checkLaunchDir(
   } catch {
     return { refused: 'unreadable', path: dir };
   }
-  if (homeFolders(env).some((home) => within(home, dir)) || wslWindowsHome(dir)) {
-    return { refused: 'home', path: dir };
-  }
-  if (systemFolders(env).some((f) => within(dir, real(f)))) return { refused: 'system', path: dir };
+  const dirLineage = lineage(dir);
+  const homes = homeFolders(env);
+  const homeLineage = new Set(homes.flatMap((home) => [...lineage(home)]));
+  const wsl = wslUnc(dir);
+  const linuxHomes = wsl === undefined ? [] : wslHomes(wsl.share, readWslFile);
+  const isHomeOrAbove = (d: string) => {
+    if (homes.some((home) => within(home, d))) return true;
+    const id = identity(d);
+    if (id !== undefined && homeLineage.has(id)) return true;
+    const linux = wslUnc(d);
+    return linux !== undefined && isLinuxHome(linux.linux, linuxHomes);
+  };
+  if (isHomeOrAbove(dir) || wslWindowsHome(dir)) return { refused: 'home', path: dir };
+  const wslRule = wslRefusal(dir);
+  if (wslRule !== undefined) return { refused: wslRule, path: dir };
+  // macOS keeps iCloud Drive and the CloudStorage sync folders (OneDrive,
+  // Dropbox, Google Drive) under ~/Library, otherwise a system folder.
+  const library = join(real(homedir()), 'Library');
+  const synced =
+    process.platform === 'darwin' &&
+    ['CloudStorage', 'Mobile Documents'].some((d) => inside(dir, join(library, d), dirLineage));
+  const system = systemFolders(env).filter((f) => !(synced && real(f) === library));
+  if (system.some((f) => inside(dir, real(f), dirLineage))) return { refused: 'system', path: dir };
   const codexHome = env['CODEX_HOME'] ? real(env['CODEX_HOME']) : join(real(homedir()), '.codex');
-  if (within(dir, codexHome)) return { refused: 'codex-home', path: dir };
+  // The Codex app keeps the worktrees it creates there.
+  if (
+    inside(dir, codexHome, dirLineage) &&
+    !inside(dir, join(codexHome, 'worktrees'), dirLineage)
+  ) {
+    return { refused: 'codex-home', path: dir };
+  }
   if (isPluginFolder(dir)) return { refused: 'plugin', path: dir };
-  if (within(dir, real(PACKAGE_ROOT)) || /[\\/](?:_npx|npm-cache|\.npm)(?:[\\/]|$)/i.test(dir)) {
+  if (
+    inside(dir, real(PACKAGE_ROOT), dirLineage) ||
+    /[\\/](?:_npx|npm-cache|\.npm)(?:[\\/]|$)/i.test(dir)
+  ) {
     return { refused: 'server-install', path: dir };
   }
-  if (!inGitRepository(dir)) return { refused: 'not-a-repository', path: dir };
+  const top = repositoryTop(dir, isHomeOrAbove);
+  if (top === undefined) return { refused: 'not-a-repository', path: dir };
+  // Started inside the repository's own .git, or in a folder git or an agent
+  // runs (.husky, .claude, .codex): a root there would let the write tools
+  // reach hooks and settings that the check below a root cannot see. The
+  // same holds for a repository kept inside such a folder (a plugin
+  // marketplace under ~/.claude), except a worktree, which agents create
+  // there on purpose.
+  const segments = (p: string) => p.split(/[\\/]/).filter((x) => x !== '');
+  const all = segments(dir);
+  const depth = segments(top).length;
+  const protectedAt = (list: string[]) => list.some((x) => isProtectedName(x));
+  if (protectedAt(all.slice(depth))) return { refused: 'protected', path: dir };
+  if (protectedAt(all.slice(0, depth)) && !isFile(join(top, '.git'))) {
+    return { refused: 'protected', path: dir };
+  }
   return { path: dir, spelled: resolve(launchCwd) };
 }
 
@@ -556,8 +800,9 @@ export function allowedRoots(config: Config): {
       return { paths: [], source: 'none', clientRoots, launchDirRefused: launch };
     }
     // Checked once, so checked again here: a folder renamed and replaced by
-    // a link since then must not carry the old verdict to the new target.
-    if (real(launch.path) !== launch.path || real(launch.spelled) !== launch.path) {
+    // a link since then must not carry the old verdict to the new target,
+    // and one that can no longer be resolved is not used at all.
+    if (realOrNone(launch.path) !== launch.path || realOrNone(launch.spelled) !== launch.path) {
       return {
         paths: [],
         source: 'none',

@@ -8,6 +8,7 @@
  * binary is ever run.
  */
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -17,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
-import { dirname, join, parse, resolve } from 'node:path';
+import { dirname, join, parse, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -29,6 +30,7 @@ import { ListRootsRequestSchema, McpError } from '@modelcontextprotocol/sdk/type
 import type { Config } from '../../../src/config.js';
 import {
   checkLaunchDir,
+  wslRefusal,
   ROOTS_REQUEST_TIMEOUT_MS,
   ROOTS_RETRY_AFTER_MS,
   ROOTS_WAIT_MS,
@@ -39,12 +41,25 @@ import type { ToolEnvelope } from '../../../src/types.js';
 
 const WINDOWS = process.platform === 'win32';
 
+/** What git itself needs to call a folder a repository: HEAD, objects and refs. */
+function makeRepo(dir: string): void {
+  mkdirSync(join(dir, '.git', 'objects'), { recursive: true });
+  mkdirSync(join(dir, '.git', 'refs'), { recursive: true });
+  writeFileSync(join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+}
+
+/**
+ * What checkLaunchDir returns for a folder it uses. A refusal carries `path`
+ * too, so matching on `path` alone passed for refused folders.
+ */
+const accepted = (dir: string) => ({ path: realpathSync.native(dir), spelled: resolve(dir) });
+
 const scratch = mkdtempSync(join(tmpdir(), 'opa-mcp-roots-'));
 const dirA = mkdtempSync(join(scratch, 'a-'));
 const dirB = mkdtempSync(join(scratch, 'b-'));
 const dirC = mkdtempSync(join(scratch, 'c-'));
 // A project: Codex's folder is used only inside a git repository.
-mkdirSync(join(dirA, '.git'));
+makeRepo(dirA);
 const missingBinary = join(scratch, 'no-such-binary');
 
 afterAll(() => {
@@ -427,8 +442,9 @@ describe('client roots with OPA_MCP_ALLOWED_PATHS unset', () => {
     const refused = await call(client, 'rego_check', { paths: [join(dirA, 'missing.rego')] });
     expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
     expect(refused.error?.message).toBe(
-      'File-based tools are disabled because OPA_MCP_ALLOWED_PATHS is empty.',
+      'File-based tools are disabled: OPA_MCP_ALLOWED_PATHS is not set, and the client does not share its folders (MCP roots).',
     );
+    expect(refused.error?.hint).toContain('OPA_MCP_ALLOWED_PATHS');
     const info = await call<ServerInfo>(client, 'mcp_server_info', {});
     expect(info.data?.allowedPathsSource).toBe('none');
     await close();
@@ -484,11 +500,23 @@ describe('Codex, which shares no roots and starts the server in its workspace', 
 
   it('stops using the folder when it is replaced by a link to another', async () => {
     const proj = mkdtempSync(join(scratch, 'proj-'));
-    mkdirSync(join(proj, '.git'));
+    makeRepo(proj);
     const { client, close } = await connectFrom(proj);
     expect(await access(client, proj)).toBe('PATH_NOT_FOUND');
     renameSync(proj, `${proj}-moved`);
     symlinkSync(dirB, proj, WINDOWS ? 'junction' : 'dir');
+    const refused = await call(client, 'rego_check', { paths: [join(proj, 'missing.rego')] });
+    expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(refused.error?.message).toContain('no longer resolves to the folder that was checked');
+    await close();
+  });
+
+  it('stops using the folder when it is deleted', async () => {
+    const proj = mkdtempSync(join(scratch, 'proj-'));
+    makeRepo(proj);
+    const { client, close } = await connectFrom(proj);
+    expect(await access(client, proj)).toBe('PATH_NOT_FOUND');
+    rmSync(proj, { recursive: true, force: true });
     const refused = await call(client, 'rego_check', { paths: [join(proj, 'missing.rego')] });
     expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
     expect(refused.error?.message).toContain('no longer resolves to the folder that was checked');
@@ -592,16 +620,196 @@ describe('checkLaunchDir', () => {
     // A folder below the repository's top counts too.
     const nested = join(dirA, 'policies', 'k8s');
     mkdirSync(nested, { recursive: true });
-    expect(checkLaunchDir(nested, env)).toMatchObject({ path: realpathSync.native(nested) });
+    expect(checkLaunchDir(nested, env)).toEqual(accepted(nested));
   });
 
   it('refuses a folder outside a git repository', () => {
     expect(checkLaunchDir(dirB, env)).toMatchObject({ refused: 'not-a-repository' });
   });
 
+  it.each([
+    ['HEAD', 'objects'],
+    ['HEAD', 'refs'],
+    ['objects', 'refs'],
+  ])('does not count a .git folder holding only %s and %s', (a, b) => {
+    const partial = mkdtempSync(join(scratch, 'partial-'));
+    for (const part of [a, b]) {
+      if (part === 'HEAD') {
+        mkdirSync(join(partial, '.git'), { recursive: true });
+        writeFileSync(join(partial, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      } else {
+        mkdirSync(join(partial, '.git', part), { recursive: true });
+      }
+    }
+    expect(checkLaunchDir(partial, env)).toMatchObject({ refused: 'not-a-repository' });
+  });
+
+  it('does not count an empty .git folder, or one without objects and refs', () => {
+    const empty = mkdtempSync(join(scratch, 'empty-git-'));
+    mkdirSync(join(empty, '.git'));
+    expect(checkLaunchDir(empty, env)).toMatchObject({ refused: 'not-a-repository' });
+    const headOnly = mkdtempSync(join(scratch, 'head-only-'));
+    mkdirSync(join(headOnly, '.git'));
+    writeFileSync(join(headOnly, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    expect(checkLaunchDir(headOnly, env)).toMatchObject({ refused: 'not-a-repository' });
+  });
+
+  it('counts a worktree or submodule whose .git file names a git folder', () => {
+    const store = mkdtempSync(join(scratch, 'store-'));
+    makeRepo(store);
+    // A worktree's git folder holds HEAD and commondir, not objects and refs.
+    const gitdir = join(store, '.git', 'worktrees', 'wt');
+    mkdirSync(gitdir, { recursive: true });
+    writeFileSync(join(gitdir, 'HEAD'), 'ref: refs/heads/wt\n');
+    writeFileSync(join(gitdir, 'commondir'), '../..\n');
+    const wt = mkdtempSync(join(scratch, 'wt-'));
+    // As git for Windows writes it, with a carriage return.
+    writeFileSync(join(wt, '.git'), `gitdir: ${gitdir}\r\n`);
+    expect(checkLaunchDir(wt, env)).toEqual(accepted(wt));
+    // Relative, as for a submodule.
+    const sub = join(store, 'modules-sub');
+    mkdirSync(sub);
+    // A submodule's git folder is a full one.
+    const modules = join(store, '.git', 'modules', 'sub');
+    mkdirSync(join(modules, 'objects'), { recursive: true });
+    mkdirSync(join(modules, 'refs'), { recursive: true });
+    writeFileSync(join(modules, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(sub, '.git'), 'gitdir: ../.git/modules/sub\n');
+    expect(checkLaunchDir(sub, env)).toEqual(accepted(sub));
+  });
+
+  it('does not count a .git file that names nothing, or a .git link', () => {
+    const dangling = mkdtempSync(join(scratch, 'dangling-'));
+    writeFileSync(join(dangling, '.git'), 'gitdir: ./nowhere\n');
+    expect(checkLaunchDir(dangling, env)).toMatchObject({ refused: 'not-a-repository' });
+    const notGitdir = mkdtempSync(join(scratch, 'not-gitdir-'));
+    writeFileSync(join(notGitdir, '.git'), 'anything\n');
+    expect(checkLaunchDir(notGitdir, env)).toMatchObject({ refused: 'not-a-repository' });
+    const linked = mkdtempSync(join(scratch, 'linked-'));
+    symlinkSync(join(dirA, '.git'), join(linked, '.git'), WINDOWS ? 'junction' : 'dir');
+    expect(checkLaunchDir(linked, env)).toMatchObject({ refused: 'not-a-repository' });
+  });
+
+  it('does not count a repository at or above a home folder', () => {
+    // A dotfiles repository in the home folder would make every folder in
+    // the profile a project.
+    const home = mkdtempSync(join(scratch, 'home-'));
+    makeRepo(home);
+    const downloads = join(home, 'Downloads', 'stuff');
+    mkdirSync(downloads, { recursive: true });
+    const withHome = WINDOWS ? { ...env, USERPROFILE: home } : { ...env, HOME: home };
+    expect(checkLaunchDir(downloads, withHome)).toMatchObject({ refused: 'not-a-repository' });
+    // A project of its own inside the home folder still counts.
+    const proj = join(home, 'code', 'proj');
+    mkdirSync(proj, { recursive: true });
+    makeRepo(proj);
+    expect(checkLaunchDir(join(proj), withHome)).toEqual(accepted(proj));
+  });
+
+  it.each([
+    ['.git', 'hooks'],
+    ['.git'],
+    ['.husky'],
+    ['.claude'],
+    ['.codex', 'prompts'],
+    ['sub', '.vscode'],
+  ])('refuses a folder inside the repository at %s', (...parts) => {
+    const repo = mkdtempSync(join(scratch, 'repo-'));
+    makeRepo(repo);
+    const inside = join(repo, ...parts);
+    mkdirSync(inside, { recursive: true });
+    expect(checkLaunchDir(inside, env)).toMatchObject({ refused: 'protected' });
+  });
+
+  it('uses a worktree an agent keeps inside its settings folder, as its own repository', () => {
+    const repo = mkdtempSync(join(scratch, 'repo-'));
+    makeRepo(repo);
+    const wt = join(repo, '.claude', 'worktrees', 'feature');
+    mkdirSync(wt, { recursive: true });
+    const gitdir = join(repo, '.git', 'worktrees', 'feature');
+    mkdirSync(gitdir, { recursive: true });
+    writeFileSync(join(gitdir, 'HEAD'), 'ref: refs/heads/feature\n');
+    writeFileSync(join(gitdir, 'commondir'), '../..\n');
+    writeFileSync(join(wt, '.git'), `gitdir: ${gitdir}\n`);
+    expect(checkLaunchDir(wt, env)).toEqual(accepted(wt));
+  });
+
+  it('does not count a .git file whose gitdir is not on its first line, or names the folder itself', () => {
+    const store = mkdtempSync(join(scratch, 'store-'));
+    makeRepo(store);
+    const late = mkdtempSync(join(scratch, 'late-'));
+    writeFileSync(join(late, '.git'), `# note\ngitdir: ${join(store, '.git')}\n`);
+    expect(checkLaunchDir(late, env)).toMatchObject({ refused: 'not-a-repository' });
+    const self = mkdtempSync(join(scratch, 'self-'));
+    mkdirSync(join(self, 'objects'));
+    mkdirSync(join(self, 'refs'));
+    writeFileSync(join(self, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(self, '.git'), 'gitdir: .\n');
+    expect(checkLaunchDir(self, env)).toMatchObject({ refused: 'not-a-repository' });
+    const share = mkdtempSync(join(scratch, 'share-'));
+    writeFileSync(join(share, '.git'), 'gitdir: //203.0.113.9/share/repo.git\n');
+    expect(checkLaunchDir(share, env)).toMatchObject({ refused: 'not-a-repository' });
+  });
+
+  it('counts a repository whose objects and refs are links, as git-new-workdir makes', (ctx) => {
+    const store = mkdtempSync(join(scratch, 'store-'));
+    makeRepo(store);
+    const workdir = mkdtempSync(join(scratch, 'workdir-'));
+    mkdirSync(join(workdir, '.git'));
+    writeFileSync(join(workdir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    try {
+      for (const d of ['objects', 'refs']) {
+        symlinkSync(join(store, '.git', d), join(workdir, '.git', d), WINDOWS ? 'junction' : 'dir');
+      }
+    } catch {
+      ctx.skip('cannot create directory links here');
+    }
+    expect(checkLaunchDir(workdir, env)).toEqual(accepted(workdir));
+  });
+
+  it('refuses a repository kept inside an agent settings folder, unless it is a worktree', () => {
+    const marketplace = join(mkdtempSync(join(scratch, 'agent-')), '.claude', 'plugins', 'mk');
+    mkdirSync(marketplace, { recursive: true });
+    makeRepo(marketplace);
+    expect(checkLaunchDir(marketplace, env)).toMatchObject({ refused: 'protected' });
+    const nested = join(mkdtempSync(join(scratch, 'outer-')), '.git', 'hooks', 'inner');
+    mkdirSync(nested, { recursive: true });
+    makeRepo(nested);
+    expect(checkLaunchDir(nested, env)).toMatchObject({ refused: 'protected' });
+  });
+
+  it('uses a worktree the Codex app keeps in its own folder, and nothing else there', () => {
+    const codexHome = mkdtempSync(join(scratch, 'codex-home-'));
+    const wt = join(codexHome, 'worktrees', 'a1b2', 'proj');
+    mkdirSync(wt, { recursive: true });
+    makeRepo(wt);
+    expect(checkLaunchDir(wt, { ...env, CODEX_HOME: codexHome })).toEqual(accepted(wt));
+    const other = join(codexHome, 'sessions', 'proj');
+    mkdirSync(other, { recursive: true });
+    makeRepo(other);
+    expect(checkLaunchDir(other, { ...env, CODEX_HOME: codexHome })).toMatchObject({
+      refused: 'codex-home',
+    });
+  });
+
+  it('refuses a home or system folder reached through the loopback admin share', (ctx) => {
+    if (!WINDOWS) ctx.skip('Windows admin shares');
+    // \\localhost\C$\rest, built from parts so the backslashes stay countable.
+    const unc = (p: string) => ['', '', 'localhost', `${p[0]}$${p.slice(2)}`].join(sep);
+    const home = mkdtempSync(join(scratch, 'home-'));
+    makeRepo(home);
+    const through = unc(realpathSync.native(home));
+    if (!existsSync(through)) ctx.skip('no admin share here');
+    expect(checkLaunchDir(through, { ...env, USERPROFILE: home })).toMatchObject({
+      refused: 'home',
+    });
+    const system32 = unc(join(env['SystemRoot'] ?? join('C:', sep, 'Windows'), 'System32'));
+    expect(checkLaunchDir(system32, env)).toMatchObject({ refused: 'system' });
+  });
+
   it("refuses a plugin's own folder", () => {
     const plugin = mkdtempSync(join(scratch, 'plugin-'));
-    mkdirSync(join(plugin, '.git'));
+    makeRepo(plugin);
     mkdirSync(join(plugin, '.claude-plugin'));
     writeFileSync(join(plugin, '.claude-plugin', 'plugin.json'), '{}');
     expect(checkLaunchDir(plugin, env)).toMatchObject({ refused: 'plugin' });
@@ -638,12 +846,12 @@ describe('checkLaunchDir', () => {
   it('does not take a sibling whose name starts with two dots for a child', () => {
     const codexHome = mkdtempSync(join(scratch, 'codex-home-'));
     const sibling = `${codexHome}..x`;
-    mkdirSync(join(sibling, '.git'), { recursive: true });
-    expect(checkLaunchDir(sibling, { ...env, CODEX_HOME: codexHome })).toMatchObject({
-      path: realpathSync.native(sibling),
-    });
+    mkdirSync(sibling, { recursive: true });
+    makeRepo(sibling);
+    expect(checkLaunchDir(sibling, { ...env, CODEX_HOME: codexHome })).toEqual(accepted(sibling));
     const inside = join(codexHome, '..x');
-    mkdirSync(join(inside, '.git'), { recursive: true });
+    mkdirSync(inside, { recursive: true });
+    makeRepo(inside);
     expect(checkLaunchDir(inside, { ...env, CODEX_HOME: codexHome })).toMatchObject({
       refused: 'codex-home',
     });
@@ -706,7 +914,7 @@ describe('client roots with OPA_MCP_NO_CLIENT_ROOTS=1', () => {
     const refused = await call(client, 'rego_check', { paths: [join(dirA, 'missing.rego')] });
     expect(refused.error?.code).toBe('PATH_NOT_ALLOWED');
     expect(refused.error?.message).toBe(
-      'File-based tools are disabled because OPA_MCP_ALLOWED_PATHS is empty.',
+      'File-based tools are disabled: OPA_MCP_ALLOWED_PATHS is not set, and OPA_MCP_NO_CLIENT_ROOTS keeps the server from using the folders the client shares, or the folder it started the server in.',
     );
     await client.sendRootsListChanged();
     expect(await access(client, dirA)).toBe('PATH_NOT_ALLOWED');
@@ -737,5 +945,51 @@ describe('client roots with OPA_MCP_ALLOWED_PATHS set', () => {
     expect(info.data?.allowedPaths).toEqual([dirB]);
     expect(info.data?.allowedPathsSource).toBe('env');
     await close();
+  });
+});
+
+describe('wslRefusal with the distribution own files', () => {
+  const files: Record<string, string> = {
+    '/etc/passwd':
+      'root:x:0:0:root:/root:/bin/bash\njdoe:x:1000:1000::/home/CORP/jdoe:/bin/bash\nsvc:x:998:998::/var/lib/svc:/usr/sbin/nologin\n',
+    '/etc/wsl.conf': '[automount]\nroot = /\n',
+  };
+  const read = (_share: string, path: string) => files[path] ?? '';
+  it.each([
+    ['\\\\wsl.localhost\\U\\home\\CORP\\jdoe', 'home'],
+    ['\\\\wsl.localhost\\U\\home\\CORP', 'home'],
+    ['\\\\wsl.localhost\\U\\home\\CORP\\jdoe\\proj', undefined],
+    ['\\\\wsl.localhost\\U\\c\\Users\\me', 'wsl-drive'],
+    ['\\\\wsl.localhost\\U\\mnt\\c\\Users', undefined],
+    ['\\\\wsl.localhost\\U\\var\\lib\\svc', undefined],
+  ] as const)('%s', (dir, want) => {
+    expect(wslRefusal(dir, read)).toBe(WINDOWS ? want : undefined);
+  });
+
+  it('takes /mnt as the drive root by default, and leaves /mnt/wsl alone', () => {
+    const none = () => '';
+    expect(wslRefusal('\\\\wsl.localhost\\U\\mnt\\d\\x', none)).toBe(
+      WINDOWS ? 'wsl-drive' : undefined,
+    );
+    expect(wslRefusal('\\\\wsl.localhost\\U\\mnt\\wsl\\disk', none)).toBeUndefined();
+  });
+});
+
+describe('wslRefusal', () => {
+  it.each([
+    ['\\\\wsl.localhost\\Ubuntu', 'home'],
+    ['\\\\wsl.localhost\\Ubuntu\\home', 'home'],
+    ['\\\\wsl.localhost\\Ubuntu\\home\\me', 'home'],
+    ['\\\\WSL$\\Debian\\root', 'home'],
+    ['\\\\wsl.localhost\\Ubuntu\\etc', 'system'],
+    ['\\\\wsl.localhost\\Ubuntu\\usr\\lib', 'system'],
+    ['\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\me\\proj', 'wsl-drive'],
+    ['\\\\wsl.localhost\\Ubuntu\\home\\me\\proj', undefined],
+    ['\\\\wsl.localhost\\Ubuntu\\root\\proj', undefined],
+    ['\\\\wsl.localhost\\Ubuntu\\etcetera', undefined],
+    ['\\\\server\\share\\home', undefined],
+    ['C:\\Users\\me', undefined],
+  ])('%s', (dir, want) => {
+    expect(wslRefusal(dir)).toBe(WINDOWS ? want : undefined);
   });
 });
