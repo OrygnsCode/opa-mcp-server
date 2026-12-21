@@ -8,7 +8,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../config.js';
 
@@ -139,10 +139,10 @@ export function registerPrompts(server: McpServer, _config: Config): void {
       title: 'Policy authoring assistant',
       description:
         'Guides an agent through writing a new Rego policy: clarify decision shape, draft, format, check, lint, test, iterate.',
-      argsSchema: {
+      argsSchema: z.object({
         description: z.string().optional().describe('What the policy needs to enforce.'),
         package_name: z.string().optional().describe('Suggested package path (e.g. "authz").'),
-      },
+      }),
     },
     (args) => ({
       messages: [
@@ -160,12 +160,12 @@ export function registerPrompts(server: McpServer, _config: Config): void {
       title: 'Policy review checklist',
       description:
         'Review checklist for an existing Rego policy: compile, lint, tests, default-deny, http.send, annotations, input shape.',
-      argsSchema: {
+      argsSchema: z.object({
         source: z
           .string()
           .optional()
           .describe('Rego source to review. Optional -- agent can ask for it.'),
-      },
+      }),
     },
     (args) => ({
       messages: [
@@ -183,13 +183,13 @@ export function registerPrompts(server: McpServer, _config: Config): void {
       title: 'Decision debugging workflow',
       description:
         'Diagnostic flow for an unexpected Rego decision: reproduce, explain trace, identify input vs logic vs default cause, propose minimal fix.',
-      argsSchema: {
+      argsSchema: z.object({
         query: z
           .string()
           .optional()
           .describe('The Rego query that produced the unexpected result.'),
         expectation: z.string().optional().describe('What the user expected to happen.'),
-      },
+      }),
     },
     (args) => ({
       messages: [

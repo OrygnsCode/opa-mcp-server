@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { RegalCli } from '../../lib/regal-cli.js';
@@ -89,14 +89,14 @@ export function registerRegoLint(server: McpServer, config: Config): void {
       title: 'Lint Rego',
       description:
         'Lint Rego source with the Regal linter. Returns categorized violations (style, bugs, idiomatic, performance) with file/line locations. Requires `regal` on PATH or `REGAL_BINARY` set; returns REGAL_NOT_FOUND otherwise. When called with inline `source`, location-bound rules whose verdict depends on the on-disk path (`directory-package-mismatch`) are auto-disabled to avoid temp-file false positives, and `location.file` is reported as `<inline>` instead of the randomized temp path. Re-enable those rules via `enable` if your workflow actually needs them.',
-      inputSchema: RegoLintInput,
+      inputSchema: z.strictObject(RegoLintInput),
       annotations: {
         readOnlyHint: false,
         // Runs a project's custom Regal rules, which are Rego with the network built-ins.
         openWorldHint: true,
       },
     },
-    async (input, { signal }) => {
+    async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoLintOutput>(config, async () => {
         const { source, paths } = input;
         if (!source && !paths?.length) {

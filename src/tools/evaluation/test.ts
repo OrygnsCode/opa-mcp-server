@@ -9,7 +9,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -228,7 +228,7 @@ export function registerRegoTest(server: McpServer, config: Config): void {
       title: 'Run Rego tests',
       description:
         "Run Rego unit tests with `opa test`. Returns aggregate pass/fail/skip/error counts plus per-test records. `errored` counts tests OPA could not evaluate (a rule conflict, a raising built-in); such a test is neither a pass nor a failure, and a suite with any is not passing. Tests live in `*_test.rego` files; rule names beginning with `test_` are picked up automatically. Use `runPattern` to filter by name regex; when no tests match, the error hint includes the pattern you supplied. Use `threshold` to gate on minimum coverage (returns COVERAGE_BELOW_THRESHOLD on failure). Use `varValues: true` with `verbose: true` to include local variable bindings in the trace -- essential for debugging table-driven tests written with `every tc in cases { ... }` to identify which case caused a failure. When tests use the `test_x[case]` parameterized form, OPA reports the rule as a single test whatever the number of cases; `parameterizedGroups` maps the rule name to a record per case and `caseCounts` totals them, so a failing rule says which case failed. Use `ignorePatterns` to exclude generated or fixture files. Use `bundle: true` when testing bundle-structured policy directories. Use `timeout` to raise the per-test limit beyond OPA's default 5s. With `coverage` or `threshold` the suite runs a second time for the coverage report, which is added to the results; it is left out when a test fails or errors, since opa reports no coverage for such a run.",
-      inputSchema: RegoTestInput,
+      inputSchema: z.strictObject(RegoTestInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
@@ -252,7 +252,7 @@ export function registerRegoTest(server: McpServer, config: Config): void {
         v0Compatible,
         strictBuiltinErrors,
       },
-      { signal },
+      { mcpReq: { signal } },
     ) => {
       return withToolEnvelope<RegoTestOutput>(
         config,

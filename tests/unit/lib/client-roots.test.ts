@@ -22,10 +22,7 @@ import { dirname, join, parse, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ListRootsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport, ProtocolError } from '@modelcontextprotocol/client';
 
 import type { Config } from '../../../src/config.js';
 import {
@@ -103,7 +100,7 @@ async function connect(config: Config, answer?: RootsAnswer, name = 'roots-test'
     answer === undefined ? {} : { capabilities: { roots: { listChanged: true } } },
   );
   const handler = vi.fn(answer ?? (() => ({ roots: [] })));
-  if (answer !== undefined) client.setRequestHandler(ListRootsRequestSchema, handler);
+  if (answer !== undefined) client.setRequestHandler('roots/list', handler);
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   return { client, handler, server, clientTransport, close: () => client.close() };
@@ -327,7 +324,7 @@ describe('client roots with OPA_MCP_ALLOWED_PATHS unset', () => {
   it('asks again on a later call once a failure is old enough', async () => {
     let fail = true;
     const { client, handler, close } = await connect(baseConfig, () => {
-      if (fail) throw new McpError(-32603, 'not ready');
+      if (fail) throw new ProtocolError(-32603, 'not ready');
       return { roots: [{ uri: uri(dirA) }] };
     });
     expect(await access(client, dirA)).toBe('PATH_NOT_ALLOWED');
@@ -379,7 +376,7 @@ describe('client roots with OPA_MCP_ALLOWED_PATHS unset', () => {
   it('disables file tools when a refresh fails, rather than keeping the old list', async () => {
     let fail = false;
     const { client, close } = await connect(baseConfig, () => {
-      if (fail) throw new McpError(-32603, 'workspace unavailable');
+      if (fail) throw new ProtocolError(-32603, 'workspace unavailable');
       return { roots: [{ uri: uri(dirA) }] };
     });
     expect(await access(client, dirA)).toBe('PATH_NOT_FOUND');

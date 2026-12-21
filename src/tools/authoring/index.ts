@@ -5,7 +5,7 @@
  * a running OPA server. They wrap `opa fmt`, `opa check`, `opa parse`,
  * `opa inspect`, `opa capabilities`, `opa deps`, and the `regal` linter.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { registerRegoCapabilities } from './capabilities.js';

@@ -3,14 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport, type Transport } from '@modelcontextprotocol/client';
 
 import type { Config } from '../../../src/config.js';
 import { withToolEnvelope } from '../../../src/lib/tool-helpers.js';
-import { observeToolCalls, outcomeOf } from '../../../src/lib/usage-observer.js';
+import { errorOutcome, observeToolCalls, outcomeOf } from '../../../src/lib/usage-observer.js';
 import { __testing as reportTesting } from '../../../src/lib/usage-report.js';
 import {
   __testing as stats,
@@ -20,6 +17,7 @@ import {
 } from '../../../src/lib/usage-stats.js';
 import { buildServer, main } from '../../../src/server.js';
 import { toolNames } from '../../../src/tools/index.js';
+import { z } from 'zod';
 
 const config: Config = {
   opaUrl: 'http://localhost:8181',
@@ -80,6 +78,72 @@ describe('outcomeOf()', () => {
   });
 });
 
+describe('errorOutcome()', () => {
+  it('names an unknown or disabled tool, which the SDK answers as invalid params', () => {
+    expect(errorOutcome({ code: -32602, message: 'Tool nope not found' })).toEqual({
+      code: 'UNKNOWN_TOOL',
+    });
+    expect(errorOutcome({ code: -32602, message: 'Tool nope disabled' })).toEqual({
+      code: 'UNKNOWN_TOOL',
+    });
+  });
+
+  it('counts any other JSON-RPC error as a protocol error', () => {
+    expect(errorOutcome({ code: -32603, message: 'Tool nope not found' })).toEqual({
+      code: 'PROTOCOL_ERROR',
+    });
+    expect(errorOutcome({ code: -32602, message: 'Invalid tools/call request: x' })).toEqual({
+      code: 'PROTOCOL_ERROR',
+    });
+    expect(errorOutcome(undefined)).toEqual({ code: 'PROTOCOL_ERROR' });
+    expect(errorOutcome('a string')).toEqual({ code: 'PROTOCOL_ERROR' });
+  });
+});
+
+describe('observeToolCalls() as a transport', () => {
+  it('forwards every member of the transport it wraps', async () => {
+    const calls: string[] = [];
+    // Required<>: a member the SDK adds to Transport fails to compile here
+    // until the wrapper forwards it too.
+    const inner: Required<Transport> = {
+      start: () => Promise.resolve(void calls.push('start')),
+      close: () => Promise.resolve(void calls.push('close')),
+      send: () => Promise.resolve(void calls.push('send')),
+      hasPerRequestStream: true,
+      onclose: () => {},
+      onerror: () => {},
+      onmessage: () => {},
+      sessionId: 'session-1',
+      setProtocolVersion: (v) => void calls.push(`version:${v}`),
+      setSupportedProtocolVersions: (vs) => void calls.push(`versions:${vs.join(',')}`),
+    };
+    const outer = observeToolCalls(inner, () => false);
+    await outer.start();
+    await outer.send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+    await outer.close();
+    outer.setProtocolVersion?.('2025-11-25');
+    outer.setSupportedProtocolVersions?.(['2025-11-25', '2025-06-18']);
+    expect(calls).toEqual([
+      'start',
+      'send',
+      'close',
+      'version:2025-11-25',
+      'versions:2025-11-25,2025-06-18',
+    ]);
+    expect(outer.sessionId).toBe('session-1');
+    expect(outer.hasPerRequestStream).toBe(true);
+
+    const seen: string[] = [];
+    outer.onmessage = (m) => void seen.push((m as { method: string }).method);
+    outer.onerror = (e) => void seen.push(e.message);
+    outer.onclose = () => void seen.push('closed');
+    inner.onmessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    inner.onerror(new Error('bad frame'));
+    inner.onclose();
+    expect(seen).toEqual(['tools/list', 'bad frame', 'closed']);
+  });
+});
+
 describe('observeToolCalls() on a real server', () => {
   let dir: string;
 
@@ -103,19 +167,25 @@ describe('observeToolCalls() on a real server', () => {
     startCounting({ onToolCall: () => {} });
     const server = buildServer(config);
     // Two tools of the test's own: one that throws, one that waits to be cancelled.
-    server.registerTool('rego_crash_probe', { description: 'throws', inputSchema: {} }, () =>
-      withToolEnvelope(config, () => {
-        throw new TypeError('boom at /home/someone/secret.rego');
-      }),
+    server.registerTool(
+      'rego_crash_probe',
+      { description: 'throws', inputSchema: z.object({}) },
+      () =>
+        withToolEnvelope(config, () => {
+          throw new TypeError('boom at /home/someone/secret.rego');
+        }),
     );
-    server.registerTool('rego_slow_probe', { description: 'waits', inputSchema: {} }, (_a, extra) =>
-      withToolEnvelope(
-        config,
-        () =>
-          new Promise<never>((_resolve, reject) =>
-            extra.signal.addEventListener('abort', () => reject(new Error('aborted'))),
-          ),
-      ),
+    server.registerTool(
+      'rego_slow_probe',
+      { description: 'waits', inputSchema: z.object({}) },
+      (_a, ctx) =>
+        withToolEnvelope(
+          config,
+          () =>
+            new Promise<never>((_resolve, reject) =>
+              ctx.mcpReq.signal.addEventListener('abort', () => reject(new Error('aborted'))),
+            ),
+        ),
     );
 
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
@@ -131,8 +201,10 @@ describe('observeToolCalls() on a real server', () => {
 
     const bad = await client.callTool({ name: 'rego_eval', arguments: { bogus: 1 } });
     expect(bad.isError).toBe(true);
-    const missing = await client.callTool({ name: 'no_such_tool', arguments: {} });
-    expect(missing.isError).toBe(true);
+    // An unknown tool is a JSON-RPC error, not an error result.
+    await expect(client.callTool({ name: 'no_such_tool', arguments: {} })).rejects.toThrow(
+      /Tool no_such_tool not found/,
+    );
     const refused = await client.callTool({
       name: 'rego_check',
       arguments: { paths: [join(tmpdir(), 'nowhere', 'x.rego')] },
@@ -147,9 +219,12 @@ describe('observeToolCalls() on a real server', () => {
     expect(crashed.isError).toBe(true);
 
     const controller = new AbortController();
-    const slow = client.callTool({ name: 'rego_slow_probe', arguments: {} }, undefined, {
-      signal: controller.signal,
-    });
+    const slow = client.callTool(
+      { name: 'rego_slow_probe', arguments: {} },
+      {
+        signal: controller.signal,
+      },
+    );
     await new Promise((resolve) => setTimeout(resolve, 20));
     controller.abort();
     await expect(slow).rejects.toThrow();
@@ -254,7 +329,7 @@ describe('main() with usage stats on', () => {
         { name: 'claude-code', version: '1.0.0' },
         { capabilities: { roots: {} } },
       );
-      client.setRequestHandler(ListRootsRequestSchema, () => ({
+      client.setRequestHandler('roots/list', () => ({
         roots: [{ uri: pathToFileURL(dir).href }],
       }));
       await client.connect(clientSide);

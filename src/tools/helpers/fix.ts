@@ -25,7 +25,7 @@
 import { join, normalize } from 'node:path';
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { RegalCli } from '../../lib/regal-cli.js';
@@ -200,7 +200,7 @@ export function registerRegoFix(server: McpServer, config: Config): void {
       title: 'Auto-fix Rego violations',
       description:
         'Run regal fix to automatically apply mechanical fixes. Regal 0.42 fixes opa-fmt, use-rego-v1, use-assignment-operator, no-whitespace-comment, directory-package-mismatch, non-raw-regex-pattern, prefer-equals-comparison, redundant-existence-check and constant-condition; older releases fix a subset. Use dryRun: true to preview changes before modifying files. NOTE: directory-package-mismatch moves files to match their package path -- use disable: ["directory-package-mismatch"] to skip it. Regal before 0.41 refuses files with uncommitted git changes unless force: true. Requires regal.',
-      inputSchema: RegoFixInput,
+      inputSchema: z.strictObject(RegoFixInput),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -220,7 +220,7 @@ export function registerRegoFix(server: McpServer, config: Config): void {
         enableCategory,
         ignoreFiles,
       },
-      { signal },
+      { mcpReq: { signal } },
     ) => {
       return withToolEnvelope<RegoFixOutput>(config, async () => {
         // A dry run reads only, so it may look inside a protected folder.

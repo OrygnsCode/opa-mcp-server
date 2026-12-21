@@ -3,7 +3,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaClient } from '../../lib/opa-client.js';
@@ -22,7 +22,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
       title: 'Read data from OPA',
       description:
         "Read a path from OPA's data hierarchy. A `path` is read as dotted (`users.alice`) unless it contains a slash, in which case slash is the only separator (`users/alice`), so a key such as `example.com` is addressable as `hosts/example.com`. Pass `segments` instead when a key contains both.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         path: z
           .string()
           .min(1)
@@ -35,7 +35,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           .describe(
             'Path as literal key segments, e.g. ["labels", "app.kubernetes.io/name"]. Use instead of `path` when a key contains a dot or a slash.',
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -43,7 +43,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ path, segments }, { signal }) => {
+    async ({ path, segments }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ result: unknown }>(config, async () => {
         const target = segments ?? path;
         if (target === undefined) {
@@ -74,7 +74,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
       title: 'Write data to OPA',
       description:
         'Write or replace a value at the given data path. Body is sent as JSON. A `path` is read as dotted (`users.alice`) unless it contains a slash, in which case slash is the only separator (`users/alice`), so a key such as `example.com` is addressable as `hosts/example.com`. Pass `segments` instead when a key contains both.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         path: z.string().min(1).optional().describe('Data path to write to.'),
         segments: z
           .array(z.string().min(1))
@@ -90,7 +90,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           .describe(
             "Write under data that configures the server itself: `system` and below, or the first package of the server's configured authorization decision (read from the server's Config API; when that cannot be read, only `system` is protected). Off by default: an authorization policy that reads this data decides who may call the API.",
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -98,7 +98,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ path, segments, value, allowSystemData }, { signal }) => {
+    async ({ path, segments, value, allowSystemData }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ path: string; segments: string[]; written: boolean }>(
         config,
         async () => {
@@ -141,7 +141,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
       title: 'Patch data on OPA',
       description:
         'Apply a JSON Patch (RFC 6902) to the data document. Each operation is `{ op, path, value? }`. Omit both `path` and `segments` to patch the root of the data hierarchy, which is how a whole new top-level document is added.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         path: z.string().min(1).optional().describe('Data path the patch is applied to.'),
         segments: z
           .array(z.string().min(1))
@@ -152,7 +152,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           ),
         operations: z
           .array(
-            z.object({
+            z.strictObject({
               op: z.enum(['add', 'remove', 'replace']),
               path: z.string(),
               value: z.unknown().optional(),
@@ -166,7 +166,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           .describe(
             "Write under data that configures the server itself: `system` and below, or the first package of the server's configured authorization decision (read from the server's Config API; when that cannot be read, only `system` is protected). Off by default: an authorization policy that reads this data decides who may call the API.",
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -174,7 +174,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ path, segments, operations, allowSystemData }, { signal }) => {
+    async ({ path, segments, operations, allowSystemData }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ path: string; segments: string[]; patched: boolean }>(
         config,
         async () => {
@@ -224,7 +224,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
       title: 'Delete a data document from OPA',
       description:
         "Remove a document from OPA's data store at the given path. A `path` is read as dotted (`users.alice`) unless it contains a slash, in which case slash is the only separator (`users/alice`), so a key such as `example.com` is addressable as `hosts/example.com`. Pass `segments` instead when a key contains both. OPA responds with 204 No Content on success; if no document exists at the path, OPA returns 404 which is mapped to `DATA_NOT_FOUND`. Root-path deletion (`/v1/data/` itself) is intentionally excluded -- supply at least one path segment.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         path: z
           .string()
           .min(1)
@@ -245,7 +245,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
           .describe(
             "Write under data that configures the server itself: `system` and below, or the first package of the server's configured authorization decision (read from the server's Config API; when that cannot be read, only `system` is protected). Off by default: an authorization policy that reads this data decides who may call the API.",
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -253,7 +253,7 @@ export function registerDataTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ path, segments, allowSystemData }, { signal }) => {
+    async ({ path, segments, allowSystemData }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ path: string; segments: string[]; deleted: boolean }>(
         config,
         async () => {

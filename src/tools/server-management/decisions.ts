@@ -4,7 +4,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaClient, OpaHttpError } from '../../lib/opa-client.js';
@@ -28,7 +28,7 @@ export function registerDecisionTools(server: McpServer, config: Config): void {
       title: 'Query OPA decision',
       description:
         'Evaluate a decision against the running OPA server. POSTs to the data path with `{input}` and returns whatever the rule produces, plus `defined`: false when the path produced no value, which OPA reports by leaving `result` out. Undefined is not `false`; a caller that treats it as false or as allow decides on something the policy never said. Use this to ask the server "given this input, what does data.X.allow say?"',
-      inputSchema: {
+      inputSchema: z.strictObject({
         path: z
           .string()
           .min(1)
@@ -47,7 +47,7 @@ export function registerDecisionTools(server: McpServer, config: Config): void {
           .optional()
           .describe('Include a trace at the requested level.'),
         metrics: z.boolean().optional().describe('Include metrics in the response.'),
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -55,7 +55,7 @@ export function registerDecisionTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ path, segments, input, explain, metrics }, { signal }) => {
+    async ({ path, segments, input, explain, metrics }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{
         defined: boolean;
         result?: unknown;
@@ -109,7 +109,7 @@ export function registerDecisionTools(server: McpServer, config: Config): void {
         'The rule must be loaded on the server, and its unknowns, usually the rows searched, come from `unknowns` or a `compile` METADATA annotation. ' +
         'A SQL query of "", a UCAST query of {} or a Lucene query of *:* means every row matches; `matchesNothing` means none does, or no rule exists at `path`, which OPA answers the same way. ' +
         'A policy the target cannot express returns EVAL_ERROR with each expression at fault in `details.errors`; a target the server is too old for returns OPA_VERSION_UNSUPPORTED (Lucene needs OPA 1.23).',
-      inputSchema: {
+      inputSchema: z.strictObject({
         query: z
           .string()
           .min(1)
@@ -159,7 +159,7 @@ export function registerDecisionTools(server: McpServer, config: Config): void {
           .describe(
             'With `target`: the rule that produces column masks, e.g. "data.filters.masks". Overrides a `mask_rule` annotation.',
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -167,7 +167,7 @@ export function registerDecisionTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async (args, { signal }) => {
+    async (args, { mcpReq: { signal } }) => {
       const { query, input, unknowns, target } = args;
       if (target !== undefined) {
         return withToolEnvelope<CompileFilterOutput>(config, () =>

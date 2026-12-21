@@ -7,7 +7,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -85,7 +85,7 @@ export function registerRegoVerify(server: McpServer, config: Config): void {
         'A body that reads an absent field is undefined rather than true, so always_true holds only ' +
         'if the rule is also true for an empty input: a rule requiring input.x will be answered with ' +
         'the counterexample {}.',
-      inputSchema: RegoVerifyInput,
+      inputSchema: z.strictObject(RegoVerifyInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -93,7 +93,7 @@ export function registerRegoVerify(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async ({ source, rule, kind, v0Compatible }, { signal }) => {
+    async ({ source, rule, kind, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<VerifyResult>(config, async () => {
         // Parse property spec
         const { property, errors: propErrors } = parseProperty({ rule, kind });

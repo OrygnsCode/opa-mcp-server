@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -42,7 +42,7 @@ export function registerRegoInspect(server: McpServer, config: Config): void {
       title: 'Inspect bundle or policy',
       description:
         'Inspect an OPA bundle, policy directory, or single Rego file with `opa inspect`. Returns manifest data, namespaces, rule annotations, and (if signed) signature metadata.',
-      inputSchema: RegoInspectInput,
+      inputSchema: z.strictObject(RegoInspectInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -50,7 +50,7 @@ export function registerRegoInspect(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async ({ target, v0Compatible }, { signal }) => {
+    async ({ target, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoInspectOutput>(config, async () => {
         const validation = validatePaths([target], config, { mustExist: true });
         if (!validation.ok) return validation.error;

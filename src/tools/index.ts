@@ -39,7 +39,7 @@
  *                                   conftest_pull, conftest_push
  *   Category G -- Meta:             mcp_server_info
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
 import type { Config } from '../config.js';
@@ -53,12 +53,12 @@ import { registerMetaTools } from './meta/index.js';
 import { registerServerManagementTools } from './server-management/index.js';
 
 /**
- * Make every tool refuse arguments it does not declare. The SDK turns a raw
- * shape into a non-strict object, which drops unknown keys before the handler
- * runs: an `input_path` meant as rego_eval's `inputPath` was dropped and the
- * query evaluated with no input at all, and a misspelled `stirct` on
- * rego_check was ignored. The published schemas already say
- * `additionalProperties: false`; now the server holds to it.
+ * Make every tool refuse arguments it does not declare. A plain object schema,
+ * or a raw shape, which the SDK wraps in one, drops unknown keys before the
+ * handler runs: an `input_path` meant as rego_eval's `inputPath` was dropped
+ * and the query evaluated with no input at all, and a misspelled `stirct` on
+ * rego_check was ignored. The tools declare strict objects themselves; this
+ * holds any that does not to the same rule.
  */
 export function strictArguments(server: McpServer): void {
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
@@ -66,11 +66,12 @@ export function strictArguments(server: McpServer): void {
     ...args: unknown[]
   ) => {
     const [name, toolConfig, callback] = args as [unknown, { inputSchema?: unknown }, unknown];
-    const shape = toolConfig.inputSchema;
-    const strict =
-      shape !== undefined && !(shape instanceof z.ZodType)
-        ? z.object(shape as z.ZodRawShape).strict()
-        : shape;
+    const schema = toolConfig.inputSchema;
+    let strict = schema;
+    if (schema instanceof z.ZodObject) strict = schema.strict();
+    else if (schema !== undefined && schema !== null && !(schema instanceof z.ZodType)) {
+      strict = z.strictObject(schema as z.ZodRawShape);
+    }
     return register(name, { ...toolConfig, inputSchema: strict }, callback);
   };
 }
@@ -101,8 +102,8 @@ export function trackTools(server: McpServer): void {
     const watched = async (...cbArgs: unknown[]): Promise<unknown> => {
       const result = await handler(...cbArgs);
       const site = (result as Record<symbol, unknown> | undefined)?.[CRASH_SITE];
-      const extra = cbArgs[cbArgs.length - 1] as { requestId?: unknown } | undefined;
-      const id = extra?.requestId;
+      const ctx = cbArgs[cbArgs.length - 1] as { mcpReq?: { id?: unknown } } | undefined;
+      const id = ctx?.mcpReq?.id;
       if (typeof site === 'string' && (typeof id === 'string' || typeof id === 'number')) {
         recordCrashSite(id, site);
       }

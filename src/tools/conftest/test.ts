@@ -21,7 +21,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import {
@@ -181,14 +181,14 @@ export function registerConftestTest(server: McpServer, config: Config): void {
         'rules) is reported as `passed: false` with `nothingEvaluated: true` and the namespaces ' +
         'that do hold rules, where conftest itself would exit 0. ' +
         'A policy that calls parse_config_file or parse_combined_config_files is refused unless the operator sets OPA_MCP_CONFTEST_FILE_READS: they read files outside the allowed folders.',
-      inputSchema: ConftestTestInput,
+      inputSchema: z.strictObject(ConftestTestInput),
       annotations: {
         // Runs Rego supplied by the caller; a policy can reach, and write to, a remote system through http.send.
         readOnlyHint: false,
         openWorldHint: true,
       },
     },
-    async (input, { signal }) => {
+    async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<ConftestTestOutput>(config, async () => {
         // ── Mutual exclusion checks ──────────────────────────────────────
         if (input.files?.length && input.inlineConfig !== undefined) {

@@ -21,7 +21,7 @@
  * not hold.
  */
 import { readFile } from 'node:fs/promises';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
 import type { Config } from '../../config.js';
@@ -529,14 +529,14 @@ export function registerRegoExplainUndefined(server: McpServer, config: Config):
         'which answers "why was this not denied". Returns a structured breakdown of which ' +
         'conditions blocked each rule plus a human-readable summary. `paths` may name ' +
         'directories, which are searched for the modules that declare the queried package.',
-      inputSchema: RegoExplainUndefinedInput,
+      inputSchema: z.strictObject(RegoExplainUndefinedInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async (args, { signal }) => {
+    async (args, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoExplainUndefinedOutput>(config, async () => {
         // Evaluating both while analysing only the source explained a policy
         // other than the one evaluated.

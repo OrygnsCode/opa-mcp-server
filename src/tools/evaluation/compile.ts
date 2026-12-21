@@ -5,7 +5,9 @@
  * result is a residual query -- what remains after substituting in
  * everything that's known. Useful for offline policy slicing.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -23,7 +25,7 @@ export function registerRegoCompileQuery(server: McpServer, config: Config): voi
       title: 'Partially evaluate a Rego query',
       description:
         'Run partial evaluation on a query -- substitute known values and return the residual policy. Defaults `unknowns` to `["input"]` (treat input as unknown), so the residual encodes "given input X, this is what would have to be true." OPA does not use an input value at or under an unknown, so an `input` with the default `unknowns` is refused; to substitute known fields, name only the unknown ones, e.g. `["input.region"]`. Use this for offline policy slicing or pre-computing decision sets. To turn a filter rule into a SQL WHERE clause, a UCAST tree or a Lucene query, load the policy into an OPA server and use opa_compile_query with `target`; the opa CLI has no such output.',
-      inputSchema: RegoCompileQueryInput,
+      inputSchema: z.strictObject(RegoCompileQueryInput),
       annotations: {
         readOnlyHint: false,
         // Partial evaluation saves http.send into the residual rather than calling it, but a
@@ -31,7 +33,7 @@ export function registerRegoCompileQuery(server: McpServer, config: Config): voi
         openWorldHint: true,
       },
     },
-    async (args, { signal }) => {
+    async (args, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoEvalOutput>(config, () =>
         runEval(
           opa,

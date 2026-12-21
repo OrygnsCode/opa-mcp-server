@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import type { ToolEnvelope } from '../../types.js';
@@ -175,7 +175,7 @@ export function registerRegoCheckSchema(server: McpServer, config: Config): void
       title: 'Check Rego against a JSON Schema',
       description:
         "Validate that a Rego policy's input.* field references are consistent with a JSON Schema using `opa check --schema`. Every field the policy reads from `input` must exist in the schema; mismatches surface as rego_type_error diagnostics with file/line locations. Returns `{ valid: true, errors: [] }` when all references match the schema, or `{ valid: false, errors: [...] }` with structured diagnostics when they do not. Accepts the schema inline (pass the `schema` output of `rego_infer_input_schema` directly as `inlineSchema`) or as a path to a JSON Schema file on disk, or to a schema directory when the policy declares `schemas:` annotations (`schemaPath`). Provide `source` for inline Rego or `paths` for file/directory checking.",
-      inputSchema: RegoCheckSchemaInput,
+      inputSchema: z.strictObject(RegoCheckSchemaInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -183,7 +183,10 @@ export function registerRegoCheckSchema(server: McpServer, config: Config): void
         openWorldHint: false,
       },
     },
-    async ({ source, paths, inlineSchema, schemaPath, strict, v0Compatible }, { signal }) => {
+    async (
+      { source, paths, inlineSchema, schemaPath, strict, v0Compatible },
+      { mcpReq: { signal } },
+    ) => {
       return withToolEnvelope<RegoCheckSchemaOutput>(config, async () => {
         // ── Policy input validation ─────────────────────────────────────
         if (!source && !paths?.length) {

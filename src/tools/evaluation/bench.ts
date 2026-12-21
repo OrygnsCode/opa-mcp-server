@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -108,14 +108,14 @@ export function registerRegoBench(server: McpServer, config: Config): void {
       title: 'Benchmark Rego query',
       description:
         'Benchmark a Rego query against a policy + input with `opa bench`. Returns statistical timing data: iterations, ns/op, and allocation counts. Use this to spot slow rules.',
-      inputSchema: RegoBenchInput,
+      inputSchema: z.strictObject(RegoBenchInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async ({ query, paths, input, inputPath, count, v0Compatible }, { signal }) => {
+    async ({ query, paths, input, inputPath, count, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoBenchOutput>(config, async () => {
         if (input !== undefined && inputPath) {
           return err(

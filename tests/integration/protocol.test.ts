@@ -16,9 +16,8 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
+import { Client } from '@modelcontextprotocol/client';
 
 import type { Config } from '../../src/config.js';
 import type { ToolEnvelope } from '../../src/types.js';
@@ -244,13 +243,13 @@ describe('tools/call', () => {
     expect(envelope.error?.code).toBe('INVALID_INPUT');
   });
 
-  it('returns isError for unknown tool names with the SDK error code in the message', async () => {
+  it('answers an unknown tool name with an invalid-params protocol error', async () => {
     const { client } = await buildServerAndClient();
-    const result = await client.callTool({ name: 'nonexistent_tool', arguments: {} });
-    expect(result.isError).toBe(true);
-    const text = (result.content as Array<{ type: string; text?: string }>)[0]?.text ?? '';
-    expect(text).toMatch(/Tool nonexistent_tool not found/i);
-    expect(text).toMatch(/-32602/);
+    const call = client.callTool({ name: 'nonexistent_tool', arguments: {} });
+    await expect(call).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringMatching(/Tool nonexistent_tool not found/i),
+    });
   });
 
   it('rejects malformed input via the SDK Zod layer (before our handler runs)', async () => {

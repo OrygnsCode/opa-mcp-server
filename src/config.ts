@@ -100,11 +100,14 @@ const ConfigSchema = z.object({
       // different machines, so it is refused rather than guessed at, which is
       // what the documentation has always said happens.
       // The entry is named, so a list of several says which one is wrong.
-      z.string().refine(isAbsolute, (entry) => ({
-        message: /^["']|["']$/.test(entry)
-          ? `${JSON.stringify(entry)} must be an absolute path, and its quotes do not pair up`
-          : `${JSON.stringify(entry)} must be an absolute path`,
-      })),
+      z.string().refine(isAbsolute, {
+        error: ({ input }) => {
+          const entry = String(input);
+          return /^["']|["']$/.test(entry)
+            ? `${JSON.stringify(entry)} must be an absolute path, and its quotes do not pair up`
+            : `${JSON.stringify(entry)} must be an absolute path`;
+        },
+      }),
     )
     .default([]),
 

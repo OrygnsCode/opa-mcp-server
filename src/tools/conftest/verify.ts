@@ -18,7 +18,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import {
@@ -91,14 +91,14 @@ export function registerConftestVerify(server: McpServer, config: Config): void 
         'NO_TESTS_FOUND when the directory holds no test rules. ' +
         'Requires `conftest` on PATH or `CONFTEST_BINARY` set; returns CONFTEST_NOT_FOUND otherwise. ' +
         'A policy that calls parse_config_file or parse_combined_config_files is refused unless the operator sets OPA_MCP_CONFTEST_FILE_READS: they read files outside the allowed folders.',
-      inputSchema: ConftestVerifyInput,
+      inputSchema: z.strictObject(ConftestVerifyInput),
       annotations: {
         // Runs Rego supplied by the caller; a policy can reach, and write to, a remote system through http.send.
         readOnlyHint: false,
         openWorldHint: true,
       },
     },
-    async (input, { signal }) => {
+    async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<ConftestVerifyOutput>(config, async () => {
         // ── Path validation ──────────────────────────────────────────────
         if (input.policy !== undefined) {

@@ -14,7 +14,7 @@ import { lstat, readFile, readlink, realpath, rm, stat, writeFile } from 'node:f
 import { dirname, join, relative } from 'node:path';
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import {
@@ -115,7 +115,7 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
         'An archive is refused: OPA reads the signature from inside it, so a signed archive comes from `opa_bundle_build` with `signingKey`. ' +
         'The key is a PEM private key (RSA or ECDSA); for HMAC algorithms pass a file holding the secret. Extra claims such as `keyid` and `scope` come from `claimsFile`. ' +
         'Returns the path written, the algorithm, and the number of files covered.',
-      inputSchema: OpaBundleSignInput,
+      inputSchema: z.strictObject(OpaBundleSignInput),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -123,7 +123,7 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async (input, { signal }) => {
+    async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<OpaBundleSignOutput>(config, async () => {
         // The bundle is written to: its .signatures.json is replaced.
         const bundle = validatePaths([input.bundle], config, { mustExist: true, write: true });

@@ -7,7 +7,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -66,7 +66,7 @@ export function registerRegoCapabilities(server: McpServer, config: Config): voi
       title: 'OPA capabilities',
       description:
         'Return OPA capabilities -- the available builtins, future keywords, features, and WASM ABI versions. With `current: true`, returns the running OPA\'s capabilities. With `version: "v1.23.0"`, returns those of a specific version. With neither, lists available named versions, unless `builtins` or `names_only: false` asks for records, which then come from the installed OPA. By default (`names_only: true`), returns only builtin names and count to stay within response size limits. Pass `builtins: [...]` for the full type signatures and documentation of a few named builtins; `names_only: false` returns every full record, which needs OPA_MCP_MAX_RESPONSE_BYTES raised above its default.',
-      inputSchema: RegoCapabilitiesInput,
+      inputSchema: z.strictObject(RegoCapabilitiesInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -74,7 +74,7 @@ export function registerRegoCapabilities(server: McpServer, config: Config): voi
         openWorldHint: false,
       },
     },
-    async ({ current, version, names_only, builtins }, { signal }) => {
+    async ({ current, version, names_only, builtins }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoCapabilitiesOutput>(config, async () => {
         if (current && version) {
           return err(

@@ -6,7 +6,7 @@
  * stitching together rego_eval / rego_check / rego_parse_ast
  * themselves.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { registerRegoCoverageGaps } from './coverage-gaps.js';

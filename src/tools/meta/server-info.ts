@@ -3,7 +3,9 @@
  * server instance so a connected LLM can answer "what version am I on"
  * without inspecting the initialize handshake directly.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { SERVER_NAME, SERVER_VERSION } from '../../constants.js';
@@ -51,7 +53,7 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
       title: 'MCP server info',
       description:
         "Return the name, version, and runtime details of this opa-mcp server instance. Use this when you need to confirm which version of opa-mcp is running, to verify that the OPA, Regal, and Conftest binaries are reachable, or to see which directories file tools may use (allowedPaths) and whether they come from OPA_MCP_ALLOWED_PATHS, the client's roots, or, for Codex, which shares no roots, the folder it started the server in (allowedPathsNote says why that folder is not used when it is not). It also says whether the anonymous daily usage report is on.",
-      inputSchema: {},
+      inputSchema: z.strictObject({}),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -59,7 +61,7 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async (_input, { signal }) => {
+    async (_input, { mcpReq: { signal } }) => {
       return withToolEnvelope<McpServerInfoOutput>(config, async () => {
         const [opaVersion, regalVersion, conftestVersion] = await Promise.all([
           opa.version(signal).catch(() => null),

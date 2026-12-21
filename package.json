@@ -66,9 +66,9 @@
     "bundle:sync": "node scripts/sync-versions.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@modelcontextprotocol/server": "^2.6.0",
     "z3-solver": "^5.5.0",
-    "zod": "^3.23.0"
+    "zod": "^4.6.0"
   },
   "optionalDependencies": {
     "@orygn/opa-mcp-linux-x64": "0.13.0",
@@ -79,6 +79,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@types/node": "^26.6.4",
     "@typescript-eslint/eslint-plugin": "^8.71.0",
     "@typescript-eslint/parser": "^8.71.0",
