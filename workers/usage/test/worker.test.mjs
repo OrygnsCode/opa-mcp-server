@@ -434,12 +434,14 @@ try {
   const mdb = await memoed.getD1Database('DB');
   for (const statement of migration) await mdb.prepare(statement).run();
   const askedBefore = asked.length;
-  for (let i = 0; i < 3; i += 1) {
-    await memoed.dispatchFetch(`http://localhost${PATH}`, {
+  const memoSend = () =>
+    memoed.dispatchFetch(`http://localhost${PATH}`, {
       method: 'POST',
       body: JSON.stringify(report()),
     });
-  }
+  // Two at once share the lookups in flight, and a third reuses their answers.
+  await Promise.all([memoSend(), memoSend()]);
+  await memoSend();
   check(
     asked.length - askedBefore === 2,
     `three reports ask npm and GitHub once each (${asked.length - askedBefore})`,

@@ -169,15 +169,16 @@ export function buildNotices(facts: NoticeFacts): Notice[] {
     if (open.length > 0) {
       const list = joinList(open.map((a) => `${a.id} (fixed in ${a.fixed})`));
       const fixedIn = newest(open.map((a) => a.fixed));
-      const how =
-        target !== undefined && !isBefore(target, fixedIn)
-          ? howToUpdate(facts.install, target)
-          : facts.install === 'plugin'
-            ? `The plugin moves to ${fixedIn} or later shortly after its release; then \`claude plugin update opa-mcp@orygn\` updates it.`
-            : howToUpdate(facts.install, release.latest);
+      const ready = target !== undefined && !isBefore(target, fixedIn);
+      const how = ready
+        ? howToUpdate(facts.install, target)
+        : facts.install === 'plugin'
+          ? `The plugin moves to ${fixedIn} or later shortly after its release; then \`claude plugin update opa-mcp@orygn\` updates it.`
+          : `The fix is in ${fixedIn}, which is not out yet.`;
       notices.push({
         id: 'opa-mcp-security',
-        key: open.map((a) => a.id).join(','),
+        // Shown again when an update that fixes it becomes available.
+        key: `${open.map((a) => a.id).join(',')}@${ready ? target : 'pending'}`,
         every: 'day',
         text: sentence(
           `opa-mcp ${version} is affected by the security advisor${open.length === 1 ? 'y' : 'ies'} ${list}; the latest release is ${release.latest}.`,
@@ -345,7 +346,11 @@ function writeShown(shown: Shown, today: string): void {
   } catch {
     // A home folder the server cannot write to keeps the record in memory:
     // this copy of the server still shows each notice at most as often.
-    rmSync(temp, { force: true });
+    try {
+      rmSync(temp, { force: true });
+    } catch {
+      // Left for the next write to replace.
+    }
   }
 }
 

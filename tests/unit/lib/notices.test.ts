@@ -93,7 +93,7 @@ describe('buildNotices()', () => {
     expect(n.text).toContain(
       'advisories GHSA-xvjf-xh3r-g38r (fixed in 0.12.0) and GHSA-2222-3333-4444 (fixed in 0.10.0)',
     );
-    expect(n.key).toBe('GHSA-xvjf-xh3r-g38r,GHSA-2222-3333-4444');
+    expect(n.key).toBe('GHSA-xvjf-xh3r-g38r,GHSA-2222-3333-4444@0.14.0');
   });
 
   it('says a newer release is out, once a week, and again for the next one', () => {
@@ -158,6 +158,25 @@ describe('buildNotices()', () => {
       'opa-mcp-security',
     );
     expect(ready.text).toContain('To update, run `claude plugin update opa-mcp@orygn`');
+    // Once the pin carries the fix, the notice says so the same day.
+    expect(ready.key).not.toBe(waiting.key);
+  });
+
+  it('does not send anyone to a release that does not fix it yet', () => {
+    const n = only(
+      buildNotices(
+        facts({
+          version: '0.14.0',
+          release: {
+            latest: '0.14.1',
+            security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0' }],
+          },
+        }),
+      ),
+      'opa-mcp-security',
+    );
+    expect(n.text).toContain('The fix is in 0.15.0, which is not out yet.');
+    expect(n.text).not.toContain('To update');
   });
 
   it('holds an advisory to the first version it affects', () => {

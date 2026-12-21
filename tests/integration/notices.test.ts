@@ -139,7 +139,7 @@ describe('notices over stdio', () => {
     // Each under its name and what it said.
     expect(Object.keys(record.shown).sort()).toEqual([
       'conftest-missing|missing',
-      'opa-mcp-security|GHSA-xvjf-xh3r-g38r',
+      'opa-mcp-security|GHSA-xvjf-xh3r-g38r@99.0.0',
       'regal-missing|missing',
     ]);
   });

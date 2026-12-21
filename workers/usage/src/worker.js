@@ -296,31 +296,43 @@ function pinnedRelease(config) {
   return undefined;
 }
 
-// Lookups this isolate made lately, so a run of reports asks once.
+// Lookups this isolate made lately, or is making, so a run of reports asks once.
 const memo = new Map();
 
-async function lookup(env, url, pick) {
+function lookup(env, url, pick) {
   const now = Date.now();
   const keep = Number(env.LOOKUP_MEMO_MS ?? LOOKUP_MEMO_MS);
   const hit = memo.get(url);
-  if (hit && now - hit.at < (hit.value === undefined ? Math.min(keep, LOOKUP_RETRY_MS) : keep)) {
-    return hit.value;
+  if (
+    hit &&
+    (hit.pending ||
+      now - hit.at < (hit.value === undefined ? Math.min(keep, LOOKUP_RETRY_MS) : keep))
+  ) {
+    return hit.promise;
   }
-  let value;
+  const entry = { at: now, pending: true, value: undefined, promise: undefined };
+  entry.promise = fetchRelease(url, pick).then((value) => {
+    entry.value = value;
+    entry.pending = false;
+    entry.at = Date.now();
+    return value;
+  });
+  memo.set(url, entry);
+  return entry.promise;
+}
+
+async function fetchRelease(url, pick) {
   try {
     const res = await fetch(url, {
       cf: { cacheTtl: LOOKUP_TTL_S, cacheEverything: true },
       signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
-    if (res.ok) {
-      const picked = pick(await res.json());
-      if (typeof picked === 'string' && RELEASE_RE.test(picked)) value = picked;
-    }
+    if (!res.ok) return undefined;
+    const picked = pick(await res.json());
+    return typeof picked === 'string' && RELEASE_RE.test(picked) ? picked : undefined;
   } catch {
-    value = undefined;
+    return undefined;
   }
-  memo.set(url, { at: now, value });
-  return value;
 }
 
 function pick(value, allowed, fallback = 'other') {
