@@ -17,6 +17,8 @@ not part of the public surface and may change in minor releases.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-20
+
 ### Added
 
 - Notices: facts about the installation that a tool result carries under
@@ -2362,7 +2364,8 @@ wrappers end-to-end. CI matrix: Ubuntu, macOS, and Windows on Node
 20 and 22, plus CodeQL security scanning and weekly Dependabot updates
 for npm, GitHub Actions, and Docker base images.
 
-[Unreleased]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.11.2...v0.12.0
 [0.11.2]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.11.1...v0.11.2
