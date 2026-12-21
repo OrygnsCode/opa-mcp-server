@@ -73,11 +73,12 @@ drops it.
 
 ### What comes back
 
-The receiver answers a report with the latest opa-mcp release and the
-security advisories published for opa-mcp, the same answer for every report.
-From 0.14.0, opa-mcp uses it to tell you, as a notice on a tool result, when
-it is out of date. With usage stats off nothing is asked, so there is no such
-notice.
+The receiver answers a report with the latest opa-mcp release, the release
+the Claude plugin pins, and the security advisories published for opa-mcp.
+It answers every report alike, and nothing at all when npm cannot say which
+release is the latest. From 0.14.0, opa-mcp uses the answer to tell you, as a
+notice on a tool result, when it is out of date. With usage stats off nothing
+is asked, so there is no such notice.
 
 ### Turning it off
 
@@ -107,6 +108,7 @@ file is deleted the first time the server starts.
 Notices (an update, an `opa` with published security advisories, a missing
 Regal) are worked out on your machine. To show each at most once a day or a
 week, opa-mcp records when it last showed it in
-`~/.orygn/opa-mcp/notices.json`: a notice's name, a date, and the version it
-was about or a fingerprint of what it said. Nothing in it is sent. `OPA_MCP_NO_NOTICES=1` turns
+`~/.orygn/opa-mcp/notices.json`: a notice's name, a date, and what it was
+about (a version, advisory IDs, or a fingerprint of its text), kept two
+weeks. Nothing in it is sent. `OPA_MCP_NO_NOTICES=1` turns
 notices off.

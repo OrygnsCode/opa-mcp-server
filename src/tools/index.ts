@@ -162,8 +162,13 @@ export function attachNotices(server: McpServer, config: Config): void {
     const [name, toolConfig, callback] = args;
     if (name === 'mcp_server_info' || typeof callback !== 'function') return register(...args);
     const handler = callback as (...a: unknown[]) => unknown;
-    const noticed = async (...cbArgs: unknown[]): Promise<unknown> =>
-      withNotices(await handler(...cbArgs), config);
+    const noticed = async (...cbArgs: unknown[]): Promise<unknown> => {
+      const result = await handler(...cbArgs);
+      // The SDK sends nothing back for a cancelled call, so notices added to
+      // its result would be marked shown without being seen.
+      const ctx = cbArgs[cbArgs.length - 1] as { mcpReq?: { signal?: AbortSignal } } | undefined;
+      return ctx?.mcpReq?.signal?.aborted === true ? result : withNotices(result, config);
+    };
     return register(name, toolConfig, noticed);
   };
 }

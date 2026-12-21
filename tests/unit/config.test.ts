@@ -538,4 +538,28 @@ describe('loadConfig - response cap floor', () => {
       delete process.env['OPA_MCP_MAX_RESPONSE_BYTES'];
     }
   });
+
+  it('holds a cap meant as "no cap" at the largest exact integer', () => {
+    for (const value of ['1e18', '9007199254740993']) {
+      process.env['OPA_MCP_MAX_RESPONSE_BYTES'] = value;
+      expect(loadConfig().maxResponseBytes, value).toBe(Number.MAX_SAFE_INTEGER);
+    }
+    process.env['OPA_MCP_MAX_RESPONSE_BYTES'] = '250000';
+    expect(loadConfig().maxResponseBytes).toBe(250_000);
+  });
+
+  it('refuses a cap that is not a whole number', () => {
+    process.env['OPA_MCP_MAX_RESPONSE_BYTES'] = '1500.5';
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((_code?: number) => {
+      throw new Error('process.exit called');
+    }) as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => loadConfig()).toThrow('process.exit called');
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('must be a whole number'));
+    } finally {
+      exitSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
 });

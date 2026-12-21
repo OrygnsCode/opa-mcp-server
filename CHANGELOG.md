@@ -25,7 +25,8 @@ not part of the public surface and may change in minor releases.
   otherwise; an `opa` in use with published OPA security advisories or from
   before OPA 1.0, daily, naming the bundled copy when that one is newer; a
   missing Regal or Conftest, a conftest that carries an OPA from before 1.0,
-  and file tools that are off, weekly. Each shows again when what it says
+  and file tools that are off unless `OPA_MCP_NO_CLIENT_ROOTS` asks for it,
+  weekly. A plugin install is measured against the release the plugin pins. Each shows again when what it says
   changes. The first result of a day is a few hundred bytes larger when one
   is due, and never pushed over `OPA_MCP_MAX_RESPONSE_BYTES`.
   `OPA_MCP_NO_NOTICES=1` turns them off.
@@ -44,9 +45,9 @@ not part of the public surface and may change in minor releases.
   `rego_suggest_fix` still takes rego_check and rego_lint output with its
   extra fields.
 - An unknown tool name gets a JSON-RPC invalid-params error (-32602) rather
-  than an error result. Argument errors read `Input validation error:
-Invalid arguments for tool <name>: <field>: <problem>`, without the
-  `MCP error -32602:` prefix.
+  than an error result. Argument errors start `Input validation error:
+Invalid arguments for tool <name>:` and name each field at fault, without
+  the `MCP error -32602:` prefix.
 - `opa_put_data` requires `value`; a call without one sent an empty body.
 - Installing the npm package brings 7 dependencies instead of 96: SDK v1
   carried an HTTP and OAuth stack that a stdio server never loads.

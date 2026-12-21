@@ -3,8 +3,10 @@
  * `opa` CLI: evaluation, partial evaluation, formatting, compiling and
  * building or verifying bundles. Advisories for the OPA server's REST API
  * alone are left out, since the server runs `opa` as a CLI. Taken from
- * https://github.com/open-policy-agent/opa/security/advisories; checked
- * against each release, and extended when OPA publishes another.
+ * https://github.com/open-policy-agent/opa/security/advisories and the
+ * GitHub advisory database, which also holds older ones filed against the Go
+ * module; checked at each release, so a notice names what was known when
+ * this version was released.
  */
 import { compareVersions, isBefore } from './versions.js';
 
@@ -90,6 +92,24 @@ export const OPA_ADVISORIES: readonly OpaAdvisory[] = [
     from: '1.8.0',
     fixed: '1.23.3',
     summary: 'object lookups can miss keys when an object comprehension repeats a key',
+  },
+  {
+    id: 'GHSA-2m4x-4q9j-w97g',
+    severity: 'high',
+    fixed: '0.42.0',
+    summary: 'a crafted policy can crash the compiler',
+  },
+  {
+    id: 'GHSA-x7f3-62pm-9p38',
+    severity: 'high',
+    fixed: '0.40.0',
+    summary: 'a crafted policy can make the parser read out of bounds and crash',
+  },
+  {
+    id: 'GHSA-c77r-fh37-x2px',
+    severity: 'medium',
+    fixed: '0.68.0',
+    summary: "on Windows, a UNC path makes opa send the user's NTLM hash to a remote SMB server",
   },
   {
     id: 'GHSA-hcw3-j74m-qc58',

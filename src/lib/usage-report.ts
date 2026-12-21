@@ -33,7 +33,6 @@ import { SERVER_VERSION } from '../constants.js';
 import { allowedRoots } from './client-roots.js';
 import { logger } from './logger.js';
 import { settingValue } from './setting-value.js';
-import { isVersion } from './versions.js';
 import {
   PACKAGE_ROOT,
   currentAppName,
@@ -82,12 +81,15 @@ interface State {
 }
 
 /**
- * What the receiver answers a report with: the latest release, and opa-mcp's
- * own security advisories, each with the first version that fixes it.
+ * What the receiver answers a report with: the latest release, the release
+ * the Claude plugin pins (it moves in a commit after each release), and
+ * opa-mcp's own security advisories, each with the first version that fixes
+ * it and, when it was not there from the start, the first it affects.
  */
 export interface ReleaseNews {
   latest: string;
-  security: Array<{ id: string; fixed: string }>;
+  plugin?: string;
+  security: Array<{ id: string; fixed: string; from?: string }>;
 }
 
 export interface ReportDay {
@@ -435,12 +437,37 @@ const realPost: Post = async (url, body) => {
       redirect: 'error',
     });
     if (!res.ok) return res.status;
-    const text = await res.text().catch(() => '');
-    return { status: res.status, body: text.length <= MAX_REPLY_BYTES ? text : undefined };
+    return { status: res.status, body: await readCapped(res, MAX_REPLY_BYTES) };
   } catch {
     return 0;
   }
 };
+
+/** A response body of at most `max` bytes, read no further; undefined past that. */
+async function readCapped(res: Response, max: number): Promise<string | undefined> {
+  if (Number(res.headers.get('content-length') ?? '0') > max || !res.body) {
+    await res.body?.cancel().catch(() => {});
+    return undefined;
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    // Leaving the loop early cancels the rest of the body.
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.byteLength;
+      if (size > max) return undefined;
+      chunks.push(chunk);
+    }
+  } catch {
+    return undefined;
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// Release versions only, as npm publishes them: no pre-release words, no
+// spaces, nothing else a receiver could put in front of the user.
+const RELEASE_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+const isRelease = (v: unknown): v is string => typeof v === 'string' && RELEASE_RE.test(v);
 
 const GHSA_RE = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/;
 
@@ -458,22 +485,21 @@ export function parseReply(text: string | undefined): ReleaseNews | undefined {
     return undefined;
   }
   if (typeof reply !== 'object' || reply === null) return undefined;
-  const { latest, security } = reply as { latest?: unknown; security?: unknown };
-  if (typeof latest !== 'string' || latest.length > 40 || !isVersion(latest)) return undefined;
-  const advisories = (Array.isArray(security) ? security : [])
-    .slice(0, 20)
-    .filter(
-      (a): a is { id: string; fixed: string } =>
-        typeof a === 'object' &&
-        a !== null &&
-        typeof (a as { id?: unknown }).id === 'string' &&
-        GHSA_RE.test((a as { id: string }).id) &&
-        typeof (a as { fixed?: unknown }).fixed === 'string' &&
-        (a as { fixed: string }).fixed.length <= 40 &&
-        isVersion((a as { fixed: string }).fixed),
-    )
-    .map(({ id, fixed }) => ({ id, fixed }));
-  return { latest, security: advisories };
+  const { latest, plugin, security } = reply as {
+    latest?: unknown;
+    plugin?: unknown;
+    security?: unknown;
+  };
+  if (!isRelease(latest)) return undefined;
+  const advisories: ReleaseNews['security'] = [];
+  for (const entry of (Array.isArray(security) ? security : []).slice(0, 20)) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { id, fixed, from } = entry as { id?: unknown; fixed?: unknown; from?: unknown };
+    if (typeof id !== 'string' || !GHSA_RE.test(id) || !isRelease(fixed)) continue;
+    if (from !== undefined && !isRelease(from)) continue;
+    advisories.push(from === undefined ? { id, fixed } : { id, fixed, from });
+  }
+  return { latest, ...(isRelease(plugin) ? { plugin } : {}), security: advisories };
 }
 
 /**
@@ -572,7 +598,8 @@ export function releaseNews(now: Date = new Date()): ReleaseNews | undefined {
     }
   }
   if (!news || daysBetween(news.day, utcDay(now)) > NEWS_MAX_AGE_DAYS) return undefined;
-  return { latest: news.latest, security: news.security };
+  const { day: _day, ...current } = news;
+  return current;
 }
 
 /**

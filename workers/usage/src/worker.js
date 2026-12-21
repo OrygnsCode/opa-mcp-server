@@ -7,9 +7,10 @@
 //
 // It answers nothing outside those paths.
 //
-// A report is answered with the latest release and opa-mcp's own security
-// advisories, which a server that sends reports shows its user as a notice
-// (versions before 0.14.0 read only the status).
+// A report is answered with the latest release, the release the Claude
+// plugin pins, and opa-mcp's own security advisories, which a server that
+// sends reports shows its user as a notice (versions before 0.14.0 read only
+// the status).
 //
 // The POST path must stay up for good: every published version sends to it,
 // including versions that can no longer be updated. Every value is checked
@@ -31,12 +32,21 @@ const DAY_MS = 86_400_000;
 const VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,32})?$/;
 
 // opa-mcp's own security advisories, each with the first version that fixes
-// it. A new one goes here when it is published.
+// it, and `from`, the first it affects, when that is not the start. A new one
+// goes here when it is published.
 const ADVISORIES = [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }];
-// The latest release as npm has it, kept for an hour at the edge.
+// The latest release as npm has it, and the release the plugin pins as its
+// marketplace serves it, each kept for an hour at the edge and ten minutes
+// in the isolate.
 const DIST_TAGS_URL = 'https://registry.npmjs.org/-/package/@orygn/opa-mcp/dist-tags';
-const DIST_TAGS_TTL_S = 3600;
-const DIST_TAGS_TIMEOUT_MS = 1500;
+const PLUGIN_URL =
+  'https://raw.githubusercontent.com/OrygnsCode/opa-mcp-server/main/plugin/.mcp.json';
+const LOOKUP_TTL_S = 3600;
+const LOOKUP_MEMO_MS = 10 * 60_000;
+// A lookup that failed is tried again sooner.
+const LOOKUP_RETRY_MS = 60_000;
+const LOOKUP_TIMEOUT_MS = 1500;
+const RELEASE_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const NONCE_RE = /^[0-9a-f]{32}$/;
 // The server's own tool names all have one of these prefixes. A tool the
@@ -260,28 +270,57 @@ async function receive(request, env) {
   return releaseReply(env);
 }
 
-// The answer to a report taken: the latest release and the advisories, or
-// nothing when npm cannot say which release is the latest.
+// The answer to a report taken: the latest release, the plugin's, and the
+// advisories; nothing when npm cannot say which release is the latest.
 async function releaseReply(env) {
-  const latest = await latestRelease(env);
+  const [latest, plugin] = await Promise.all([
+    lookup(env, env.DIST_TAGS_URL ?? DIST_TAGS_URL, (tags) => tags?.latest),
+    lookup(env, env.PLUGIN_URL ?? PLUGIN_URL, pinnedRelease),
+  ]);
   if (latest === undefined) return new Response(null, { status: 204 });
-  return Response.json({ latest, security: ADVISORIES });
+  return Response.json({
+    latest,
+    ...(plugin === undefined ? {} : { plugin }),
+    security: ADVISORIES,
+  });
 }
 
-async function latestRelease(env) {
-  try {
-    const res = await fetch(env.DIST_TAGS_URL ?? DIST_TAGS_URL, {
-      cf: { cacheTtl: DIST_TAGS_TTL_S, cacheEverything: true },
-      signal: AbortSignal.timeout(DIST_TAGS_TIMEOUT_MS),
-    });
-    if (!res.ok) return undefined;
-    const tags = await res.json();
-    return typeof tags?.latest === 'string' && VERSION_RE.test(tags.latest)
-      ? tags.latest
-      : undefined;
-  } catch {
-    return undefined;
+// The release named in the plugin's server command, `@orygn/opa-mcp@X`.
+function pinnedRelease(config) {
+  for (const server of Object.values(config?.mcpServers ?? {})) {
+    for (const arg of Array.isArray(server?.args) ? server.args : []) {
+      const m = typeof arg === 'string' ? /^@orygn\/opa-mcp@(.+)$/.exec(arg) : null;
+      if (m) return m[1];
+    }
   }
+  return undefined;
+}
+
+// Lookups this isolate made lately, so a run of reports asks once.
+const memo = new Map();
+
+async function lookup(env, url, pick) {
+  const now = Date.now();
+  const keep = Number(env.LOOKUP_MEMO_MS ?? LOOKUP_MEMO_MS);
+  const hit = memo.get(url);
+  if (hit && now - hit.at < (hit.value === undefined ? Math.min(keep, LOOKUP_RETRY_MS) : keep)) {
+    return hit.value;
+  }
+  let value;
+  try {
+    const res = await fetch(url, {
+      cf: { cacheTtl: LOOKUP_TTL_S, cacheEverything: true },
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    });
+    if (res.ok) {
+      const picked = pick(await res.json());
+      if (typeof picked === 'string' && RELEASE_RE.test(picked)) value = picked;
+    }
+  } catch {
+    value = undefined;
+  }
+  memo.set(url, { at: now, value });
+  return value;
 }
 
 function pick(value, allowed, fallback = 'other') {

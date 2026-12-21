@@ -139,10 +139,13 @@ const ConfigSchema = z.object({
    */
   maxResponseBytes: z.coerce
     .number()
-    .int()
+    // Any whole number, however large: a value set to mean "no cap" (1e18)
+    // is held at the largest exact integer rather than refused.
+    .refine(Number.isInteger, { message: 'must be a whole number' })
     // The smallest complete envelope is under 300 bytes; a cap that cannot
     // hold one is refused rather than exceeded.
     .min(512, { message: 'must be at least 512' })
+    .transform((n) => Math.min(n, Number.MAX_SAFE_INTEGER))
     .default(100_000),
 
   /**

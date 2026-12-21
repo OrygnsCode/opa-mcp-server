@@ -353,9 +353,10 @@ Every tool returns a JSON envelope:
 
 `notices` are facts about the installation, not the call: a newer opa-mcp
 (daily when it fixes a security advisory this version is affected by,
-otherwise weekly), an `opa` with published OPA security advisories or from
-before OPA 1.0 (daily), a missing Regal or Conftest, a conftest that carries
-an OPA from before 1.0, or file tools that are off (weekly). Each rides along
+otherwise weekly), an `opa` with OPA security advisories published by the
+time this version was released, or from before OPA 1.0 (daily), a missing
+Regal or Conftest, a conftest that carries an OPA from before 1.0, or file
+tools that are off without `OPA_MCP_NO_CLIENT_ROOTS` asking for it (weekly). Each rides along
 with one result in that period, and again when what it says changes;
 `mcp_server_info` lists the current ones. News of a release comes back from
 the [usage report](docs/privacy.md), so with usage stats off there is none.

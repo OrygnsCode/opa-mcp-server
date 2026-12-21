@@ -56,8 +56,10 @@ try {
   env.npm_config_cache = join(work, 'npm-cache');
   env.npm_config_update_notifier = 'false';
   for (const [k, v] of Object.entries(server.env ?? {})) env[k] = v;
-  // A test run is not a use: keep its tool calls out of the usage stats.
+  // A test run is not a use: keep its tool calls out of the usage stats, and
+  // out of the record of notices shown in the real home folder.
   env.DO_NOT_TRACK = '1';
+  env.OPA_MCP_NO_NOTICES = '1';
   const started = Date.now();
   // npx is npx.cmd on Windows, which needs a shell, and a shell takes one
   // command line; elsewhere the server gets its own process group so the

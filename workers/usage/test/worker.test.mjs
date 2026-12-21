@@ -28,21 +28,24 @@ const migration = readFileSync(join(here, 'migrations', '0001_init.sql'), 'utf8'
   .map((s) => s.trim())
   .filter(Boolean);
 
-// What npm answers the receiver's question about the latest release.
+// What npm answers about the latest release, and GitHub about the plugin.
 let npm = () => Response.json({ latest: '0.14.0', next: '0.15.0-rc.1' });
-const npmAsked = [];
+let pluginFile = () =>
+  Response.json({ mcpServers: { opa: { command: 'npx', args: ['-y', '@orygn/opa-mcp@0.13.0'] } } });
+const asked = [];
 
 function options(extra) {
   return convertV4MiniflareOptions({
     outboundService: (request) => {
-      npmAsked.push(request.url);
-      return npm();
+      asked.push(request.url);
+      return request.url.startsWith('https://registry.npmjs.org/') ? npm() : pluginFile();
     },
     modules: true,
     scriptPath: join(here, 'src', 'worker.js'),
     compatibilityDate: '2025-11-01',
     d1Databases: { DB: 'local-test' },
-    bindings: { STATS_TOKEN: 'test-stats-token' },
+    // Every report looks the releases up again, so each check sees its own answers.
+    bindings: { STATS_TOKEN: 'test-stats-token', LOOKUP_MEMO_MS: '0' },
     ratelimits: { REPORT_LIMIT: { namespace_id: '2002', simple: { limit: 1000, period: 60 } } },
     ...extra,
   });
@@ -119,9 +122,14 @@ try {
     JSON.stringify(await res.json()) ===
       JSON.stringify({
         latest: '0.14.0',
+        plugin: '0.13.0',
         security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }],
-      }) && npmAsked.at(-1) === 'https://registry.npmjs.org/-/package/@orygn/opa-mcp/dist-tags',
-    'it is answered with the latest release from npm and the advisories',
+      }) &&
+      asked.includes('https://registry.npmjs.org/-/package/@orygn/opa-mcp/dist-tags') &&
+      asked.includes(
+        'https://raw.githubusercontent.com/OrygnsCode/opa-mcp-server/main/plugin/.mcp.json',
+      ),
+    "it is answered with npm's latest release, the plugin's, and the advisories",
   );
   check(
     (await count(today, 'reports')) === 1 &&
@@ -399,6 +407,45 @@ try {
   }
   npm = () => Response.json({ latest: '0.14.0' });
 
+  // The plugin's release is left out when GitHub cannot say it.
+  for (const [label, answer] of [
+    ['an error', () => new Response('down', { status: 502 })],
+    ['a file without the package', () => Response.json({ mcpServers: { opa: { args: ['x'] } } })],
+    [
+      'a pin that is not a release',
+      () => Response.json({ mcpServers: { opa: { args: ['@orygn/opa-mcp@latest'] } } }),
+    ],
+  ]) {
+    pluginFile = answer;
+    res = await send(report());
+    const body = await res.json();
+    check(
+      res.status === 200 && body.latest === '0.14.0' && !('plugin' in body),
+      `the answer leaves the plugin out when GitHub answers ${label}`,
+    );
+  }
+  pluginFile = () =>
+    Response.json({ mcpServers: { opa: { args: ['-y', '@orygn/opa-mcp@0.13.0'] } } });
+
+  // Without the test override, a run of reports looks the releases up once.
+  const memoed = new Miniflare(
+    options({ d1Databases: { DB: 'local-memo' }, bindings: { STATS_TOKEN: 'x' } }),
+  );
+  const mdb = await memoed.getD1Database('DB');
+  for (const statement of migration) await mdb.prepare(statement).run();
+  const askedBefore = asked.length;
+  for (let i = 0; i < 3; i += 1) {
+    await memoed.dispatchFetch(`http://localhost${PATH}`, {
+      method: 'POST',
+      body: JSON.stringify(report()),
+    });
+  }
+  check(
+    asked.length - askedBefore === 2,
+    `three reports ask npm and GitHub once each (${asked.length - askedBefore})`,
+  );
+  await memoed.dispose();
+
   // Development.
   const before = await count(today, 'reports');
   await send(report({ install: 'source' }));
@@ -594,6 +641,7 @@ try {
     JSON.stringify(usageReport.releaseNews()) ===
       JSON.stringify({
         latest: '0.14.0',
+        plugin: '0.13.0',
         security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }],
       }),
     "and the client reads the receiver's answer",

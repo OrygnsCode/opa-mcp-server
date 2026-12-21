@@ -68,7 +68,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",
     "z3-solver": "^5.5.0",
-    "zod": "^4.6.0"
+    "zod": "^4.6.6"
   },
   "optionalDependencies": {
     "@orygn/opa-mcp-linux-x64": "0.13.0",

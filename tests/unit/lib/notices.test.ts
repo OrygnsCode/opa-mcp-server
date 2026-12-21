@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 import {
   __testing as noticesTesting,
@@ -111,17 +112,61 @@ describe('buildNotices()', () => {
   it('tells each kind of install how to update', () => {
     const how = (install: string): string =>
       only(
-        buildNotices(facts({ install, release: { latest: '0.15.0', security: [] } })),
+        buildNotices(
+          facts({ install, release: { latest: '0.15.0', plugin: '0.15.0', security: [] } }),
+        ),
         'opa-mcp-update',
       ).text;
-    expect(how('npx')).toContain('name `@orygn/opa-mcp@0.15.0` (or `@latest`)');
+    // npx looks the newest release up at each start for a bare package name.
+    expect(how('npx')).toContain('To update, restart the client');
+    expect(how('npx')).toContain('needs `@orygn/opa-mcp@0.15.0` instead');
     expect(how('dlx')).toContain('`@orygn/opa-mcp@0.15.0`');
     expect(how('plugin')).toContain('claude plugin update opa-mcp@orygn');
-    expect(how('docker')).toContain('pull orygn/opa-mcp:0.15.0');
+    expect(how('docker')).toContain('pull the newer image (orygn/opa-mcp:0.15.0, or :latest)');
     expect(how('mcpb')).toContain('opa-mcp.mcpb');
     expect(how('global')).toContain('npm install -g @orygn/opa-mcp@0.15.0');
     expect(how('local')).toContain('install @orygn/opa-mcp@0.15.0 where it is installed');
     expect(how('source')).not.toContain('To update');
+  });
+
+  it('measures a plugin install against the release the plugin pins', () => {
+    const plugin = (release: NonNullable<NoticeFacts['release']>) =>
+      buildNotices(facts({ install: 'plugin', release }));
+    // npm has 0.15.0, the plugin still pins 0.14.0: an update would change nothing.
+    expect(plugin({ latest: '0.15.0', plugin: '0.14.0', security: [] })).toEqual([]);
+    expect(plugin({ latest: '0.15.0', security: [] })).toEqual([]);
+    expect(
+      only(plugin({ latest: '0.15.0', plugin: '0.15.0', security: [] }), 'opa-mcp-update').key,
+    ).toBe('0.15.0');
+
+    // An advisory the plugin's pin does not fix yet is still named, with what to expect.
+    const waiting = only(
+      plugin({
+        latest: '0.15.0',
+        plugin: '0.14.0',
+        security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0' }],
+      }),
+      'opa-mcp-security',
+    );
+    expect(waiting.text).toContain('The plugin moves to 0.15.0 or later shortly after its release');
+    const ready = only(
+      plugin({
+        latest: '0.15.0',
+        plugin: '0.15.0',
+        security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0' }],
+      }),
+      'opa-mcp-security',
+    );
+    expect(ready.text).toContain('To update, run `claude plugin update opa-mcp@orygn`');
+  });
+
+  it('holds an advisory to the first version it affects', () => {
+    const release = {
+      latest: '0.16.0',
+      security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.16.0', from: '0.15.0' }],
+    };
+    expect(ids(buildNotices(facts({ release })))).toEqual(['opa-mcp-update']);
+    expect(ids(buildNotices(facts({ version: '0.15.2', release })))).toEqual(['opa-mcp-security']);
   });
 
   it('flags an opa from before 1.0 found on PATH, and points at the bundled copy', () => {
@@ -143,7 +188,21 @@ describe('buildNotices()', () => {
     );
     expect(n.text).toContain('the most severe GHSA-3286-9922-cjp3 (critical:');
     expect(n.text).toContain('opa-mcp bundles OPA 1.23.3');
-    expect(n.text).toContain('set OPA_BINARY to /pkg/opa');
+    expect(n.text).toContain('remove the old opa from PATH.');
+    // npx keeps the bundled copy in a cache folder named for the version,
+    // so pointing OPA_BINARY at it would hold the next update back.
+    expect(n.text).not.toContain('OPA_BINARY');
+    const global = only(
+      buildNotices(
+        facts({
+          install: 'global',
+          opa: { version: '0.69.0', source: 'path' },
+          bundled: { path: '/pkg/opa', version: '1.23.3' },
+        }),
+      ),
+      'opa-version',
+    );
+    expect(global.text).toContain('remove the old opa from PATH or set OPA_BINARY to /pkg/opa.');
   });
 
   it('flags an opa 1.x with advisories, with the way out that fits where it came from', () => {
@@ -254,14 +313,14 @@ describe('isDue()', () => {
 
   it('is due when never shown, or shown saying something else', () => {
     expect(isDue(daily, {}, '2026-12-20')).toBe(true);
-    expect(isDue(daily, { a: { day: '2026-12-20', key: 'old' } }, '2026-12-20')).toBe(true);
+    expect(isDue(daily, { 'a|old': '2026-12-20' }, '2026-12-20')).toBe(true);
   });
 
   it('waits a day, or a week', () => {
-    expect(isDue(daily, { a: { day: '2026-12-20', key: 'k' } }, '2026-12-20')).toBe(false);
-    expect(isDue(daily, { a: { day: '2026-12-19', key: 'k' } }, '2026-12-20')).toBe(true);
-    expect(isDue(weekly, { b: { day: '2026-12-14', key: 'k' } }, '2026-12-20')).toBe(false);
-    expect(isDue(weekly, { b: { day: '2026-12-13', key: 'k' } }, '2026-12-20')).toBe(true);
+    expect(isDue(daily, { 'a|k': '2026-12-20' }, '2026-12-20')).toBe(false);
+    expect(isDue(daily, { 'a|k': '2026-12-19' }, '2026-12-20')).toBe(true);
+    expect(isDue(weekly, { 'b|k': '2026-12-14' }, '2026-12-20')).toBe(false);
+    expect(isDue(weekly, { 'b|k': '2026-12-13' }, '2026-12-20')).toBe(true);
   });
 });
 
@@ -291,7 +350,7 @@ describe('takeNotices()', () => {
     expect(takeNotices(config, yes, day1)).toEqual([regalText()]);
     expect(takeNotices(config, yes, day1)).toEqual([]);
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
-      shown: { 'regal-missing': { day: '2026-12-20', key: 'missing' } },
+      shown: { 'regal-missing|missing': '2026-12-20' },
     });
 
     // Another copy of the server: nothing in memory, the same record on disk.
@@ -316,11 +375,43 @@ describe('takeNotices()', () => {
     expect(takeNotices(config, yes)).toEqual([regalText()]);
   });
 
-  it('keeps the record in memory when it cannot be written', () => {
+  it('keeps the record in memory when it cannot be written, leaving no temporary file', () => {
     writeFileSync(join(dir, 'blocker'), 'a file where a folder would go');
     noticesTesting.reset(join(dir, 'blocker', 'notices.json'), true);
     expect(takeNotices(config, yes)).toEqual([regalText()]);
     expect(takeNotices(config, yes)).toEqual([]);
+
+    // A folder where the record goes: the temporary file is written, the
+    // rename fails, and the temporary file is removed.
+    mkdirSync(join(dir, 'taken.json'));
+    noticesTesting.reset(join(dir, 'taken.json'), true);
+    expect(takeNotices(config, yes)).toEqual([regalText()]);
+    expect(readdirSync(dir).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('keeps each copy of the server its own record when they see different facts', () => {
+    const day1 = new Date('2026-12-20T10:00:00Z');
+    noteBinaryVersions({ opa: '0.69.0', regal: '0.45.0', conftest: '0.71.1' });
+    expect(takeNotices(config, yes, day1)[0]).toContain('0.69.0');
+    // Another copy, started with another opa the same day.
+    noticesTesting.reset(file, true);
+    noteBinaryVersions({ opa: '1.21.1', regal: '0.45.0', conftest: '0.71.1' });
+    expect(takeNotices(config, yes, day1)[0]).toContain('1.21.1');
+    // Back to the first: its record is still there, untouched by the second.
+    noticesTesting.reset(file, true);
+    noteBinaryVersions({ opa: '0.69.0', regal: '0.45.0', conftest: '0.71.1' });
+    expect(takeNotices(config, yes, day1)).toEqual([]);
+  });
+
+  it('forgets a record once it is older than any wait', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({ shown: { 'gone|x': '2026-11-01', 'kept|x': '2026-12-15' } }),
+    );
+    takeNotices(config, yes, new Date('2026-12-20T10:00:00Z'));
+    const shown = (JSON.parse(readFileSync(file, 'utf8')) as { shown: Record<string, string> })
+      .shown;
+    expect(Object.keys(shown).sort()).toEqual(['kept|x', 'regal-missing|missing']);
   });
 
   it('is off with OPA_MCP_NO_NOTICES, also in what mcp_server_info lists', () => {
@@ -335,11 +426,17 @@ describe('takeNotices()', () => {
     expect(currentNotices(config)).toEqual([regalText()]);
   });
 
-  it('says file tools are off when no folder is allowed', () => {
+  it('says file tools are off when no folder is allowed, unless that was asked for', () => {
     const none = { ...config, allowedPaths: [] };
     expect(currentNotices(none).find((t) => t.startsWith('File-based tools are disabled'))).toMatch(
       /OPA_MCP_ALLOWED_PATHS is not set, and the client does not share its folders/,
     );
+    // OPA_MCP_NO_CLIENT_ROOTS=1 with no OPA_MCP_ALLOWED_PATHS turns them off on purpose.
+    expect(
+      currentNotices({ ...none, ignoreClientRoots: true }).some((t) =>
+        t.startsWith('File-based tools are disabled'),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -387,6 +484,45 @@ describe('notices on tool results', () => {
     expect(first.notices![0]).toMatch(/^Regal was not found/);
     expect(first.notices![1]).toMatch(/^Conftest was not found/);
     expect((await call('rego_suggest_fix', args)).notices).toBeUndefined();
+    await client.close();
+  });
+
+  it('wait for a call the client did not cancel', async () => {
+    const server = buildServer(config);
+    server.registerTool(
+      'rego_slow_probe',
+      { description: 'waits to be cancelled', inputSchema: z.object({}) },
+      (_args, ctx) =>
+        new Promise((resolve) =>
+          ctx.mcpReq.signal.addEventListener('abort', () =>
+            resolve({ content: [{ type: 'text', text: JSON.stringify({ ok: false }) }] }),
+          ),
+        ),
+    );
+    const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    const client = new Client({ name: 'test', version: '0' });
+    await client.connect(clientSide);
+
+    const controller = new AbortController();
+    const slow = client.callTool(
+      { name: 'rego_slow_probe', arguments: {} },
+      { signal: controller.signal },
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    controller.abort();
+    await expect(slow).rejects.toThrow();
+    // Give the server the turn in which the cancelled handler finishes.
+    await new Promise((r) => setTimeout(r, 20));
+
+    const next = await client.callTool({
+      name: 'rego_suggest_fix',
+      arguments: { diagnostics: [{ code: 'rego_unsafe_var_error', message: 'var x is unsafe' }] },
+    });
+    const envelope = JSON.parse((next.content as Array<{ text: string }>)[0]!.text) as {
+      notices?: string[];
+    };
+    expect(envelope.notices).toHaveLength(2);
     await client.close();
   });
 

@@ -7,6 +7,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -634,7 +635,33 @@ describe('parseReply()', () => {
       expect(parseReply(text), String(text)).toBeUndefined();
     }
     expect(parseReply(JSON.stringify({ latest: 'latest' }))).toBeUndefined();
-    expect(parseReply(JSON.stringify({ latest: `0.14.0-${'x'.repeat(40)}` }))).toBeUndefined();
+    // Release versions only: nothing a receiver could put in front of the user.
+    for (const latest of ['0.14.0-run.npx.now', ' 0.14.0', '0.14.0\n', 'v0.14.0', '0.14']) {
+      expect(parseReply(JSON.stringify({ latest })), JSON.stringify(latest)).toBeUndefined();
+    }
+  });
+
+  it("reads the plugin's release and where an advisory starts, when given as versions", () => {
+    expect(
+      parseReply(
+        JSON.stringify({
+          latest: '0.15.0',
+          plugin: '0.14.0',
+          security: [
+            { id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0', from: '0.14.0' },
+            { id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0', from: 'start' },
+          ],
+        }),
+      ),
+    ).toEqual({
+      latest: '0.15.0',
+      plugin: '0.14.0',
+      security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0', from: '0.14.0' }],
+    });
+    expect(parseReply(JSON.stringify({ latest: '0.15.0', plugin: 'next' }))).toEqual({
+      latest: '0.15.0',
+      security: [],
+    });
   });
 
   it('drops advisories that are not GitHub advisory IDs with a version', () => {
@@ -737,6 +764,67 @@ describe('releaseNews()', () => {
       JSON.stringify({ active: [], release: { latest: 'x', security: [], day: utcDay() } }),
     );
     __testing.use({}, config, 'on');
+    expect(releaseNews()).toBeUndefined();
+  });
+});
+
+describe('the receiver answer over HTTP', () => {
+  let dir: string;
+  let receiver: Server;
+  let url: string;
+  let respond: (res: ServerResponse) => void;
+  const config = { opaBinary: 'opa', allowedPaths: ['/policies'] } as unknown as Config;
+  const small = JSON.stringify({ latest: '0.99.0', security: [] });
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'opa-mcp-answer-'));
+    stats.reset(dir);
+    __testing.reset();
+    noteBinaryVersions({ opa: '1.23.3', regal: null, conftest: null });
+    receiver = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => respond(res));
+    });
+    await new Promise<void>((done) => receiver.listen(0, '127.0.0.1', done));
+    url = `http://127.0.0.1:${(receiver.address() as { port: number }).port}`;
+    // The real sender, pointed at the local receiver.
+    __testing.use({ env: { OPA_MCP_TELEMETRY_URL: url } }, config, 'on');
+  });
+
+  afterEach(async () => {
+    __testing.reset();
+    stats.reset();
+    await new Promise<void>((done) => receiver.close(() => done()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reads a small answer', async () => {
+    respond = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(small);
+    };
+    expect(await sendIfDue()).toBe('sent');
+    expect(releaseNews()?.latest).toBe('0.99.0');
+  });
+
+  it('reads no further than 4 KB, whether or not the length is declared', async () => {
+    const big = JSON.stringify({ latest: '0.99.0', security: [], pad: 'x'.repeat(10_000) });
+    respond = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': big.length });
+      res.end(big);
+    };
+    expect(await sendIfDue()).toBe('sent');
+    expect(releaseNews()).toBeUndefined();
+
+    // Sent in pieces, with no length up front.
+    __testing.use({ env: { OPA_MCP_TELEMETRY_URL: url } }, config, 'on');
+    rmSync(join(dir, 'state.json'), { force: true });
+    respond = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      for (let i = 0; i < big.length; i += 1000) res.write(big.slice(i, i + 1000));
+      res.end();
+    };
+    expect(await sendIfDue()).toBe('sent');
     expect(releaseNews()).toBeUndefined();
   });
 });

@@ -12,7 +12,7 @@
  * OPA_MCP_NO_NOTICES=1 turns them off.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -56,24 +56,36 @@ export interface NoticeFacts {
 
 const REPO = 'https://github.com/OrygnsCode/opa-mcp-server';
 
-function howToUpdate(install: string, latest: string): string {
+function howToUpdate(install: string, target: string): string {
   switch (install) {
     case 'plugin':
       return 'To update, run `claude plugin update opa-mcp@orygn` and restart the client.';
     case 'docker':
-      return `To update, pull orygn/opa-mcp:${latest} (or :latest) and restart the client.`;
+      return `To update, pull the newer image (orygn/opa-mcp:${target}, or :latest) and restart the client.`;
     case 'mcpb':
       return `To update, install opa-mcp.mcpb from ${REPO}/releases/latest in Claude Desktop.`;
     case 'global':
-      return `To update, run \`npm install -g @orygn/opa-mcp@${latest}\`.`;
+      return `To update, run \`npm install -g @orygn/opa-mcp@${target}\`.`;
     case 'npx':
+      // npm 10 and later look the newest release up at each start for a
+      // package named without a version.
+      return `To update, restart the client: npx fetches the newest release when the MCP configuration names \`@orygn/opa-mcp\` without a version; a configuration that names one needs \`@orygn/opa-mcp@${target}\` instead.`;
     case 'dlx':
-      return `To update, name \`@orygn/opa-mcp@${latest}\` (or \`@latest\`) in the client's MCP configuration and restart the client.`;
+      return `To update, name \`@orygn/opa-mcp@${target}\` (or \`@latest\`) in the client's MCP configuration and restart the client.`;
     case 'local':
-      return `To update, install @orygn/opa-mcp@${latest} where it is installed.`;
+      return `To update, install @orygn/opa-mcp@${target} where it is installed.`;
     default:
       return '';
   }
+}
+
+// Installs whose bundled opa keeps its path from one version to the next; an
+// npx or plugin install runs from a cache folder named for the version.
+const STABLE_PATH_INSTALLS = new Set(['global', 'local', 'source']);
+
+/** The newest of some versions. */
+function newest(versions: string[]): string {
+  return [...versions].sort((a, b) => compareVersions(a, b) ?? 0)[versions.length - 1]!;
 }
 
 function joinList(items: string[]): string {
@@ -115,12 +127,9 @@ function opaNotice(facts: NoticeFacts): Notice | undefined {
     );
   }
 
-  // The release that fixes all of it: the bundled one when there is one,
-  // otherwise the newest fix among the advisories (or 1.0).
-  const needed = [...hits.map((h) => h.fixed), ...(preV1 ? ['1.0.0'] : [])].sort(
-    (a, b) => compareVersions(a, b) ?? 0,
-  );
-  const target = needed[needed.length - 1]!;
+  // The release that fixes all of it: the newest fix among the advisories
+  // (or 1.0).
+  const target = newest([...hits.map((h) => h.fixed), ...(preV1 ? ['1.0.0'] : [])]);
   const bundled = facts.bundled;
   const bundledFixes =
     bundled?.version !== undefined && !isBefore(bundled.version, target) ? bundled : undefined;
@@ -128,7 +137,10 @@ function opaNotice(facts: NoticeFacts): Notice | undefined {
   if (opa.source === 'bundled') {
     fix = 'A newer opa-mcp bundles a newer OPA.';
   } else if (opa.source === 'path' && bundledFixes !== undefined) {
-    fix = `opa-mcp bundles OPA ${bundledFixes.version!}, which it uses when no opa is on PATH; to use it, remove the old opa from PATH or set OPA_BINARY to ${bundledFixes.path}.`;
+    const pin = STABLE_PATH_INSTALLS.has(facts.install)
+      ? ` or set OPA_BINARY to ${bundledFixes.path}`
+      : '';
+    fix = `opa-mcp bundles OPA ${bundledFixes.version!}, which it uses when no opa is on PATH: to use it, remove the old opa from PATH${pin}.`;
   } else if (opa.source === 'custom') {
     fix = `Point OPA_BINARY at OPA ${target} or later.`;
   } else {
@@ -148,10 +160,21 @@ export function buildNotices(facts: NoticeFacts): Notice[] {
   const { release, version } = facts;
 
   if (release !== undefined) {
-    const open = release.security.filter((a) => isBefore(version, a.fixed));
-    const how = howToUpdate(facts.install, release.latest);
+    const open = release.security.filter(
+      (a) => isBefore(version, a.fixed) && (a.from === undefined || !isBefore(version, a.from)),
+    );
+    // What an update brings: the plugin moves to a release in a commit after
+    // the release is published, so for it that is the version it pins.
+    const target = facts.install === 'plugin' ? release.plugin : release.latest;
     if (open.length > 0) {
       const list = joinList(open.map((a) => `${a.id} (fixed in ${a.fixed})`));
+      const fixedIn = newest(open.map((a) => a.fixed));
+      const how =
+        target !== undefined && !isBefore(target, fixedIn)
+          ? howToUpdate(facts.install, target)
+          : facts.install === 'plugin'
+            ? `The plugin moves to ${fixedIn} or later shortly after its release; then \`claude plugin update opa-mcp@orygn\` updates it.`
+            : howToUpdate(facts.install, release.latest);
       notices.push({
         id: 'opa-mcp-security',
         key: open.map((a) => a.id).join(','),
@@ -162,14 +185,14 @@ export function buildNotices(facts: NoticeFacts): Notice[] {
           `Details: ${REPO}/security/advisories`,
         ),
       });
-    } else if (isBefore(version, release.latest)) {
+    } else if (target !== undefined && isBefore(version, target)) {
       notices.push({
         id: 'opa-mcp-update',
-        key: release.latest,
+        key: target,
         every: 'week',
         text: sentence(
-          `opa-mcp ${release.latest} is out; this server is ${version}.`,
-          how,
+          `opa-mcp ${target} is out; this server is ${version}.`,
+          howToUpdate(facts.install, target),
           `What changed: ${REPO}/blob/main/CHANGELOG.md`,
         ),
       });
@@ -254,7 +277,8 @@ export function gatherFacts(config: Config, env: NodeJS.ProcessEnv = process.env
             ...(found.conftestOpa === undefined ? {} : { opa: found.conftestOpa }),
           };
   }
-  const off = fileToolsOff(config);
+  // Not when OPA_MCP_NO_CLIENT_ROOTS turned them off on purpose.
+  const off = config.ignoreClientRoots === true ? undefined : fileToolsOff(config);
   if (off !== undefined) facts.filesOff = off;
   return facts;
 }
@@ -271,11 +295,21 @@ export function currentNotices(config: Config): string[] {
 
 // --- when each was last shown ---
 
-type Shown = Record<string, { day: string; key: string }>;
+/**
+ * The day each notice was last shown, under its name and what it said, so
+ * copies of the server that see different facts (two opa versions) keep a
+ * record each instead of taking turns.
+ */
+type Shown = Record<string, string>;
+
+// A record older than the longest wait says nothing any more.
+const KEEP_DAYS = 14;
 
 let storeFile: string | undefined = join(homedir(), '.orygn', 'opa-mcp', 'notices.json');
 let memory: Shown = {};
 let enabled = true;
+
+const recordOf = (notice: Notice): string => `${notice.id}|${notice.key}`;
 
 function readShown(): Shown {
   if (storeFile === undefined) return { ...memory };
@@ -283,12 +317,12 @@ function readShown(): Shown {
     const parsed = JSON.parse(readFileSync(storeFile, 'utf8')) as { shown?: unknown };
     const stored = (
       typeof parsed.shown === 'object' && parsed.shown !== null ? parsed.shown : {}
-    ) as Record<string, { day?: unknown; key?: unknown }>;
+    ) as Record<string, unknown>;
     const shown: Shown = { ...memory };
-    for (const [id, rec] of Object.entries(stored)) {
-      if (typeof rec?.day !== 'string' || typeof rec.key !== 'string') continue;
-      const mine = shown[id];
-      if (mine === undefined || rec.day > mine.day) shown[id] = { day: rec.day, key: rec.key };
+    for (const [record, day] of Object.entries(stored)) {
+      if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+      const mine = shown[record];
+      if (mine === undefined || day > mine) shown[record] = day;
     }
     return shown;
   } catch {
@@ -296,17 +330,22 @@ function readShown(): Shown {
   }
 }
 
-function writeShown(shown: Shown): void {
-  memory = shown;
+function writeShown(shown: Shown, today: string): void {
+  const kept: Shown = {};
+  for (const [record, day] of Object.entries(shown)) {
+    if (daysBetween(day, today) <= KEEP_DAYS) kept[record] = day;
+  }
+  memory = kept;
   if (storeFile === undefined) return;
+  const temp = `${storeFile}.${process.pid}.tmp`;
   try {
     mkdirSync(dirname(storeFile), { recursive: true });
-    const temp = `${storeFile}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify({ shown }));
+    writeFileSync(temp, JSON.stringify({ shown: kept }));
     renameSync(temp, storeFile);
   } catch {
     // A home folder the server cannot write to keeps the record in memory:
     // this copy of the server still shows each notice at most as often.
+    rmSync(temp, { force: true });
   }
 }
 
@@ -315,9 +354,9 @@ function daysBetween(from: string, to: string): number {
 }
 
 export function isDue(notice: Notice, shown: Shown, today: string): boolean {
-  const last = shown[notice.id];
-  if (last === undefined || last.key !== notice.key) return true;
-  return notice.every === 'day' ? last.day !== today : daysBetween(last.day, today) >= 7;
+  const last = shown[recordOf(notice)];
+  if (last === undefined) return true;
+  return notice.every === 'day' ? last !== today : daysBetween(last, today) >= 7;
 }
 
 /**
@@ -344,8 +383,8 @@ export function takeNotices(
     }
     const texts = due.map((n) => n.text);
     if (!fits(texts)) return [];
-    for (const n of due) shown[n.id] = { day: today, key: n.key };
-    writeShown(shown);
+    for (const n of due) shown[recordOf(n)] = today;
+    writeShown(shown, today);
     return texts;
   } catch {
     return [];

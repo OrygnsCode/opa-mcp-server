@@ -135,11 +135,12 @@ describe('notices over stdio', () => {
   it('records when, in the home folder it runs with', () => {
     const record = JSON.parse(
       readFileSync(join(home, '.orygn', 'opa-mcp', 'notices.json'), 'utf8'),
-    ) as { shown: Record<string, { day: string }> };
+    ) as { shown: Record<string, string> };
+    // Each under its name and what it said.
     expect(Object.keys(record.shown).sort()).toEqual([
-      'conftest-missing',
-      'opa-mcp-security',
-      'regal-missing',
+      'conftest-missing|missing',
+      'opa-mcp-security|GHSA-xvjf-xh3r-g38r',
+      'regal-missing|missing',
     ]);
   });
 });
