@@ -38,7 +38,7 @@ RUN npm prune --omit=dev && rm -rf node_modules/@orygn
 # ----------------------------------------------------------------------
 # OPA: the released binary, built with go1.27.5.
 # ----------------------------------------------------------------------
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS binaries
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS binaries
 
 ARG OPA_VERSION
 ARG TARGETARCH
