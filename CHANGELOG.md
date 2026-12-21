@@ -17,6 +17,45 @@ not part of the public surface and may change in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- Notices: facts about the installation that a tool result carries under
+  `notices`, and that `mcp_server_info` lists. A newer opa-mcp, daily when it
+  fixes a security advisory this version is affected by and weekly
+  otherwise; an `opa` in use with published OPA security advisories or from
+  before OPA 1.0, daily, naming the bundled copy when that one is newer; a
+  missing Regal or Conftest, a conftest that carries an OPA from before 1.0,
+  and file tools that are off, weekly. Each shows again when what it says
+  changes. The first result of a day is a few hundred bytes larger when one
+  is due, and never pushed over `OPA_MCP_MAX_RESPONSE_BYTES`.
+  `OPA_MCP_NO_NOTICES=1` turns them off.
+- News of a release comes back from the usage report's receiver, so the
+  server makes no request of its own for it, and with usage stats off there
+  is no update notice. `mcp_server_info` shows `latestVersion` when known.
+
+### Changed
+
+- Built on the MCP TypeScript SDK v2 and zod 4. The server still speaks the
+  2025 protocol revision over stdio, which current clients use, and a v2
+  client negotiating the version falls back to it.
+- Tool input schemas are JSON Schema 2020-12. The `roots` of
+  `rego_test_multiroot` and the `operations` of `opa_patch_data` refuse
+  undeclared keys too, as every tool's top level has since 0.9.0;
+  `rego_suggest_fix` still takes rego_check and rego_lint output with its
+  extra fields.
+- An unknown tool name gets a JSON-RPC invalid-params error (-32602) rather
+  than an error result. Argument errors read `Input validation error:
+Invalid arguments for tool <name>: <field>: <problem>`, without the
+  `MCP error -32602:` prefix.
+- `opa_put_data` requires `value`; a call without one sent an empty body.
+- Installing the npm package brings 7 dependencies instead of 96: SDK v1
+  carried an HTTP and OAuth stack that a stdio server never loads.
+
+### Security
+
+- zod 3 is gone (GHSA-mrhx-c7xc-m3w5, high), and with it the one high Docker
+  Scout found in a build of the 0.13.0 image; a build of this one has none.
+
 ## [0.13.0] - 2026-12-19
 
 ### Security

@@ -118,6 +118,13 @@ const ConfigSchema = z.object({
    */
   ignoreClientRoots: z.boolean().optional(),
 
+  /**
+   * Leave the notices about this installation (an update, an outdated opa, a
+   * missing Regal) out of tool results and mcp_server_info. Set by
+   * OPA_MCP_NO_NOTICES=1.
+   */
+  noNotices: z.boolean().optional(),
+
   /** Path to the log file. Defaults to OS tmpdir + orygn-opa-mcp.log. */
   logFile: z.string().default(join(tmpdir(), 'orygn-opa-mcp.log')),
 
@@ -207,6 +214,7 @@ const ENV_VAR_NAMES: Record<string, string> = {
   httpTimeoutMs: 'OPA_MCP_HTTP_TIMEOUT_MS',
   allowedPaths: 'OPA_MCP_ALLOWED_PATHS',
   ignoreClientRoots: 'OPA_MCP_NO_CLIENT_ROOTS',
+  noNotices: 'OPA_MCP_NO_NOTICES',
   logFile: 'OPA_MCP_LOG_FILE',
   logLevel: 'OPA_MCP_LOG_LEVEL',
   maxResponseBytes: 'OPA_MCP_MAX_RESPONSE_BYTES',
@@ -240,6 +248,7 @@ export function loadConfig(): Config {
     allowedPaths,
     // Only `1` turns it on.
     ignoreClientRoots: env('OPA_MCP_NO_CLIENT_ROOTS') === '1' ? true : undefined,
+    noNotices: env('OPA_MCP_NO_NOTICES') === '1' ? true : undefined,
     logFile: env('OPA_MCP_LOG_FILE'),
     logLevel: env('OPA_MCP_LOG_LEVEL'),
     maxResponseBytes: env('OPA_MCP_MAX_RESPONSE_BYTES'),

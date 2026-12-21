@@ -358,13 +358,25 @@ export class ConftestCli {
    * null if the binary is unreachable or the version output is malformed.
    */
   async version(signal?: AbortSignal): Promise<string | null> {
+    return (await this.versionInfo(signal))?.version ?? null;
+  }
+
+  /**
+   * The conftest version and, when it says, the version of the OPA it runs
+   * policies with: conftest carries its own OPA rather than using `opa`.
+   */
+  async versionInfo(signal?: AbortSignal): Promise<{ version: string; opa?: string } | null> {
     const result = await this.run(['--version'], signal);
     if (result.exitCode !== 0) return null;
-    // conftest --version output: "conftest (version: 0.68.2)"
+    // Older conftest prints "conftest (version: 0.68.2)"; newer prints
+    // "Conftest: 0.71.1" with "OPA: 1.21.1" on the next line.
     const match =
       /conftest\s*\(version:\s*([^)]+)\)/i.exec(result.stdout) ??
       /v?(\d+\.\d+\.\d+\S*)/i.exec(result.stdout);
-    return match?.[1]?.trim() ?? null;
+    const version = match?.[1]?.trim();
+    if (!version) return null;
+    const opa = /^\s*OPA:\s*v?(\d+\.\d+\.\d+\S*)/im.exec(result.stdout)?.[1];
+    return opa === undefined ? { version } : { version, opa };
   }
 
   /**

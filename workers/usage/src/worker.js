@@ -7,6 +7,10 @@
 //
 // It answers nothing outside those paths.
 //
+// A report is answered with the latest release and opa-mcp's own security
+// advisories, which a server that sends reports shows its user as a notice
+// (versions before 0.14.0 read only the status).
+//
 // The POST path must stay up for good: every published version sends to it,
 // including versions that can no longer be updated. Every value is checked
 // against a fixed list or pattern; anything else is counted as "other" or
@@ -25,6 +29,14 @@ const NONCE_DAYS = 3;
 const DAY_MS = 86_400_000;
 
 const VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,32})?$/;
+
+// opa-mcp's own security advisories, each with the first version that fixes
+// it. A new one goes here when it is published.
+const ADVISORIES = [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }];
+// The latest release as npm has it, kept for an hour at the edge.
+const DIST_TAGS_URL = 'https://registry.npmjs.org/-/package/@orygn/opa-mcp/dist-tags';
+const DIST_TAGS_TTL_S = 3600;
+const DIST_TAGS_TIMEOUT_MS = 1500;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const NONCE_RE = /^[0-9a-f]{32}$/;
 // The server's own tool names all have one of these prefixes. A tool the
@@ -90,6 +102,7 @@ const SETTINGS = new Set([
   'CONFTEST_BINARY',
   'OPA_MCP_ALLOWED_PATHS',
   'OPA_MCP_NO_CLIENT_ROOTS',
+  'OPA_MCP_NO_NOTICES',
   'OPA_MCP_TIMEOUT_MS',
   'OPA_MCP_HTTP_TIMEOUT_MS',
   'OPA_MCP_MAX_RESPONSE_BYTES',
@@ -244,7 +257,31 @@ async function receive(request, env) {
     console.error('report not recorded', String(err));
     return new Response('error', { status: 500 });
   }
-  return new Response(null, { status: 204 });
+  return releaseReply(env);
+}
+
+// The answer to a report taken: the latest release and the advisories, or
+// nothing when npm cannot say which release is the latest.
+async function releaseReply(env) {
+  const latest = await latestRelease(env);
+  if (latest === undefined) return new Response(null, { status: 204 });
+  return Response.json({ latest, security: ADVISORIES });
+}
+
+async function latestRelease(env) {
+  try {
+    const res = await fetch(env.DIST_TAGS_URL ?? DIST_TAGS_URL, {
+      cf: { cacheTtl: DIST_TAGS_TTL_S, cacheEverything: true },
+      signal: AbortSignal.timeout(DIST_TAGS_TIMEOUT_MS),
+    });
+    if (!res.ok) return undefined;
+    const tags = await res.json();
+    return typeof tags?.latest === 'string' && VERSION_RE.test(tags.latest)
+      ? tags.latest
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function pick(value, allowed, fallback = 'other') {

@@ -133,7 +133,7 @@ describe('runStartupSelfCheck()', () => {
   it('logs info-level when both binaries respond', async () => {
     vi.spyOn(OpaCli.prototype, 'version').mockResolvedValueOnce('1.0.0');
     vi.spyOn(RegalCli.prototype, 'version').mockResolvedValueOnce('0.30.0');
-    vi.spyOn(ConftestCli.prototype, 'version').mockResolvedValueOnce('0.68.0');
+    vi.spyOn(ConftestCli.prototype, 'versionInfo').mockResolvedValueOnce({ version: '0.68.0' });
     const infoSpy = vi.spyOn(logger, 'info');
     const warnSpy = vi.spyOn(logger, 'warn');
 
@@ -151,7 +151,7 @@ describe('runStartupSelfCheck()', () => {
   it('logs a warn with hint when opa binary is unreachable', async () => {
     vi.spyOn(OpaCli.prototype, 'version').mockResolvedValueOnce(null);
     vi.spyOn(RegalCli.prototype, 'version').mockResolvedValueOnce('0.30.0');
-    vi.spyOn(ConftestCli.prototype, 'version').mockResolvedValueOnce('0.68.0');
+    vi.spyOn(ConftestCli.prototype, 'versionInfo').mockResolvedValueOnce({ version: '0.68.0' });
     const warnSpy = vi.spyOn(logger, 'warn');
 
     await runStartupSelfCheck(baseConfig);
@@ -169,7 +169,7 @@ describe('runStartupSelfCheck()', () => {
   it('logs a warn with hint when regal binary is unreachable', async () => {
     vi.spyOn(OpaCli.prototype, 'version').mockResolvedValueOnce('1.0.0');
     vi.spyOn(RegalCli.prototype, 'version').mockResolvedValueOnce(null);
-    vi.spyOn(ConftestCli.prototype, 'version').mockResolvedValueOnce('0.68.0');
+    vi.spyOn(ConftestCli.prototype, 'versionInfo').mockResolvedValueOnce({ version: '0.68.0' });
     const warnSpy = vi.spyOn(logger, 'warn');
 
     await runStartupSelfCheck(baseConfig);
@@ -187,7 +187,7 @@ describe('runStartupSelfCheck()', () => {
   it('catches and logs thrown errors from version() probes', async () => {
     vi.spyOn(OpaCli.prototype, 'version').mockRejectedValueOnce(new Error('boom'));
     vi.spyOn(RegalCli.prototype, 'version').mockResolvedValueOnce('0.30.0');
-    vi.spyOn(ConftestCli.prototype, 'version').mockResolvedValueOnce('0.68.0');
+    vi.spyOn(ConftestCli.prototype, 'versionInfo').mockResolvedValueOnce({ version: '0.68.0' });
     const warnSpy = vi.spyOn(logger, 'warn');
 
     await runStartupSelfCheck(baseConfig);

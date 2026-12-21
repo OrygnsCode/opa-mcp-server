@@ -43,6 +43,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
 import type { Config } from '../config.js';
+import { takeNotices } from '../lib/notices.js';
 import { CRASH_SITE, recordCrashSite } from '../lib/usage-stats.js';
 import { registerAuthoringTools } from './authoring/index.js';
 import { registerBundleTools } from './bundles/index.js';
@@ -113,9 +114,64 @@ export function trackTools(server: McpServer): void {
   };
 }
 
+interface TextResult {
+  content?: Array<{ type?: unknown; text?: unknown }>;
+}
+
+/**
+ * Add the notices that are due (see lib/notices.ts) to a tool's result, under
+ * `notices` in its envelope. Only when the result still fits the response cap
+ * with them; otherwise they wait for a later result. mcp_server_info lists the
+ * notices in its own data, so its result is left as it is.
+ */
+export function withNotices(result: unknown, config: Config, now?: Date): unknown {
+  const first = (result as TextResult | undefined)?.content?.[0];
+  if (first?.type !== 'text' || typeof first.text !== 'string' || !first.text.startsWith('{')) {
+    return result;
+  }
+  const text = first.text;
+  let added: string | undefined;
+  takeNotices(
+    config,
+    (notices) => {
+      let envelope: unknown;
+      try {
+        envelope = JSON.parse(text);
+      } catch {
+        return false;
+      }
+      if (typeof envelope !== 'object' || envelope === null || !('ok' in envelope)) return false;
+      const candidate = JSON.stringify({ ...envelope, notices });
+      if (Buffer.byteLength(candidate, 'utf8') > config.maxResponseBytes) return false;
+      added = candidate;
+      return true;
+    },
+    now,
+  );
+  // In place, so markers the result carries (CRASH_SITE) stay with it.
+  if (added !== undefined) first.text = added;
+  return result;
+}
+
+/** Let each tool's result carry the notices that are due. */
+export function attachNotices(server: McpServer, config: Config): void {
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
+  (server as unknown as { registerTool: (...args: unknown[]) => unknown }).registerTool = (
+    ...args: unknown[]
+  ) => {
+    const [name, toolConfig, callback] = args;
+    if (name === 'mcp_server_info' || typeof callback !== 'function') return register(...args);
+    const handler = callback as (...a: unknown[]) => unknown;
+    const noticed = async (...cbArgs: unknown[]): Promise<unknown> =>
+      withNotices(await handler(...cbArgs), config);
+    return register(name, toolConfig, noticed);
+  };
+}
+
 export function registerTools(server: McpServer, config: Config): void {
   strictArguments(server);
   trackTools(server);
+  attachNotices(server, config);
   registerAuthoringTools(server, config);
   registerEvaluationTools(server, config);
   registerBundleTools(server, config);

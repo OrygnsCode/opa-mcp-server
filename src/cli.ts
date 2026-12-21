@@ -64,6 +64,7 @@ export function formatHelp(col: boolean): string {
     ['OPA_MCP_TELEMETRY', 'daily usage stats: on, off or log', 'on'],
     ['DO_NOT_TRACK', 'set to 1 to turn usage stats off', ''],
     ['OPA_MCP_NO_CLIENT_ROOTS', "set to 1 to ignore the client's roots", ''],
+    ['OPA_MCP_NO_NOTICES', 'set to 1 to turn off install notices', ''],
   ];
 
   // Pad the name to 30 and the description to 40 so the default column lines

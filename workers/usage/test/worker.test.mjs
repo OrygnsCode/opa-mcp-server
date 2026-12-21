@@ -28,8 +28,16 @@ const migration = readFileSync(join(here, 'migrations', '0001_init.sql'), 'utf8'
   .map((s) => s.trim())
   .filter(Boolean);
 
+// What npm answers the receiver's question about the latest release.
+let npm = () => Response.json({ latest: '0.14.0', next: '0.15.0-rc.1' });
+const npmAsked = [];
+
 function options(extra) {
   return convertV4MiniflareOptions({
+    outboundService: (request) => {
+      npmAsked.push(request.url);
+      return npm();
+    },
     modules: true,
     scriptPath: join(here, 'src', 'worker.js'),
     compatibilityDate: '2025-11-01',
@@ -106,7 +114,15 @@ try {
   // A good report.
   const first = report();
   let res = await send(first);
-  check(res.status === 204, `a report is taken (${res.status})`);
+  check(res.status === 200, `a report is taken (${res.status})`);
+  check(
+    JSON.stringify(await res.json()) ===
+      JSON.stringify({
+        latest: '0.14.0',
+        security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }],
+      }) && npmAsked.at(-1) === 'https://registry.npmjs.org/-/package/@orygn/opa-mcp/dist-tags',
+    'it is answered with the latest release from npm and the advisories',
+  );
   check(
     (await count(today, 'reports')) === 1 &&
       (await count(today, 'version', '0.11.0')) === 1 &&
@@ -157,7 +173,7 @@ try {
   // The same report again counts once.
   res = await send(first);
   check(
-    res.status === 204 &&
+    res.status === 200 &&
       (await count(today, 'reports')) === 1 &&
       (await count(y, 'tool', 'rego_eval|10-99')) === 1 &&
       (await logRows()) === 1,
@@ -361,10 +377,27 @@ try {
   res = await send(heavyBody);
   check(
     heavyBody.length < 64 * 1024 &&
-      res.status === 204 &&
+      res.status === 200 &&
       (await count(daysAgo(36), 'tool', 'rego_tool_name_79|10-99')) === 1,
     `the heaviest week the client sends fits and is counted (${heavyBody.length} bytes)`,
   );
+
+  // npm not answering, or answering something else, leaves the answer out.
+  for (const [label, answer] of [
+    ['an error', () => new Response('down', { status: 503 })],
+    ['no latest', () => Response.json({ next: '1.0.0' })],
+    ['a latest that is not a version', () => Response.json({ latest: '<script>' })],
+    ['not JSON', () => new Response('<html>')],
+    ['nothing at all', () => Promise.reject(new Error('unreachable'))],
+  ]) {
+    npm = answer;
+    res = await send(report());
+    check(
+      res.status === 204 && (await res.text()) === '',
+      `a report is still taken when npm answers ${label}, without release news`,
+    );
+  }
+  npm = () => Response.json({ latest: '0.14.0' });
 
   // Development.
   const before = await count(today, 'reports');
@@ -461,8 +494,8 @@ try {
         .first()
     )?.n ?? 0;
   check(
-    burst.every((s) => s === 204) && counted === 3,
-    `past the limit, reports are answered but not counted (${counted} of 5)`,
+    burst.join() === '200,200,200,204,204' && counted === 3,
+    `past the limit, reports are answered, with no release news, but not counted (${counted} of 5; ${burst.join()})`,
   );
   await limited.mf.dispose();
 
@@ -556,6 +589,14 @@ try {
   check(
     outcome === 'sent' && (await kept(today, 'install', 'docker')),
     `the client's own report is taken and counted (${outcome})`,
+  );
+  check(
+    JSON.stringify(usageReport.releaseNews()) ===
+      JSON.stringify({
+        latest: '0.14.0',
+        security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }],
+      }),
+    "and the client reads the receiver's answer",
   );
   check(
     (await kept(today, 'opa', 'custom|1.22')) &&

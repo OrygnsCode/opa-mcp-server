@@ -42,6 +42,7 @@ const ENV_KEYS = [
   'OPA_MCP_MAX_RESPONSE_BYTES',
   'OPA_MCP_MAX_SUBPROCESS_BYTES',
   'OPA_MCP_NO_CLIENT_ROOTS',
+  'OPA_MCP_NO_NOTICES',
 ] as const;
 
 let originalEnv: Record<string, string | undefined>;
@@ -243,6 +244,21 @@ describe('loadConfig - OPA_MCP_NO_CLIENT_ROOTS', () => {
     for (const value of ['0', 'true', 'yes', '']) {
       process.env['OPA_MCP_NO_CLIENT_ROOTS'] = value;
       expect(loadConfig().ignoreClientRoots).toBeUndefined();
+    }
+  });
+});
+
+describe('loadConfig - OPA_MCP_NO_NOTICES', () => {
+  it('leaves notices on when unset', () => {
+    expect(loadConfig().noNotices).toBeUndefined();
+  });
+
+  it('turns them off with 1, and only with 1', () => {
+    process.env['OPA_MCP_NO_NOTICES'] = '1';
+    expect(loadConfig().noNotices).toBe(true);
+    for (const value of ['0', 'true', '']) {
+      process.env['OPA_MCP_NO_NOTICES'] = value;
+      expect(loadConfig().noNotices).toBeUndefined();
     }
   });
 });

@@ -92,6 +92,26 @@ describe('ConftestCli.version()', () => {
   });
 });
 
+describe('ConftestCli.versionInfo()', () => {
+  it('reads the OPA that conftest carries from its --version output', async () => {
+    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'Conftest: 0.71.1\nOPA: 1.21.1\n' });
+    expect(await new ConftestCli(baseConfig).versionInfo()).toEqual({
+      version: '0.71.1',
+      opa: '1.21.1',
+    });
+  });
+
+  it('leaves the OPA version out when the output does not name one', async () => {
+    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'conftest (version: 0.45.0)' });
+    expect(await new ConftestCli(baseConfig).versionInfo()).toEqual({ version: '0.45.0' });
+  });
+
+  it('is null when conftest cannot be run', async () => {
+    mockRun.mockResolvedValueOnce({ ...okSpawn, exitCode: 1 });
+    expect(await new ConftestCli(baseConfig).versionInfo()).toBeNull();
+  });
+});
+
 // ─── test() ──────────────────────────────────────────────────────────────────
 
 describe('ConftestCli.test()', () => {
