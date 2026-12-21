@@ -12,7 +12,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { dirname, relative } from 'node:path';
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { classifyVerificationFailure, DELTA_BUNDLE_FAILURE } from '../../lib/bundle-signatures.js';
@@ -83,7 +83,7 @@ export function registerOpaBundleVerify(server: McpServer, config: Config): void
         'A key or algorithm OPA cannot use returns `INVALID_INPUT`. ' +
         'Pass `scope` exactly as the bundle was signed with. With a single key OPA does not check `verificationKeyId` against the signature keyid claim. ' +
         '`verified: true` is returned only when OPA loaded the bundle with its signature intact.',
-      inputSchema: OpaBundleVerifyInput,
+      inputSchema: z.strictObject(OpaBundleVerifyInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -91,7 +91,7 @@ export function registerOpaBundleVerify(server: McpServer, config: Config): void
         openWorldHint: false,
       },
     },
-    async (input, { signal }) => {
+    async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<OpaBundleVerifyOutput>(config, async () => {
         const validation = validatePaths([input.bundle, input.verificationKey], config, {
           mustExist: true,

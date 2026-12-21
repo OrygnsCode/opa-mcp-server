@@ -7,6 +7,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -30,6 +31,8 @@ import {
   noteBinaryVersions,
   opaSource,
   osName,
+  parseReply,
+  releaseNews,
   removeOldInstallId,
   runContext,
   sendIfDue,
@@ -612,5 +615,216 @@ describe('sendIfDue()', () => {
       else if (v && typeof v === 'object') Object.values(v).forEach(walk);
     };
     walk(posts[0]!.body);
+  });
+});
+
+describe('parseReply()', () => {
+  it('reads the latest release and the advisories', () => {
+    expect(
+      parseReply(
+        JSON.stringify({
+          latest: '0.14.0',
+          security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }],
+        }),
+      ),
+    ).toEqual({ latest: '0.14.0', security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }] });
+  });
+
+  it('is no news for an empty or malformed answer', () => {
+    for (const text of [undefined, '', 'not json', 'null', '[]', '{}', '{"latest":7}']) {
+      expect(parseReply(text), String(text)).toBeUndefined();
+    }
+    expect(parseReply(JSON.stringify({ latest: 'latest' }))).toBeUndefined();
+    // Release versions only: nothing a receiver could put in front of the user.
+    for (const latest of ['0.14.0-run.npx.now', ' 0.14.0', '0.14.0\n', 'v0.14.0', '0.14']) {
+      expect(parseReply(JSON.stringify({ latest })), JSON.stringify(latest)).toBeUndefined();
+    }
+  });
+
+  it("reads the plugin's release and where an advisory starts, when given as versions", () => {
+    expect(
+      parseReply(
+        JSON.stringify({
+          latest: '0.15.0',
+          plugin: '0.14.0',
+          security: [
+            { id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0', from: '0.14.0' },
+            { id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0', from: 'start' },
+          ],
+        }),
+      ),
+    ).toEqual({
+      latest: '0.15.0',
+      plugin: '0.14.0',
+      security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.15.0', from: '0.14.0' }],
+    });
+    expect(parseReply(JSON.stringify({ latest: '0.15.0', plugin: 'next' }))).toEqual({
+      latest: '0.15.0',
+      security: [],
+    });
+  });
+
+  it('drops advisories that are not GitHub advisory IDs with a version', () => {
+    const news = parseReply(
+      JSON.stringify({
+        latest: '0.14.0',
+        security: [
+          { id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' },
+          { id: 'CVE-2026-0001', fixed: '0.12.0' },
+          { id: 'GHSA-aaaa-bbbb-cccc', fixed: '0.12.0' },
+          { id: 'GHSA-xvjf-xh3r-g38r', fixed: 'soon' },
+          { id: 'GHSA-xvjf-xh3r-g38r' },
+          'GHSA-xvjf-xh3r-g38r',
+          null,
+        ],
+      }),
+    );
+    expect(news?.security).toEqual([{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }]);
+    expect(parseReply(JSON.stringify({ latest: '0.14.0', security: 'x' }))?.security).toEqual([]);
+  });
+});
+
+describe('releaseNews()', () => {
+  let dir: string;
+  const config = { opaBinary: 'opa', allowedPaths: ['/policies'] } as unknown as Config;
+  const reply = { latest: '0.99.0', security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }] };
+  const answer = (status: number, body?: unknown) =>
+    __testing.use(
+      {
+        env: {},
+        post: () =>
+          Promise.resolve({ status, body: body === undefined ? undefined : JSON.stringify(body) }),
+      },
+      config,
+      'on',
+    );
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'opa-mcp-news-'));
+    stats.reset(dir);
+    __testing.reset();
+    noteBinaryVersions({ opa: '1.23.3', regal: null, conftest: null });
+  });
+
+  afterEach(() => {
+    __testing.reset();
+    stats.reset();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the receiver's answer to a report, for this process and the others", async () => {
+    answer(200, reply);
+    expect(await sendIfDue()).toBe('sent');
+    expect(releaseNews()).toEqual(reply);
+    const saved = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as {
+      release?: unknown;
+    };
+    expect(saved.release).toEqual({ ...reply, day: utcDay() });
+
+    // Another copy of the server, which did not send today, reads it from the state file.
+    __testing.use({}, config, 'on');
+    expect(releaseNews()).toEqual(reply);
+  });
+
+  it('is none when the receiver answers nothing, or not with success', async () => {
+    answer(204);
+    expect(await sendIfDue()).toBe('sent');
+    expect(releaseNews()).toBeUndefined();
+
+    __testing.reset();
+    noteBinaryVersions({ opa: '1.23.3', regal: null, conftest: null });
+    rmSync(join(dir, 'state.json'), { force: true });
+    answer(500, reply);
+    expect(await sendIfDue()).toBe('failed');
+    expect(releaseNews()).toBeUndefined();
+  });
+
+  it('is none with usage stats off, or once the answer is a month old', () => {
+    const old = new Date(Date.now() - 40 * 86_400_000).toISOString().slice(0, 10);
+    writeFileSync(
+      join(dir, 'state.json'),
+      JSON.stringify({ active: [], release: { ...reply, day: utcDay() } }),
+    );
+    __testing.use({}, config, 'off');
+    expect(releaseNews()).toBeUndefined();
+    __testing.use({}, config, 'on');
+    expect(releaseNews()).toEqual(reply);
+
+    writeFileSync(
+      join(dir, 'state.json'),
+      JSON.stringify({ active: [], release: { ...reply, day: old } }),
+    );
+    __testing.use({}, config, 'on');
+    expect(releaseNews()).toBeUndefined();
+  });
+
+  it('ignores a release record in the state file that is not one', () => {
+    writeFileSync(
+      join(dir, 'state.json'),
+      JSON.stringify({ active: [], release: { latest: 'x', security: [], day: utcDay() } }),
+    );
+    __testing.use({}, config, 'on');
+    expect(releaseNews()).toBeUndefined();
+  });
+});
+
+describe('the receiver answer over HTTP', () => {
+  let dir: string;
+  let receiver: Server;
+  let url: string;
+  let respond: (res: ServerResponse) => void;
+  const config = { opaBinary: 'opa', allowedPaths: ['/policies'] } as unknown as Config;
+  const small = JSON.stringify({ latest: '0.99.0', security: [] });
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'opa-mcp-answer-'));
+    stats.reset(dir);
+    __testing.reset();
+    noteBinaryVersions({ opa: '1.23.3', regal: null, conftest: null });
+    receiver = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => respond(res));
+    });
+    await new Promise<void>((done) => receiver.listen(0, '127.0.0.1', done));
+    url = `http://127.0.0.1:${(receiver.address() as { port: number }).port}`;
+    // The real sender, pointed at the local receiver.
+    __testing.use({ env: { OPA_MCP_TELEMETRY_URL: url } }, config, 'on');
+  });
+
+  afterEach(async () => {
+    __testing.reset();
+    stats.reset();
+    await new Promise<void>((done) => receiver.close(() => done()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reads a small answer', async () => {
+    respond = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(small);
+    };
+    expect(await sendIfDue()).toBe('sent');
+    expect(releaseNews()?.latest).toBe('0.99.0');
+  });
+
+  it('reads no further than 4 KB, whether or not the length is declared', async () => {
+    const big = JSON.stringify({ latest: '0.99.0', security: [], pad: 'x'.repeat(10_000) });
+    respond = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': big.length });
+      res.end(big);
+    };
+    expect(await sendIfDue()).toBe('sent');
+    expect(releaseNews()).toBeUndefined();
+
+    // Sent in pieces, with no length up front.
+    __testing.use({ env: { OPA_MCP_TELEMETRY_URL: url } }, config, 'on');
+    rmSync(join(dir, 'state.json'), { force: true });
+    respond = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      for (let i = 0; i < big.length; i += 1000) res.write(big.slice(i, i + 1000));
+      res.end();
+    };
+    expect(await sendIfDue()).toBe('sent');
+    expect(releaseNews()).toBeUndefined();
   });
 });

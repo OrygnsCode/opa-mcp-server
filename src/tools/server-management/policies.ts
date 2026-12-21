@@ -4,7 +4,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaClient, OpaHttpError } from '../../lib/opa-client.js';
@@ -62,7 +62,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
       title: 'List OPA policies',
       description:
         'List policies registered on the running OPA server. Returns the policy IDs and a count. OPA 1.23.3 and later leave out policies in protected packages (`system` and below by default). Set `includeSource` for the Rego text of every policy, or `includeAst` for the parsed AST of every policy; both are off by default because either one pushes a list of any real size past the response cap.',
-      inputSchema: {
+      inputSchema: z.strictObject({
         includeSource: z
           .boolean()
           .optional()
@@ -75,7 +75,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
           .describe(
             "Include each policy's parsed AST. Off by default; it is roughly forty times the size of the source and will exceed the response cap on all but the smallest servers.",
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -83,7 +83,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ includeSource, includeAst }, { signal }) => {
+    async ({ includeSource, includeAst }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ policies: OpaPolicyRecord[]; count: number }>(config, async () => {
         try {
           const data = await opa.request<{ result: OpaPolicyRecord[] }>({
@@ -111,13 +111,13 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
       title: 'Get OPA policy by ID',
       description:
         "Fetch a single policy by ID from the running OPA server. Returns the Rego source; the parsed AST is omitted unless asked for, since it is roughly forty times the size of the source it came from. Use `rego_parse_ast` on the source when an AST is what's wanted.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         id: z.string().min(1).describe('Policy ID, e.g. "rbac" or "policies/auth/main".'),
         includeAst: z
           .boolean()
           .optional()
           .describe("Include OPA's parsed AST alongside the source. Off by default."),
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -125,7 +125,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ id, includeAst }, { signal }) => {
+    async ({ id, includeAst }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ policy: OpaPolicyRecord }>(config, async () => {
         const badId = badPolicyId(id);
         if (badId) return badId;
@@ -151,7 +151,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
       title: 'Upload or replace OPA policy',
       description:
         "Upload a Rego policy under the given ID. Replaces any existing policy with that ID; `replaced` says whether one existed. The policy is uploaded as raw text/plain and OPA compiles it on the server, so a policy that does not compile comes back as INVALID_REGO with OPA's errors, and nothing is stored. A policy that configures the server itself, in package `system` or below (data.system.authz decides who may call the API by default) or in the first package of the server's configured authorization decision (read from the server's Config API; when that cannot be read, only `system` is protected), is neither uploaded nor replaced unless `allowSystemPackage` is true; OPA 1.23.3 and later also refuse system packages through the API by default.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         id: z.string().min(1).describe('Policy ID to create or replace.'),
         source: z.string().min(1).describe('Rego source.'),
         allowSystemPackage: z
@@ -160,7 +160,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
           .describe(
             'Upload or replace a policy that configures the server itself, such as its authorization policy system.authz. Off by default: changing it can lock every client out of the server or let every request through.',
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -168,7 +168,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ id, source, allowSystemPackage }, { signal }) => {
+    async ({ id, source, allowSystemPackage }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ id: string; replaced: boolean }>(config, async () => {
         const badId = badPolicyId(id);
         if (badId) return badId;
@@ -231,7 +231,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
       title: 'Delete OPA policy',
       description:
         "Delete a policy by ID from the running OPA server. A policy that configures the server itself, in package `system` or below or in the first package of the server's configured authorization decision (read from the server's Config API; when that cannot be read, only `system` is protected), is not deleted unless `allowSystemPackage` is true: without its authorization policy, a server started with --authorization refuses every request.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         id: z.string().min(1).describe('Policy ID to delete.'),
         allowSystemPackage: z
           .boolean()
@@ -239,7 +239,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
           .describe(
             'Delete a policy that configures the server itself, such as its authorization policy system.authz. Off by default.',
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -247,7 +247,7 @@ export function registerPolicyTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ id, allowSystemPackage }, { signal }) => {
+    async ({ id, allowSystemPackage }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ id: string; deleted: boolean }>(config, async () => {
         const badId = badPolicyId(id);
         if (badId) return badId;

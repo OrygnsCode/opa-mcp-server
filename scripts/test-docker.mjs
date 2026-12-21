@@ -84,6 +84,8 @@ try {
       '-e',
       'DO_NOT_TRACK=1',
       '-e',
+      'OPA_MCP_NO_NOTICES=1',
+      '-e',
       'OPA_MCP_ALLOWED_PATHS=/policies',
       '-v',
       `${work}:/policies:ro`,

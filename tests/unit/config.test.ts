@@ -42,6 +42,7 @@ const ENV_KEYS = [
   'OPA_MCP_MAX_RESPONSE_BYTES',
   'OPA_MCP_MAX_SUBPROCESS_BYTES',
   'OPA_MCP_NO_CLIENT_ROOTS',
+  'OPA_MCP_NO_NOTICES',
 ] as const;
 
 let originalEnv: Record<string, string | undefined>;
@@ -243,6 +244,21 @@ describe('loadConfig - OPA_MCP_NO_CLIENT_ROOTS', () => {
     for (const value of ['0', 'true', 'yes', '']) {
       process.env['OPA_MCP_NO_CLIENT_ROOTS'] = value;
       expect(loadConfig().ignoreClientRoots).toBeUndefined();
+    }
+  });
+});
+
+describe('loadConfig - OPA_MCP_NO_NOTICES', () => {
+  it('leaves notices on when unset', () => {
+    expect(loadConfig().noNotices).toBeUndefined();
+  });
+
+  it('turns them off with 1, and only with 1', () => {
+    process.env['OPA_MCP_NO_NOTICES'] = '1';
+    expect(loadConfig().noNotices).toBe(true);
+    for (const value of ['0', 'true', '']) {
+      process.env['OPA_MCP_NO_NOTICES'] = value;
+      expect(loadConfig().noNotices).toBeUndefined();
     }
   });
 });
@@ -520,6 +536,30 @@ describe('loadConfig - response cap floor', () => {
       exitSpy.mockRestore();
       errorSpy.mockRestore();
       delete process.env['OPA_MCP_MAX_RESPONSE_BYTES'];
+    }
+  });
+
+  it('holds a cap meant as "no cap" at the largest exact integer', () => {
+    for (const value of ['1e18', '9007199254740993']) {
+      process.env['OPA_MCP_MAX_RESPONSE_BYTES'] = value;
+      expect(loadConfig().maxResponseBytes, value).toBe(Number.MAX_SAFE_INTEGER);
+    }
+    process.env['OPA_MCP_MAX_RESPONSE_BYTES'] = '250000';
+    expect(loadConfig().maxResponseBytes).toBe(250_000);
+  });
+
+  it('refuses a cap that is not a whole number', () => {
+    process.env['OPA_MCP_MAX_RESPONSE_BYTES'] = '1500.5';
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((_code?: number) => {
+      throw new Error('process.exit called');
+    }) as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => loadConfig()).toThrow('process.exit called');
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('must be a whole number'));
+    } finally {
+      exitSpy.mockRestore();
+      errorSpy.mockRestore();
     }
   });
 });

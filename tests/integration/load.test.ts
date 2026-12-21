@@ -21,9 +21,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
+import { Client } from '@modelcontextprotocol/client';
 
 import type { Config } from '../../src/config.js';
 import type { ToolEnvelope } from '../../src/types.js';
@@ -119,7 +118,7 @@ describe('Concurrent tool dispatch through one MCP server', () => {
 
     // Every call returned something parseable and ok.
     for (const r of results) {
-      const env = readEnvelope<{ formatted: string; changed: boolean }>(r as CallToolResult);
+      const env = readEnvelope<{ formatted: string; changed: boolean }>(r);
       expect(env.ok).toBe(true);
       expect(env.data?.formatted).toMatch(/^package call_\d+/);
     }

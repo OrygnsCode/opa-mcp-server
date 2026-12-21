@@ -22,9 +22,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Config } from '../../src/config.js';
 import type { ToolEnvelope } from '../../src/types.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client } from '@modelcontextprotocol/client';
+import { McpServer, InMemoryTransport } from '@modelcontextprotocol/server';
 import { registerServerManagementTools } from '../../src/tools/server-management/index.js';
 
 const OPA_BINARY = process.env['OPA_BINARY'] ?? 'opa';
@@ -174,7 +173,7 @@ interface RegisteredTools {
     {
       handler: (
         args: Record<string, unknown>,
-        extra: { signal: AbortSignal },
+        ctx: { mcpReq: { id: number; signal: AbortSignal } },
       ) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
     }
   >;
@@ -196,7 +195,9 @@ async function setup(overrides?: Partial<Config>): Promise<{
   const call = async <T>(name: string, args: Record<string, unknown>): Promise<ToolEnvelope<T>> => {
     const entry = registry[name];
     if (!entry) throw new Error(`Tool ${name} not registered`);
-    const result = await entry.handler(args, { signal: new AbortController().signal });
+    const result = await entry.handler(args, {
+      mcpReq: { id: 0, signal: new AbortController().signal },
+    });
     return JSON.parse(result.content[0]!.text) as ToolEnvelope<T>;
   };
   return { client, call };

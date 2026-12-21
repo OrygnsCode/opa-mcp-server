@@ -22,7 +22,7 @@ import { basename, relative, sep } from 'node:path';
 
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { RegalCli } from '../../lib/regal-cli.js';
@@ -170,14 +170,14 @@ export function registerRegoSecurityAudit(server: McpServer, config: Config): vo
       title: 'Rego security audit',
       description:
         'Run regal lint restricted to its `bugs` category plus any custom rules placed in a `security` category, across one or more policy directories, and return the findings grouped by severity (high/medium) with remediation guidance and a link to each rule. Use it for a periodic fleet-wide sweep rather than per-file style review. Modules that do not parse are listed in `unparseable` and the rest are audited. These are lint findings: a policy with none can still let a request through, so probe it with `rego_eval` inputs (absent, null and wrong-typed fields) for that. Requires regal.',
-      inputSchema: RegoSecurityAuditInput,
+      inputSchema: z.strictObject(RegoSecurityAuditInput),
       annotations: {
         readOnlyHint: false,
         // Runs a project's custom Regal rules, which are Rego with the network built-ins.
         openWorldHint: true,
       },
     },
-    async ({ paths, configFile, ignoreFiles }, { signal }) => {
+    async ({ paths, configFile, ignoreFiles }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoSecurityAuditOutput>(config, async () => {
         const validation = validatePaths(paths, config, { mustExist: true });
         if (!validation.ok) return validation.error;

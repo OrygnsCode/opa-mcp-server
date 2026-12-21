@@ -363,6 +363,17 @@ export function inputParseFailure(...texts: unknown[]): ToolEnvelope<never> | un
 }
 
 /**
+ * Why file tools are off, when they are, in the words a path given to one of
+ * them is refused with; undefined while any folder is allowed, and while the
+ * client's answer about its folders is still awaited.
+ */
+export function fileToolsOff(config: Config): { message: string; hint: string } | undefined {
+  const roots = allowedRoots(config);
+  if (roots.paths.length > 0 || roots.pending === true) return undefined;
+  return messagesFor(roots, config).noRoots;
+}
+
+/**
  * Validate a list of input paths against the allowed roots: the
  * OPA_MCP_ALLOWED_PATHS list, or the client's roots when that is not set.
  * Returns either an array of resolved absolute paths or a structured

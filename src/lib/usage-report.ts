@@ -76,6 +76,20 @@ interface State {
   nonce?: { day: string; value: string };
   failures?: number;
   next_try_at?: string;
+  /** What the receiver last said about releases, and the day it said it. */
+  release?: ReleaseNews & { day: string };
+}
+
+/**
+ * What the receiver answers a report with: the latest release, the release
+ * the Claude plugin pins (it moves in a commit after each release), and
+ * opa-mcp's own security advisories, each with the first version that fixes
+ * it and, when it was not there from the start, the first it affects.
+ */
+export interface ReleaseNews {
+  latest: string;
+  plugin?: string;
+  security: Array<{ id: string; fixed: string; from?: string }>;
 }
 
 export interface ReportDay {
@@ -211,6 +225,7 @@ export const SETTINGS: ReadonlyArray<readonly [string, string?]> = [
   ['CONFTEST_BINARY', 'conftest'],
   ['OPA_MCP_ALLOWED_PATHS'],
   ['OPA_MCP_NO_CLIENT_ROOTS'],
+  ['OPA_MCP_NO_NOTICES'],
   ['OPA_MCP_TIMEOUT_MS', '30000'],
   ['OPA_MCP_HTTP_TIMEOUT_MS', '15000'],
   ['OPA_MCP_MAX_RESPONSE_BYTES', '100000'],
@@ -403,8 +418,14 @@ export function backoffMs(failures: number): number {
 
 // --- sending ---
 
-/** The receiver's HTTP status, or 0 when it could not be reached. */
-type Post = (url: string, body: string) => Promise<number>;
+/**
+ * The receiver's HTTP status, 0 when it could not be reached, and on success
+ * the body it answered with, if any.
+ */
+type Post = (url: string, body: string) => Promise<number | { status: number; body?: string }>;
+
+// The receiver's answer is a few hundred bytes; anything far larger is not it.
+const MAX_REPLY_BYTES = 4096;
 
 const realPost: Post = async (url, body) => {
   try {
@@ -415,11 +436,71 @@ const realPost: Post = async (url, body) => {
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       redirect: 'error',
     });
-    return res.status;
+    if (!res.ok) return res.status;
+    return { status: res.status, body: await readCapped(res, MAX_REPLY_BYTES) };
   } catch {
     return 0;
   }
 };
+
+/** A response body of at most `max` bytes, read no further; undefined past that. */
+async function readCapped(res: Response, max: number): Promise<string | undefined> {
+  if (Number(res.headers.get('content-length') ?? '0') > max || !res.body) {
+    await res.body?.cancel().catch(() => {});
+    return undefined;
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    // Leaving the loop early cancels the rest of the body.
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.byteLength;
+      if (size > max) return undefined;
+      chunks.push(chunk);
+    }
+  } catch {
+    return undefined;
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// Release versions only, as npm publishes them: no pre-release words, no
+// spaces, nothing else a receiver could put in front of the user.
+const RELEASE_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+const isRelease = (v: unknown): v is string => typeof v === 'string' && RELEASE_RE.test(v);
+
+const GHSA_RE = /^GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}$/;
+
+/**
+ * The receiver's answer, when it is one: a JSON object with the latest
+ * version and a list of advisories. Anything else, including an empty body
+ * from a receiver that answers nothing, is no news.
+ */
+export function parseReply(text: string | undefined): ReleaseNews | undefined {
+  if (!text) return undefined;
+  let reply: unknown;
+  try {
+    reply = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof reply !== 'object' || reply === null) return undefined;
+  const { latest, plugin, security } = reply as {
+    latest?: unknown;
+    plugin?: unknown;
+    security?: unknown;
+  };
+  if (!isRelease(latest)) return undefined;
+  const advisories: ReleaseNews['security'] = [];
+  for (const entry of (Array.isArray(security) ? security : []).slice(0, 20)) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { id, fixed, from } = entry as { id?: unknown; fixed?: unknown; from?: unknown };
+    if (typeof id !== 'string' || !GHSA_RE.test(id) || !isRelease(fixed)) continue;
+    if (from !== undefined && !isRelease(from)) continue;
+    advisories.push(from === undefined ? { id, fixed } : { id, fixed, from });
+  }
+  return { latest, ...(isRelease(plugin) ? { plugin } : {}), security: advisories };
+}
 
 /**
  * What a status means for the report: taken; refused for what it is, which
@@ -445,6 +526,8 @@ interface Binaries {
   opa: string | null;
   regal: string | null;
   conftest: string | null;
+  /** The OPA conftest carries, when it says. */
+  conftestOpa?: string;
 }
 
 let binaries: Binaries | undefined;
@@ -457,6 +540,11 @@ let binariesReady = new Promise<void>((resolve) => {
 export function noteBinaryVersions(found: Binaries): void {
   binaries = found;
   binariesKnown();
+}
+
+/** The versions the startup check found, or undefined while it has not finished. */
+export function knownBinaryVersions(): Readonly<Binaries> | undefined {
+  return binaries;
 }
 
 interface Deps {
@@ -486,6 +574,33 @@ let mode: UsageSwitch['mode'] = 'off';
 let sending = false;
 let sentDay: string | undefined;
 let retryAfter = 0;
+let news: (ReleaseNews & { day: string }) | undefined;
+let newsReadAt = 0;
+// Another copy of the server may have sent today's report; its answer is in
+// the state file, read again at most this often.
+const NEWS_REREAD_MS = 10 * 60_000;
+// Release news older than this says nothing about now.
+const NEWS_MAX_AGE_DAYS = 30;
+
+/**
+ * What the receiver last said about releases, while usage stats are on; it
+ * answers only a report, so with them off there is none.
+ */
+export function releaseNews(now: Date = new Date()): ReleaseNews | undefined {
+  if (mode !== 'on') return undefined;
+  if (now.getTime() - newsReadAt > NEWS_REREAD_MS) {
+    newsReadAt = now.getTime();
+    const dir = usageDir();
+    const stored = dir === undefined ? undefined : readState(dir).release;
+    const parsed = stored === undefined ? undefined : parseReply(JSON.stringify(stored));
+    if (parsed && typeof stored?.day === 'string' && (!news || stored.day >= news.day)) {
+      news = { ...parsed, day: stored.day };
+    }
+  }
+  if (!news || daysBetween(news.day, utcDay(now)) > NEWS_MAX_AGE_DAYS) return undefined;
+  const { day: _day, ...current } = news;
+  return current;
+}
 
 /**
  * Turns the report on for this process when usage stats are on (or in log
@@ -613,7 +728,15 @@ export async function sendIfDue(
         deps.log(body);
         outcome = 'logged';
       } else {
-        outcome = sendOutcome(await deps.post(endpoint(), body));
+        const answer = await deps.post(endpoint(), body);
+        const status = typeof answer === 'number' ? answer : answer.status;
+        outcome = sendOutcome(status);
+        const reply = typeof answer === 'number' ? undefined : parseReply(answer.body);
+        if (outcome === 'sent' && reply) {
+          news = { ...reply, day };
+          newsReadAt = now.getTime();
+          state.release = news;
+        }
       }
       if (outcome === 'failed') {
         state.failures = (state.failures ?? 0) + 1;
@@ -671,6 +794,8 @@ export const __testing = {
     sentDay = undefined;
     retryAfter = 0;
     sending = false;
+    news = undefined;
+    newsReadAt = 0;
   },
   reset(): void {
     deps = { post: realPost, env: process.env, log: realLog };
@@ -679,6 +804,8 @@ export const __testing = {
     sentDay = undefined;
     retryAfter = 0;
     sending = false;
+    news = undefined;
+    newsReadAt = 0;
     binaries = undefined;
     binariesReady = new Promise<void>((resolve) => {
       binariesKnown = resolve;

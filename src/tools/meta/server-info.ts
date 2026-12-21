@@ -3,7 +3,9 @@
  * server instance so a connected LLM can answer "what version am I on"
  * without inspecting the initialize handshake directly.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { SERVER_NAME, SERVER_VERSION } from '../../constants.js';
@@ -16,7 +18,9 @@ import { ok } from '../../lib/errors.js';
 import { ConftestCli } from '../../lib/conftest-cli.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { RegalCli } from '../../lib/regal-cli.js';
+import { currentNotices } from '../../lib/notices.js';
 import { withToolEnvelope } from '../../lib/tool-helpers.js';
+import { releaseNews } from '../../lib/usage-report.js';
 import { usageLine, usageSwitch } from '../../lib/usage-stats.js';
 
 export interface McpServerInfoOutput {
@@ -38,6 +42,10 @@ export interface McpServerInfoOutput {
   allowedPathsNote?: string;
   /** Whether the daily usage report is sent, and how to change that. */
   usageStats: string;
+  /** The newest opa-mcp release, as the usage report's receiver last said; absent with usage stats off. */
+  latestVersion?: string;
+  /** Facts about this installation: an update, an outdated opa, a missing binary, file tools off. */
+  notices: string[];
 }
 
 export function registerMcpServerInfo(server: McpServer, config: Config): void {
@@ -50,8 +58,8 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
     {
       title: 'MCP server info',
       description:
-        "Return the name, version, and runtime details of this opa-mcp server instance. Use this when you need to confirm which version of opa-mcp is running, to verify that the OPA, Regal, and Conftest binaries are reachable, or to see which directories file tools may use (allowedPaths) and whether they come from OPA_MCP_ALLOWED_PATHS, the client's roots, or, for Codex, which shares no roots, the folder it started the server in (allowedPathsNote says why that folder is not used when it is not). It also says whether the anonymous daily usage report is on.",
-      inputSchema: {},
+        "Return the name, version, and runtime details of this opa-mcp server instance. Use this when you need to confirm which version of opa-mcp is running, to verify that the OPA, Regal, and Conftest binaries are reachable, or to see which directories file tools may use (allowedPaths) and whether they come from OPA_MCP_ALLOWED_PATHS, the client's roots, or, for Codex, which shares no roots, the folder it started the server in (allowedPathsNote says why that folder is not used when it is not). It also says whether the anonymous daily usage report is on, the newest release when known, and `notices`: facts about this installation such as an available update, an opa with published security advisories, a missing Regal or Conftest, or file tools that are off.",
+      inputSchema: z.strictObject({}),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -59,7 +67,7 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async (_input, { signal }) => {
+    async (_input, { mcpReq: { signal } }) => {
       return withToolEnvelope<McpServerInfoOutput>(config, async () => {
         const [opaVersion, regalVersion, conftestVersion] = await Promise.all([
           opa.version(signal).catch(() => null),
@@ -68,6 +76,7 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
         ]);
 
         const roots = allowedRoots(config);
+        const latest = releaseNews()?.latest;
         return ok<McpServerInfoOutput>({
           name: SERVER_NAME,
           version: SERVER_VERSION,
@@ -84,6 +93,8 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
               }
             : {}),
           usageStats: usageLine(usageSwitch()),
+          ...(latest === undefined ? {} : { latestVersion: latest }),
+          notices: currentNotices(config),
         });
       });
     },

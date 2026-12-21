@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -72,14 +72,14 @@ export function registerRegoEval(server: McpServer, config: Config): void {
       title: 'Evaluate Rego query',
       description:
         'Evaluate a Rego query against a policy and an input document using `opa eval`. Returns the standard `{result: [...]}` shape plus `defined`, which is false when the query produced no value (undefined is not `false`), and `printed`, the lines the policy wrote with `print()`. The bread-and-butter authoring tool. The policy is optional, so a query alone tries out a built-in or an expression. Pass `inputs` to evaluate one query against many input documents in one call, and `v0Compatible` for a policy still written in pre-1.0 Rego.',
-      inputSchema: RegoEvalInput,
+      inputSchema: z.strictObject(RegoEvalInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async ({ inputs, ...args }, { signal }) => {
+    async ({ inputs, ...args }, { mcpReq: { signal } }) => {
       if (inputs !== undefined) {
         return withToolEnvelope<RegoEvalBatchOutput>(config, () =>
           runEvalBatch(opa, config, args, inputs, signal),
@@ -95,14 +95,14 @@ export function registerRegoEval(server: McpServer, config: Config): void {
       title: 'Evaluate Rego with execution trace',
       description:
         "Evaluate with `--explain=full` and return OPA's raw trace events (with their AST nodes) alongside the result. For a readable trace use `rego_explain_decision`, which renders the same events as lines. Raw events are large: over the response cap the bound-variable values are dropped first, then trailing events (`explanationTruncated`), and the result is kept.",
-      inputSchema: SharedEvalInput,
+      inputSchema: z.strictObject(SharedEvalInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async (args, { signal }) => {
+    async (args, { mcpReq: { signal } }) => {
       return withToolEnvelope<ExplainOutput>(
         config,
         () => runEval(opa, config, args, { explain: 'full' }, signal),
@@ -117,14 +117,14 @@ export function registerRegoEval(server: McpServer, config: Config): void {
       title: 'Evaluate Rego with profiling',
       description:
         'Evaluate with `--profile` and return per-rule timing and evaluation counts. Use this to find hot rules in slow policies.',
-      inputSchema: SharedEvalInput,
+      inputSchema: z.strictObject(SharedEvalInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async (args, { signal }) => {
+    async (args, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoEvalOutput>(config, () =>
         runEval(opa, config, args, { profile: true, metrics: true }, signal),
       );
@@ -137,14 +137,14 @@ export function registerRegoEval(server: McpServer, config: Config): void {
       title: 'Evaluate Rego with coverage',
       description:
         "Evaluate with `--coverage` and return per-line coverage data. Useful for verifying that tests actually exercise the rules they're meant to.",
-      inputSchema: SharedEvalInput,
+      inputSchema: z.strictObject(SharedEvalInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async (args, { signal }) => {
+    async (args, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoEvalOutput>(config, () =>
         runEval(opa, config, args, { coverage: true }, signal),
       );

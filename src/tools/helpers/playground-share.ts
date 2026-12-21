@@ -11,7 +11,7 @@
  * Requires a GitHub personal access token with the `gist` scope, supplied via
  * the GITHUB_TOKEN environment variable.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
 import type { Config } from '../../config.js';
@@ -103,7 +103,7 @@ export function registerRegoPlaygroundShare(server: McpServer, _config: Config):
         'Each call creates a new Gist -- use the returned id to reference it later. ' +
         'Requires GITHUB_TOKEN in the environment (GitHub personal access token with the ' +
         '"gist" scope); returns GITHUB_TOKEN_MISSING with setup instructions if unset.',
-      inputSchema: RegoPlaygroundShareInput,
+      inputSchema: z.strictObject(RegoPlaygroundShareInput),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -111,7 +111,7 @@ export function registerRegoPlaygroundShare(server: McpServer, _config: Config):
         openWorldHint: true,
       },
     },
-    async ({ policy, query, input, data, description, public: listed }, { signal }) => {
+    async ({ policy, query, input, data, description, public: listed }, { mcpReq: { signal } }) => {
       return withToolEnvelope(_config, async () => {
         // ── Token check ────────────────────────────────────────────────────
         // Blank, or an app's placeholder for a token nobody saved, is no token.

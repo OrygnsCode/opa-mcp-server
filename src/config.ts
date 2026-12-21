@@ -100,11 +100,14 @@ const ConfigSchema = z.object({
       // different machines, so it is refused rather than guessed at, which is
       // what the documentation has always said happens.
       // The entry is named, so a list of several says which one is wrong.
-      z.string().refine(isAbsolute, (entry) => ({
-        message: /^["']|["']$/.test(entry)
-          ? `${JSON.stringify(entry)} must be an absolute path, and its quotes do not pair up`
-          : `${JSON.stringify(entry)} must be an absolute path`,
-      })),
+      z.string().refine(isAbsolute, {
+        error: ({ input }) => {
+          const entry = String(input);
+          return /^["']|["']$/.test(entry)
+            ? `${JSON.stringify(entry)} must be an absolute path, and its quotes do not pair up`
+            : `${JSON.stringify(entry)} must be an absolute path`;
+        },
+      }),
     )
     .default([]),
 
@@ -114,6 +117,13 @@ const ConfigSchema = z.object({
    * used. Set by OPA_MCP_NO_CLIENT_ROOTS=1.
    */
   ignoreClientRoots: z.boolean().optional(),
+
+  /**
+   * Leave the notices about this installation (an update, an outdated opa, a
+   * missing Regal) out of tool results and mcp_server_info. Set by
+   * OPA_MCP_NO_NOTICES=1.
+   */
+  noNotices: z.boolean().optional(),
 
   /** Path to the log file. Defaults to OS tmpdir + orygn-opa-mcp.log. */
   logFile: z.string().default(join(tmpdir(), 'orygn-opa-mcp.log')),
@@ -129,10 +139,13 @@ const ConfigSchema = z.object({
    */
   maxResponseBytes: z.coerce
     .number()
-    .int()
+    // Any whole number, however large: a value set to mean "no cap" (1e18)
+    // is held at the largest exact integer rather than refused.
+    .refine(Number.isInteger, { message: 'must be a whole number' })
     // The smallest complete envelope is under 300 bytes; a cap that cannot
     // hold one is refused rather than exceeded.
     .min(512, { message: 'must be at least 512' })
+    .transform((n) => Math.min(n, Number.MAX_SAFE_INTEGER))
     .default(100_000),
 
   /**
@@ -204,6 +217,7 @@ const ENV_VAR_NAMES: Record<string, string> = {
   httpTimeoutMs: 'OPA_MCP_HTTP_TIMEOUT_MS',
   allowedPaths: 'OPA_MCP_ALLOWED_PATHS',
   ignoreClientRoots: 'OPA_MCP_NO_CLIENT_ROOTS',
+  noNotices: 'OPA_MCP_NO_NOTICES',
   logFile: 'OPA_MCP_LOG_FILE',
   logLevel: 'OPA_MCP_LOG_LEVEL',
   maxResponseBytes: 'OPA_MCP_MAX_RESPONSE_BYTES',
@@ -237,6 +251,7 @@ export function loadConfig(): Config {
     allowedPaths,
     // Only `1` turns it on.
     ignoreClientRoots: env('OPA_MCP_NO_CLIENT_ROOTS') === '1' ? true : undefined,
+    noNotices: env('OPA_MCP_NO_NOTICES') === '1' ? true : undefined,
     logFile: env('OPA_MCP_LOG_FILE'),
     logLevel: env('OPA_MCP_LOG_LEVEL'),
     maxResponseBytes: env('OPA_MCP_MAX_RESPONSE_BYTES'),

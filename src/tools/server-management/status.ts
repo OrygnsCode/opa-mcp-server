@@ -3,7 +3,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaClient, OpaHttpError } from '../../lib/opa-client.js';
@@ -97,10 +97,10 @@ export function registerStatusTools(server: McpServer, config: Config): void {
       title: 'OPA health check',
       description:
         "Hit the OPA `/health` endpoint. A server that answers reports `{ healthy: true }` on 200 and `{ healthy: false }` with OPA's own reason otherwise, so an unactivated bundle is a health result rather than a tool error. `OPA_UNREACHABLE` means the server could not be reached at all. Supports `bundles` and `plugins` query flags to require those subsystems to also be healthy.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         bundles: z.boolean().optional().describe('Require bundle plugin to be healthy as well.'),
         plugins: z.boolean().optional().describe('Require all plugins to be healthy.'),
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -108,7 +108,7 @@ export function registerStatusTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ bundles, plugins }, { signal }) => {
+    async ({ bundles, plugins }, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ healthy: boolean; reason?: string }>(config, async () => {
         try {
           const query: Record<string, boolean> = {};
@@ -149,7 +149,7 @@ export function registerStatusTools(server: McpServer, config: Config): void {
         'decision-log settings, and plugin configuration as OPA reported them at startup. ' +
         'Service header values are redacted, since OPA returns them verbatim and a header is ' +
         'the ordinary place to put an API key.',
-      inputSchema: {},
+      inputSchema: z.strictObject({}),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -157,7 +157,7 @@ export function registerStatusTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async (_input, { signal }) => {
+    async (_input, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ status: unknown }>(config, async () => {
         try {
           const data = await opa.request<{ result?: unknown }>({
@@ -179,7 +179,7 @@ export function registerStatusTools(server: McpServer, config: Config): void {
       title: 'OPA configuration',
       description:
         'Return the running OPA server configuration from `GET /v1/config`. OPA drops the `credentials` block but returns `services.*.headers` verbatim, which is the ordinary place to put an API key or a bearer token, so those values are redacted here and the header names kept.',
-      inputSchema: {},
+      inputSchema: z.strictObject({}),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -187,7 +187,7 @@ export function registerStatusTools(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async (_input, { signal }) => {
+    async (_input, { mcpReq: { signal } }) => {
       return withToolEnvelope<{ config: unknown }>(config, async () => {
         try {
           const data = await opa.request<{ result: unknown }>({

@@ -22,13 +22,13 @@ import { dirname, join, parse, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ListRootsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport, ProtocolError } from '@modelcontextprotocol/client';
+import { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../../src/config.js';
 import {
+  allowedRoots,
+  attachClientRoots,
   checkLaunchDir,
   wslRefusal,
   ROOTS_REQUEST_TIMEOUT_MS,
@@ -36,6 +36,7 @@ import {
   ROOTS_WAIT_MS,
   rootsToPaths,
 } from '../../../src/lib/client-roots.js';
+import { fileToolsOff } from '../../../src/lib/tool-helpers.js';
 import { buildServer } from '../../../src/server.js';
 import type { ToolEnvelope } from '../../../src/types.js';
 
@@ -103,7 +104,7 @@ async function connect(config: Config, answer?: RootsAnswer, name = 'roots-test'
     answer === undefined ? {} : { capabilities: { roots: { listChanged: true } } },
   );
   const handler = vi.fn(answer ?? (() => ({ roots: [] })));
-  if (answer !== undefined) client.setRequestHandler(ListRootsRequestSchema, handler);
+  if (answer !== undefined) client.setRequestHandler('roots/list', handler);
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   return { client, handler, server, clientTransport, close: () => client.close() };
@@ -234,6 +235,44 @@ describe('client roots with OPA_MCP_ALLOWED_PATHS unset', () => {
     },
   );
 
+  it('says the roots are not known yet while an answer is awaited, so file tools are not off', async () => {
+    const config = { ...baseConfig };
+    const server = new McpServer({ name: 'roots-pending', version: '0' });
+    attachClientRoots(server, config);
+    let roots = [{ uri: uri(dirA) }];
+    const client = new Client(
+      { name: 'roots-test', version: '0' },
+      { capabilities: { roots: { listChanged: true } } },
+    );
+    client.setRequestHandler('roots/list', async () => {
+      const answer = { roots };
+      await sleep(200);
+      return answer;
+    });
+    const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    await sleep(20);
+    // The first answer is on its way.
+    expect(allowedRoots(config)).toMatchObject({ paths: [], pending: true });
+    expect(fileToolsOff(config)).toBeUndefined();
+    await sleep(300);
+    expect(allowedRoots(config).pending).toBeUndefined();
+    expect(allowedRoots(config).paths).toHaveLength(1);
+
+    // A change the client has not answered for yet.
+    roots = [];
+    await client.sendRootsListChanged();
+    await sleep(20);
+    expect(allowedRoots(config).pending).toBe(true);
+    expect(fileToolsOff(config)).toBeUndefined();
+    await sleep(300);
+    // Answered with no folders: now file tools are off, and say why.
+    expect(allowedRoots(config).pending).toBeUndefined();
+    expect(fileToolsOff(config)?.message).toMatch(/^File-based tools are disabled/);
+    await client.close();
+  });
+
   it('waits for a slow first answer instead of refusing the first tool call', async () => {
     const { client, close } = await connect(baseConfig, async () => {
       await new Promise((r) => setTimeout(r, 300));
@@ -327,7 +366,7 @@ describe('client roots with OPA_MCP_ALLOWED_PATHS unset', () => {
   it('asks again on a later call once a failure is old enough', async () => {
     let fail = true;
     const { client, handler, close } = await connect(baseConfig, () => {
-      if (fail) throw new McpError(-32603, 'not ready');
+      if (fail) throw new ProtocolError(-32603, 'not ready');
       return { roots: [{ uri: uri(dirA) }] };
     });
     expect(await access(client, dirA)).toBe('PATH_NOT_ALLOWED');
@@ -379,7 +418,7 @@ describe('client roots with OPA_MCP_ALLOWED_PATHS unset', () => {
   it('disables file tools when a refresh fails, rather than keeping the old list', async () => {
     let fail = false;
     const { client, close } = await connect(baseConfig, () => {
-      if (fail) throw new McpError(-32603, 'workspace unavailable');
+      if (fail) throw new ProtocolError(-32603, 'workspace unavailable');
       return { roots: [{ uri: uri(dirA) }] };
     });
     expect(await access(client, dirA)).toBe('PATH_NOT_FOUND');

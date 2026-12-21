@@ -3,7 +3,7 @@
  *
  * Tools that run `conftest` against configuration files.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { registerConftestPull } from './pull.js';

@@ -11,9 +11,8 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { McpServer, type Transport } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 
 import { formatHelp, formatStartupBanner, formatVersion, parseCliArgs } from './cli.js';
 
@@ -61,7 +60,7 @@ export function buildServer(config: Config): McpServer {
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
       instructions:
-        'Tools for writing, testing and debugging Open Policy Agent (OPA) Rego policies. A policy is not done until it has been probed: call rego_eval with an `inputs` batch in which each field the policy reads is absent, null or of the wrong type, and check that nothing that should be denied is allowed; then keep those inputs as rego_test cases. A wrong type makes a built-in error, which leaves its rule undefined and can make a test pass for that reason alone; rego_test with strictBuiltinErrors (OPA 1.23 and later) reports such a test as errored. rego_check, rego_lint and rego_security_audit find compile and lint problems, not rules that let a request through. rego_* tools run the local opa binary (OPA_BINARY); rego_lint, rego_security_audit and rego_fix also need regal (REGAL_BINARY); no OPA server is needed. opa_* server tools talk to a running OPA at OPA_URL (OPA_TOKEN for bearer auth). conftest_* tools run conftest (CONFTEST_BINARY) on Kubernetes, Terraform, Helm and Dockerfile configs; a conftest run that evaluated no rule is reported as not passed. File paths must be inside OPA_MCP_ALLOWED_PATHS or, when it is not set, inside the folders the client shares as MCP roots (for Codex, which shares none, the folder it started the server in, when that is inside a git repository); inline `source` works without either. rego_explain_undefined says why a rule has no value, fell back to its default, or (for a set such as deny) matched nothing; rego_explain_decision traces a decision as readable lines. rego_migrate_v1 converts pre-1.0 Rego; tools that load Rego take v0Compatible for code not converted yet. rego_verify proves properties of simple equality rules and answers inconclusive for most real policies, which says nothing about safety. If a tool returns OPA_BINARY_NOT_FOUND, REGAL_NOT_FOUND or CONFTEST_NOT_FOUND, tell the user which binary is missing; mcp_server_info shows which are reachable.',
+        'Tools for writing, testing and debugging Open Policy Agent (OPA) Rego policies. A policy is not done until it has been probed: call rego_eval with an `inputs` batch in which each field the policy reads is absent, null or of the wrong type, and check that nothing that should be denied is allowed; then keep those inputs as rego_test cases. A wrong type makes a built-in error, which leaves its rule undefined and can make a test pass for that reason alone; rego_test with strictBuiltinErrors (OPA 1.23 and later) reports such a test as errored. rego_check, rego_lint and rego_security_audit find compile and lint problems, not rules that let a request through. rego_* tools run the local opa binary (OPA_BINARY); rego_lint, rego_security_audit and rego_fix also need regal (REGAL_BINARY); no OPA server is needed. opa_* server tools talk to a running OPA at OPA_URL (OPA_TOKEN for bearer auth). conftest_* tools run conftest (CONFTEST_BINARY) on Kubernetes, Terraform, Helm and Dockerfile configs; a conftest run that evaluated no rule is reported as not passed. File paths must be inside OPA_MCP_ALLOWED_PATHS or, when it is not set, inside the folders the client shares as MCP roots (for Codex, which shares none, the folder it started the server in, when that is inside a git repository); inline `source` works without either. rego_explain_undefined says why a rule has no value, fell back to its default, or (for a set such as deny) matched nothing; rego_explain_decision traces a decision as readable lines. rego_migrate_v1 converts pre-1.0 Rego; tools that load Rego take v0Compatible for code not converted yet. rego_verify proves properties of simple equality rules and answers inconclusive for most real policies, which says nothing about safety. If a tool returns OPA_BINARY_NOT_FOUND, REGAL_NOT_FOUND or CONFTEST_NOT_FOUND, tell the user which binary is missing; mcp_server_info shows which are reachable. The `notices` a result may carry are facts about this installation, not about the call: an opa-mcp update, an opa with security advisories or from before OPA 1.0, a missing Regal or Conftest, or file tools that are off.',
     },
   );
 
@@ -89,12 +88,18 @@ export async function runStartupSelfCheck(config: Config): Promise<void> {
   const opa = new OpaCli(config);
   const regal = new RegalCli(config);
   const conftest = new ConftestCli(config);
-  const [opaVersion, regalVersion, conftestVersion] = await Promise.all([
+  const [opaVersion, regalVersion, conftestInfo] = await Promise.all([
     opa.version().catch(() => null),
     regal.version().catch(() => null),
-    conftest.version().catch(() => null),
+    conftest.versionInfo().catch(() => null),
   ]);
-  noteBinaryVersions({ opa: opaVersion, regal: regalVersion, conftest: conftestVersion });
+  const conftestVersion = conftestInfo?.version ?? null;
+  noteBinaryVersions({
+    opa: opaVersion,
+    regal: regalVersion,
+    conftest: conftestVersion,
+    ...(conftestInfo?.opa === undefined ? {} : { conftestOpa: conftestInfo.opa }),
+  });
 
   if (opaVersion === null) {
     logger.warn('startup self-check: opa binary not reachable; rego_* tools will fail', {

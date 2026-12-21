@@ -123,6 +123,25 @@ export function bundledOpaPath(
   return file;
 }
 
+/**
+ * The OPA version the bundled binary was built from, as its platform package
+ * records it (`opaVersion`), or `undefined` when no platform package is
+ * installed for this platform or it records none.
+ */
+export function bundledOpaVersion(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): string | undefined {
+  const pkg = platformPackageName(platform, arch);
+  if (!pkg) return undefined;
+  try {
+    const manifest = nodeRequire(`${pkg}/package.json`) as { opaVersion?: unknown };
+    return typeof manifest.opaVersion === 'string' ? manifest.opaVersion : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Injectable probes for {@link resolveOpaBinary}, for deterministic tests. */
 export interface ResolveBinaryDeps {
   onPath?: (bin: string) => boolean;

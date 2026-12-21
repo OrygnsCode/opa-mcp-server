@@ -4,7 +4,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -87,7 +87,7 @@ export function registerRegoDescribePolicy(server: McpServer, config: Config): v
       title: 'Describe Rego policy',
       description:
         'Parse a Rego policy and return a structured summary: package, imports, and rules. Each rule reports clauseCount (how many definitions share the name), isDefault (true if any clause is a default), hasArgs, bodyLength (total body expressions across all clauses), and inline annotations. Useful as the first step in any "what does this policy do" workflow.',
-      inputSchema: RegoDescribePolicyInput,
+      inputSchema: z.strictObject(RegoDescribePolicyInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -95,7 +95,7 @@ export function registerRegoDescribePolicy(server: McpServer, config: Config): v
         openWorldHint: false,
       },
     },
-    async ({ source, v0Compatible }, { signal }) => {
+    async ({ source, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoDescribePolicyOutput>(config, async () => {
         const result = await opa.parse({ source, v0Compatible }, signal);
         const subprocessFailure = mapSubprocessFailure(result, 'opa');

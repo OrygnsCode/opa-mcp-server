@@ -9,7 +9,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -138,14 +138,14 @@ export function registerRegoCoverageGaps(server: McpServer, config: Config): voi
       title: 'Rego test coverage gaps',
       description:
         'Run opa test --coverage and return a per-file breakdown of uncovered line ranges. Identifies which rules or branches are not yet exercised by tests. Files are sorted by coverage ascending so the worst-covered files appear first. Use threshold to limit the report to files below a target coverage percentage.',
-      inputSchema: RegoCoverageGapsInput,
+      inputSchema: z.strictObject(RegoCoverageGapsInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async ({ paths, threshold, runPattern, v0Compatible }, { signal }) => {
+    async ({ paths, threshold, runPattern, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoCoverageGapsOutput>(config, async () => {
         const validation = validatePaths(paths, config, { mustExist: true });
         if (!validation.ok) return validation.error;

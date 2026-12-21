@@ -23,7 +23,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { allowedRoots } from '../../lib/client-roots.js';
@@ -107,7 +107,7 @@ export function registerConftestPull(server: McpServer, config: Config): void {
         '`conftest_test`. Only pull from registries or repositories you own or explicitly ' +
         'trust -- malicious policy code can use OPA built-ins (http.send, opa.runtime) to ' +
         'exfiltrate data or make outbound network requests when the tests run.',
-      inputSchema: ConftestPullInput,
+      inputSchema: z.strictObject(ConftestPullInput),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -115,7 +115,7 @@ export function registerConftestPull(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async (input, { signal }) => {
+    async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<ConftestPullOutput>(config, async () => {
         // ── Source ───────────────────────────────────────────────────────
         // Refused before anything is touched: a source that reads this

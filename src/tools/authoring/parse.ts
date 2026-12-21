@@ -7,7 +7,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -38,7 +38,7 @@ export function registerRegoParseAst(server: McpServer, config: Config): void {
       title: 'Parse Rego to AST',
       description:
         'Parse Rego source to a JSON AST using `opa parse`. Returns the AST as a tree of nodes (package, imports, rules, expressions, terms). Use this when you need to introspect policy structure programmatically.',
-      inputSchema: RegoParseAstInput,
+      inputSchema: z.strictObject(RegoParseAstInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -46,7 +46,7 @@ export function registerRegoParseAst(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async ({ source, v0Compatible }, { signal }) => {
+    async ({ source, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoParseAstOutput>(config, async () => {
         const result = await opa.parse({ source, v0Compatible }, signal);
 

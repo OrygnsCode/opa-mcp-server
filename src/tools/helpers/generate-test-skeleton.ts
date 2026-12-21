@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -391,7 +391,7 @@ export function registerRegoGenerateTestSkeleton(server: McpServer, config: Conf
       title: 'Generate Rego test skeleton',
       description:
         'Generate a `*_test.rego` skeleton from a policy. Parses the AST, finds each non-test rule, and emits one stub test per rule. Existing `test_*` and `todo_test_*` rules are skipped automatically -- only production rules get stubs. Every stub is a `todo_test_` rule, which `opa test` reports as skipped (and exits non-zero for) until a realistic input and the expected value are filled in and it is renamed `test_`: a placeholder input against a placeholder expectation would otherwise pass while testing nothing. The AST is walked to infer which `input.*` fields the policy accesses; the inferred shape is used as the placeholder `with input as {...}` in each stub (a long one is written once, as `todo_input`), so the developer only needs to fill in realistic values rather than guess the structure. A rule written with a ref head is tested by the document it builds: `users[name].role := ...` gets a stub for `users`. With `tableStyle: true`, each stub uses an `every tc in cases { ... }` loop so you can add multiple input/expected pairs without duplicating assertion code. The `inferredInputShape` field in the response shows the detected shape for reference.',
-      inputSchema: RegoGenerateTestSkeletonInput,
+      inputSchema: z.strictObject(RegoGenerateTestSkeletonInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -399,7 +399,7 @@ export function registerRegoGenerateTestSkeleton(server: McpServer, config: Conf
         openWorldHint: false,
       },
     },
-    async ({ source, tableStyle, v0Compatible }, { signal }) => {
+    async ({ source, tableStyle, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoGenerateTestSkeletonOutput>(config, async () => {
         const result = await opa.parse({ source, v0Compatible }, signal);
         const subprocessFailure = mapSubprocessFailure(result, 'opa');

@@ -5,7 +5,7 @@
 import { realpath, rm, stat } from 'node:fs/promises';
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { loadedBundleType } from '../../lib/bundle-archive.js';
@@ -31,7 +31,7 @@ const OpaBundleBuildInput = {
     .min(1)
     .describe('Output bundle path (typically `*.tar.gz`). Must be in an allowed root.'),
   optimize: z
-    .union([z.literal(0), z.literal(1), z.literal(2)])
+    .literal([0, 1, 2])
     .optional()
     .describe('Optimization level (0 = none, 2 = aggressive).'),
   revision: z.string().optional().describe('Bundle revision string written to the manifest.'),
@@ -110,7 +110,7 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
         'Build a deployable bundle from policy / data paths using `opa build`. Output is a `.tar.gz` archive with optional inline signing. Supports optimization, custom revision strings, and the WASM target. ' +
         'The paths go to opa relative to the folder that holds them all, so modules are named by their place under it, not by absolute path. ' +
         'OPA 1.23 and later root a bundle directory at the folder holding its `.manifest`, even a nested one, and leave out the files above it; what opa warns about comes back in `warnings`.',
-      inputSchema: OpaBundleBuildInput,
+      inputSchema: z.strictObject(OpaBundleBuildInput),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -118,7 +118,7 @@ export function registerOpaBundleBuild(server: McpServer, config: Config): void 
         openWorldHint: false,
       },
     },
-    async (input, { signal }) => {
+    async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<OpaBundleBuildOutput>(config, async () => {
         if (input.v0Compatible && input.v1Compatible) {
           return err(

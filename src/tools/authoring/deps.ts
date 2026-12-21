@@ -8,7 +8,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -48,7 +48,7 @@ export function registerRegoDeps(server: McpServer, config: Config): void {
       title: 'Rego dependency analysis',
       description:
         'Static dependency analysis for a Rego reference. Given a target ref like "data.example.allow", returns the base document references (input/data leaves) and virtual document references (rules) it depends on, transitively.',
-      inputSchema: RegoDepsInput,
+      inputSchema: z.strictObject(RegoDepsInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -56,7 +56,7 @@ export function registerRegoDeps(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async ({ paths, ref }, { signal }) => {
+    async ({ paths, ref }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoDepsOutput>(config, async () => {
         const validation = validatePaths(paths, config, { mustExist: true });
         if (!validation.ok) return validation.error;

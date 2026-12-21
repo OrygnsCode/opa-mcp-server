@@ -331,6 +331,7 @@ variable is optional; defaults are sensible for a local OPA on
 | `OPA_MCP_HTTP_TIMEOUT_MS`      | `15000`                      | Timeout for each request to the OPA REST API, from the connection attempt to the last byte of the response; reported as `TIMEOUT`.                                                                                                                                                                                                    |
 | `OPA_MCP_TELEMETRY`            | `on`                         | `off` turns off the anonymous daily usage report: tool names, error codes and versions, never policies, inputs or paths. `log` writes it to the log instead of sending it. `DO_NOT_TRACK=1` also turns it off. [What it holds](docs/privacy.md).                                                                                      |
 | `OPA_MCP_NO_CLIENT_ROOTS`      | _(unset)_                    | Set to `1` to ignore the client's MCP roots, so file tools stay off unless `OPA_MCP_ALLOWED_PATHS` is set.                                                                                                                                                                                                                            |
+| `OPA_MCP_NO_NOTICES`           | _(unset)_                    | Set to `1` to leave [notices](#tool-reference) about the installation (an update, an outdated `opa`, a missing Regal) out of tool results and `mcp_server_info`.                                                                                                                                                                      |
 | `OPA_MCP_MAX_SUBPROCESS_BYTES` | `33554432` (32 MiB)          | Maximum bytes captured from a subprocess's stdout and stderr, counted separately. On overflow the stream is clamped, the child is stopped, and the tool returns `OUTPUT_TOO_LARGE`. Distinct from `OPA_MCP_MAX_RESPONSE_BYTES`, which trims the reply after the output is already in memory.                                          |
 | `OPA_MCP_PASSTHROUGH_ENV`      | _(unset)_                    | Comma-separated variable names to pass through to `opa`, `regal` and `conftest`. Everything else is withheld. **Anything named here is readable by any policy the server evaluates**, via `opa.runtime().env`, so use it only for values that are safe in that position.                                                              |
 | `OPA_MCP_BLOCK_ENV`            | _(unset)_                    | Comma-separated variable names to withhold from `opa`, `regal` and `conftest` even when they are on the built-in allow-list. Applied last, so it also overrides `OPA_MCP_PASSTHROUGH_ENV`. Use it to drop the proxy variables, which can carry credentials, at the cost of proxy support.                                             |
@@ -346,9 +347,20 @@ each tool call with a structured error.
 Every tool returns a JSON envelope:
 
 ```json
-{ "ok": true, "data": { ... }, "warnings": [ ... ] }
+{ "ok": true, "data": { ... }, "warnings": [ ... ], "notices": [ ... ] }
 { "ok": false, "error": { "code": "INVALID_REGO", "message": "...", "hint": "...", "details": { ... } } }
 ```
+
+`notices` are facts about the installation, not the call: a newer opa-mcp
+(daily when it fixes a security advisory this version is affected by,
+otherwise weekly), an `opa` with OPA security advisories published by the
+time this version was released, or from before OPA 1.0 (daily), a missing
+Regal or Conftest, a conftest that carries an OPA from before 1.0, or file
+tools that are off without `OPA_MCP_NO_CLIENT_ROOTS` asking for it (weekly). Each rides along
+with one result in that period, and again when what it says changes;
+`mcp_server_info` lists the current ones. News of a release comes back from
+the [usage report](docs/privacy.md), so with usage stats off there is none.
+`OPA_MCP_NO_NOTICES=1` turns notices off.
 
 Stable error codes: `INVALID_INPUT`, `INVALID_REGO`, `INVALID_BUNDLE`,
 `EVAL_ERROR`, `OPA_BINARY_NOT_FOUND`, `REGAL_NOT_FOUND`,
@@ -687,7 +699,9 @@ Four things worth knowing if you're going to operate this:
    sees a stable error vocabulary, not a stack trace. An argument that fails
    the tool's input schema never reaches the handler: the MCP layer rejects
    it and returns a tool result with `isError: true` whose text begins
-   `MCP error -32602: Input validation error:`, rather than the envelope.
+   `Input validation error:` and names each field at fault, rather than the
+   envelope. An unknown tool name gets a JSON-RPC error (-32602) instead of
+   a result.
    Decoding subprocess output happens inside an async callback, where a throw
    would bypass those handlers entirely, so that path is bounded by bytes
    rather than left to a `try`/`catch` that could not see it.

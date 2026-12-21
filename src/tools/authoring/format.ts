@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -80,7 +80,7 @@ export function registerRegoFormat(server: McpServer, config: Config): void {
       description:
         'Format Rego source code using `opa fmt`. Returns the formatted source and a `changed` flag indicating whether the input was already canonical. ' +
         'When the source uses string interpolation ($"..." or $`...` syntax) and OPA v1.12.0 or v1.12.1 is detected, the tool warns about or blocks formatting due to a known OPA bug that corrupts \\{ escape sequences (fixed in OPA v1.12.2).',
-      inputSchema: RegoFormatInput,
+      inputSchema: z.strictObject(RegoFormatInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -88,7 +88,7 @@ export function registerRegoFormat(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async ({ source, v0Compatible }, { signal }) => {
+    async ({ source, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope(config, async () => {
         const warnings: string[] = [];
 

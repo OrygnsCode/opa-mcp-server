@@ -15,7 +15,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { ConftestCli } from '../../lib/conftest-cli.js';
@@ -66,7 +66,7 @@ export function registerConftestPush(server: McpServer, config: Config): void {
         'environment (docker login, ORAS keychain, etc.) -- this tool never handles credentials. ' +
         'The `policy` directory must be inside OPA_MCP_ALLOWED_PATHS, or a folder the client shares when that is unset. ' +
         'Requires `conftest` on PATH or `CONFTEST_BINARY` set.',
-      inputSchema: ConftestPushInput,
+      inputSchema: z.strictObject(ConftestPushInput),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -74,7 +74,7 @@ export function registerConftestPush(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async (input, { signal }) => {
+    async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<ConftestPushOutput>(config, async () => {
         // ── Path validation ──────────────────────────────────────────────
         // An omitted path means the conftest default, resolved against the

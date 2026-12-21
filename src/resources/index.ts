@@ -6,7 +6,7 @@
  * - opa://patterns      -- pattern library: RBAC, ABAC, K8s admission,
  *                         IaC gates, API authz, rate limiting, agent tool calls.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../config.js';
 import { OpaCli } from '../lib/opa-cli.js';

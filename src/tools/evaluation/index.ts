@@ -5,7 +5,7 @@
  * with optional trace/profile/coverage output. They wrap `opa eval`,
  * `opa exec`, `opa test`, and `opa bench`.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { registerRegoBench } from './bench.js';

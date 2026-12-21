@@ -13,7 +13,7 @@ import { stat } from 'node:fs/promises';
 import { basename, relative } from 'node:path';
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -119,7 +119,7 @@ export function registerRegoInferInputSchema(server: McpServer, config: Config):
       title: 'Infer input schema',
       description:
         'Statically analyse one or more Rego policies and return a JSON Schema (draft-07) object describing every input.* field the policies read. It follows the ways a policy reads input: loop variables (`some c in input.containers` then `c.image`), rules whose value is an input path (`pod_spec := input.request.object.spec`), function parameters (`trusted(c)`) and `object.get` keys. A key the policy computes is left open, and a scalar type is set only where a comparison with a literal, an `is_*` check or a string built-in shows it. Uses opa parse -- no running OPA server required. A starting point for test inputs and for a schema to give rego_check_schema; review it first, since types the policy never shows are left out. Accepts inline source, individual files, or directories (walked recursively for *.rego files).',
-      inputSchema: RegoInferInputSchemaInput,
+      inputSchema: z.strictObject(RegoInferInputSchemaInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -127,7 +127,7 @@ export function registerRegoInferInputSchema(server: McpServer, config: Config):
         openWorldHint: false,
       },
     },
-    async ({ source, paths, v0Compatible }, { signal }) => {
+    async ({ source, paths, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoInferInputSchemaOutput>(config, async () => {
         if (source === undefined && (!paths || paths.length === 0)) {
           return err(

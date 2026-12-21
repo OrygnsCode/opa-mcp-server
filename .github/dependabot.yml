@@ -8,6 +8,16 @@ updates:
       timezone: 'America/Chicago'
     open-pull-requests-limit: 10
     groups:
+      # The server package ships and the client package runs the tests; each pins
+      # @modelcontextprotocol/core exactly, so one bumped without the other puts
+      # two copies of it in the tree. Listed first: a dependency joins the first
+      # group it matches.
+      mcp-sdk:
+        patterns:
+          - '@modelcontextprotocol/*'
+        update-types:
+          - minor
+          - patch
       # Majors are deliberately excluded from the grouped PRs. A single breaking
       # major (e.g. a compiler bump) otherwise fails the whole group and blocks
       # the routine minor/patch updates riding along with it.
@@ -28,11 +38,9 @@ updates:
       - dependency-name: 'typescript'
         update-types:
           - version-update:semver-major
-      # zod 4 drops `additionalProperties: false` from 48 of our 52 published tool
-      # schemas and turns enums into anyOf/const, so the schemas MCP clients read
-      # get looser and harder for a model to follow. Tests and tsc pass either way,
-      # which is what makes it easy to miss. Revisit if the SDK's zod 4 conversion
-      # starts emitting the same JSON Schema as its zod 3 path.
+      # The MCP SDK depends on zod ^4 and turns our schemas into the JSON Schema
+      # clients read. A zod major the SDK has not moved to installs a second copy
+      # next to its own, so zod moves when the SDK does.
       - dependency-name: 'zod'
         update-types:
           - version-update:semver-major

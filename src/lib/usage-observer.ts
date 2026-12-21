@@ -10,8 +10,9 @@
 import type {
   Transport,
   TransportSendOptions,
-} from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { JSONRPCMessage, MessageExtraInfo } from '@modelcontextprotocol/sdk/types.js';
+  JSONRPCMessage,
+  MessageExtraInfo,
+} from '@modelcontextprotocol/server';
 
 import { noteClient, noteToolCall, takeCrashSite } from './usage-stats.js';
 
@@ -59,11 +60,25 @@ export function outcomeOf(result: Message['result'], site?: string): Outcome {
   if (/Input validation error|Invalid arguments for tool/i.test(text)) {
     return { code: 'INVALID_ARGUMENTS' };
   }
-  if (/^(?:MCP error -?\d+: )?Tool \S+ (?:not found|disabled)/i.test(text)) {
+  if (UNKNOWN_TOOL_RE.test(text)) {
     return { code: 'UNKNOWN_TOOL' };
   }
   return { code: 'UNRECOGNIZED' };
 }
+
+/**
+ * How a call ended that got a JSON-RPC error instead of a result. The SDK
+ * answers a tool name it does not know this way, with invalid params.
+ */
+export function errorOutcome(error: unknown): Outcome {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  if (code === -32602 && typeof message === 'string' && UNKNOWN_TOOL_RE.test(message)) {
+    return { code: 'UNKNOWN_TOOL' };
+  }
+  return { code: 'PROTOCOL_ERROR' };
+}
+
+const UNKNOWN_TOOL_RE = /^(?:MCP error -?\d+: )?Tool \S+ (?:not found|disabled)/i;
 
 function firstText(result: Record<string, unknown>): string {
   const content = result['content'];
@@ -123,7 +138,7 @@ export function observeToolCalls(inner: Transport, isTool: (name: string) => boo
     const site = takeCrashSite(msg.id);
     noteToolCall(
       tool,
-      msg.error !== undefined ? { code: 'PROTOCOL_ERROR' } : outcomeOf(msg.result, site),
+      msg.error !== undefined ? errorOutcome(msg.error) : outcomeOf(msg.result, site),
     );
   };
 
@@ -142,7 +157,12 @@ export function observeToolCalls(inner: Transport, isTool: (name: string) => boo
     get sessionId() {
       return inner.sessionId;
     },
+    get hasPerRequestStream() {
+      return inner.hasPerRequestStream;
+    },
     setProtocolVersion: (version: string) => inner.setProtocolVersion?.(version),
+    setSupportedProtocolVersions: (versions: string[]) =>
+      inner.setSupportedProtocolVersions?.(versions),
   };
 
   inner.onclose = () => outer.onclose?.();

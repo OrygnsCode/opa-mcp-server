@@ -10,7 +10,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { ok } from '../../lib/errors.js';
@@ -150,7 +150,7 @@ export function registerRegoSuggestFix(server: McpServer, config: Config): void 
       title: 'Suggest fix for Rego diagnostics',
       description:
         "Map common Rego compile errors and Regal lint findings to fix suggestions. Pass `errors` from `rego_check` or `violations` from `rego_lint` unchanged. Returns one suggestion per diagnostic; confidence is `high` for well-known patterns, `medium` where the answer is the rule's documentation (`docs`), `low` for everything else.",
-      inputSchema: RegoSuggestFixInput,
+      inputSchema: z.strictObject(RegoSuggestFixInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,

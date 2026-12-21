@@ -7,7 +7,9 @@
  * one-pod admission request past the response cap; this tool returned that
  * same trace, so on a real policy it came back as a truncation marker.
  */
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -105,14 +107,14 @@ export function registerRegoExplainDecision(server: McpServer, config: Config): 
       title: 'Explain Rego decision',
       description:
         'Evaluate a Rego query with full tracing and return the result, the rules entered (`rulesEvaluated`) and those that produced a value (`rulesFired`), and the trace as readable lines: location, nesting, operation, the expression in Rego syntax, and the values of the variables it names. Backtracking (Redo) events are left out. Use it to answer "why was this denied?" or "why did this rule not match?": the `Fail` lines name the condition that stopped a rule. A trace too long for the response cap is cut from the end (`traceTruncated`); narrow the query or the input to see the rest.',
-      inputSchema: SharedEvalInput,
+      inputSchema: z.strictObject(SharedEvalInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async (args, { signal }) => {
+    async (args, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoExplainDecisionOutput>(
         config,
         async () => {

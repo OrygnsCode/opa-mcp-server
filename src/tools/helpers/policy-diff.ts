@@ -18,7 +18,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import type { ToolEnvelope } from '../../types.js';
@@ -298,7 +298,7 @@ export function registerRegoPolicyDiff(server: McpServer, config: Config): void 
       title: 'Diff two Rego policies',
       description:
         'Evaluate the same query against two policies (or two versions of the same policy) and compare the results. Both evaluations run in parallel. Returns `equal: true/false`, the raw result from each side, and `changedPaths` -- the dot/bracket paths that differ. Useful for verifying that a refactor preserves behavior, or understanding exactly where two policies diverge. Each side takes either inline source (sourceA/sourceB) or a file/directory path (pathA/pathB). The same input and query are used for both evaluations; pass `inputs` to compare on many input documents in one call, and `dataPaths` to load the data the policies read.',
-      inputSchema: RegoPolicyDiffInput,
+      inputSchema: z.strictObject(RegoPolicyDiffInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
@@ -319,7 +319,7 @@ export function registerRegoPolicyDiff(server: McpServer, config: Config): void 
         v0CompatibleA,
         v0CompatibleB,
       },
-      { signal },
+      { mcpReq: { signal } },
     ) => {
       /** Both sides on every input; a compile error or a lost binary ends the call. */
       const diffBatch = async (

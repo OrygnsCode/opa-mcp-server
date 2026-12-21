@@ -7,7 +7,7 @@
  */
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -77,7 +77,7 @@ export function registerRegoCheck(server: McpServer, config: Config): void {
       title: 'Check Rego',
       description:
         'Type-check Rego with `opa check`. Returns `{ valid: true, errors: [] }` on success, or a list of structured diagnostics with file/line locations on failure. Provide either `source` for inline checking or `paths` for file/directory checking.',
-      inputSchema: RegoCheckInput,
+      inputSchema: z.strictObject(RegoCheckInput),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -87,7 +87,7 @@ export function registerRegoCheck(server: McpServer, config: Config): void {
     },
     async (
       { source, paths, strict, capabilities, schemaDir, maxErrors, bundle, v0Compatible },
-      { signal },
+      { mcpReq: { signal } },
     ) => {
       return withToolEnvelope<RegoCheckOutput>(config, async () => {
         if (!source && !paths?.length) {

@@ -19,7 +19,7 @@ import { join, sep } from 'node:path';
 
 import { z } from 'zod';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
@@ -154,7 +154,7 @@ interface WalkOpts {
 
 // ─── Input schema ────────────────────────────────────────────────────────────
 
-const RootEntrySchema = z.object({
+const RootEntrySchema = z.strictObject({
   path: z.string().describe('Absolute or allowed-relative path to the test root directory.'),
   include: z
     .array(z.string())
@@ -485,7 +485,7 @@ export function registerRegoTestMultiroot(server: McpServer, config: Config): vo
       title: 'Run Rego tests across multiple roots',
       description:
         "Run `opa test` once per root and aggregate results. Solves the package-conflict problem that occurs when `opa test .` is run on a repo with multiple independent package namespaces (OPA issue #4724). Two modes: `explicit` (supply root list with optional per-root `include` paths for shared libraries) and `scan` (auto-discover leaf test roots using the leaf rule -- a directory is a root only if it directly contains `*_test.rego` files and none of its eligible subdirectories do, preventing OPA's automatic recursion from double-running tests). Use `sharedPaths` in scan mode to add shared library directories to every root's invocation without including them in discovery. Coverage and threshold work per-root; `overallCoveragePct` is the mean across roots that have coverage data.",
-      inputSchema: RegoTestMultirootInput,
+      inputSchema: z.strictObject(RegoTestMultirootInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
@@ -508,7 +508,7 @@ export function registerRegoTestMultiroot(server: McpServer, config: Config): vo
         v0Compatible,
         strictBuiltinErrors,
       },
-      { signal },
+      { mcpReq: { signal } },
     ) => {
       return withToolEnvelope<MultiRootTestOutput>(
         config,

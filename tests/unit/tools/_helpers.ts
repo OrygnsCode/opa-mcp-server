@@ -9,7 +9,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../../src/config.js';
 import type { ToolEnvelope } from '../../../src/types.js';
@@ -67,7 +67,7 @@ export function makeServer(): McpServer {
 
 type ToolHandler = (
   args: Record<string, unknown>,
-  extra?: unknown,
+  ctx?: unknown,
 ) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>;
 
 interface RegisteredToolLike {
@@ -119,7 +119,8 @@ export async function callTool<T = unknown>(
   input: Record<string, unknown>,
 ): Promise<ToolEnvelope<T>> {
   const handler = getToolHandler(server, name);
-  const result = await handler(input, { signal: new AbortController().signal });
+  // The handler context as the SDK passes it, reduced to what the tools read.
+  const result = await handler(input, { mcpReq: { id: 0, signal: new AbortController().signal } });
   const textChunk = result.content.find(
     (c): c is { type: 'text'; text: string } => c.type === 'text',
   );

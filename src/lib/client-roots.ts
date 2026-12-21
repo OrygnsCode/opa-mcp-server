@@ -25,9 +25,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import type { McpServer, Server } from '@modelcontextprotocol/server';
 
 import type { Config } from '../config.js';
 import { logger } from './logger.js';
@@ -738,7 +736,7 @@ export function attachClientRoots(server: McpServer, config: Config): void {
     }
   };
 
-  server.server.setNotificationHandler(RootsListChangedNotificationSchema, () => {
+  server.server.setNotificationHandler('notifications/roots/list_changed', () => {
     // A client that never declared roots cannot be asked for them.
     if (clientSupportsRoots(state)) void refresh(state, 'roots changed');
   });
@@ -787,6 +785,8 @@ export function allowedRoots(config: Config): {
   clientRoots: boolean;
   /** For a client that shares no roots but starts the server in its folder: why that folder is not used. */
   launchDirRefused?: { refused: LaunchDirRefusal; path?: string };
+  /** The client's answer is still awaited, so what is allowed is not known yet. */
+  pending?: true;
 } {
   if (config.allowedPaths.length > 0) {
     return { paths: config.allowedPaths, source: 'env', clientRoots: false };
@@ -821,6 +821,7 @@ export function allowedRoots(config: Config): {
       source: 'none',
       clientRoots,
       rootsError: 'the client has not yet answered with its current roots',
+      pending: true,
     };
   }
   if (state.paths.length > 0) {
@@ -831,5 +832,7 @@ export function allowedRoots(config: Config): {
     source: 'none',
     clientRoots,
     ...(state.error !== undefined ? { rootsError: state.error } : {}),
+    // Not asked yet: the first tool call asks.
+    ...(clientRoots && !state.settled ? { pending: true as const } : {}),
   };
 }
