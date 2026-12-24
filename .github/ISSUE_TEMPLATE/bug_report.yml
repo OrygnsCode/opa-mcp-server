@@ -1,83 +1,80 @@
 name: Bug report
-description: Report a problem with @orygn/opa-mcp
+description: Something in @orygn/opa-mcp did not work the way you expected
 title: '[Bug] '
 labels: ['bug', 'triage']
 body:
-  - type: textarea
-    id: summary
+  - type: markdown
     attributes:
-      label: Summary
-      description: A clear description of the bug.
-    validations:
-      required: true
+      value: |
+        A few sentences are enough. Only the first three fields are required; anything else you can add helps. For a security problem, use the security link on the previous page instead.
   - type: textarea
-    id: reproduction
+    id: what-happened
     attributes:
-      label: Reproduction
-      description: Steps to reproduce, ideally with a minimal Rego policy / input.
-      placeholder: |
-        1. Set OPA_URL to ...
-        2. Call tool `rego_eval` with ...
-        3. Observe ...
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: Expected behavior
-    validations:
-      required: true
-  - type: textarea
-    id: actual
-    attributes:
-      label: Actual behavior
-      description: Include the JSON envelope returned, redacting any secrets.
+      label: What happened
+      description: What you were doing and what went wrong. The tool name and the error code in its result help, if you have them.
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: '@orygn/opa-mcp version'
-      placeholder: '0.1.0'
+      description: '`mcp_server_info` shows it, or run `npx @orygn/opa-mcp --version`.'
+      placeholder: '0.14.0'
     validations:
       required: true
-  - type: input
-    id: opa-version
-    attributes:
-      label: OPA version
-      description: Output of `opa version`
-    validations:
-      required: true
-  - type: input
-    id: regal-version
-    attributes:
-      label: Regal version (if rego_lint involved)
-      description: Output of `regal version`
   - type: dropdown
     id: client
     attributes:
       label: MCP client
       options:
-        - Claude Desktop
         - Claude Code
+        - Claude Desktop
+        - Codex
         - Cursor
         - VS Code
         - Windsurf
         - Zed
         - ChatGPT Desktop
-        - Other (specify in summary)
+        - Other (say which above)
     validations:
       required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Ideally with a small policy and input.
+      placeholder: |
+        1. Call `rego_eval` with ...
+        2. ...
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it is installed
+      options:
+        - npx
+        - Claude plugin
+        - Docker image
+        - Claude Desktop extension (.mcpb)
+        - Global npm install
+        - From source
+        - Not sure
+  - type: input
+    id: opa-version
+    attributes:
+      label: OPA version
+      description: '`mcp_server_info` shows the OPA in use (`opaVersion`).'
   - type: input
     id: os
     attributes:
       label: Operating system
       placeholder: 'macOS 15.2 / Ubuntu 24.04 / Windows 11'
-    validations:
-      required: true
   - type: textarea
     id: logs
     attributes:
-      label: Relevant logs
-      description: Contents of the orygn-opa-mcp.log file (in your OS tmp dir). Redact secrets.
-      render: shell
+      label: Tool result or logs
+      description: The result the tool returned, or lines from `orygn-opa-mcp.log` in your temp folder. Remove tokens and anything private.
+      render: text
