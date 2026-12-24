@@ -3,6 +3,7 @@
 [![CI](https://github.com/OrygnsCode/opa-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/OrygnsCode/opa-mcp-server/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/OrygnsCode/opa-mcp-server/actions/workflows/codeql.yml/badge.svg)](https://github.com/OrygnsCode/opa-mcp-server/actions/workflows/codeql.yml)
 [![npm version](https://img.shields.io/npm/v/@orygn/opa-mcp.svg)](https://www.npmjs.com/package/@orygn/opa-mcp)
+[![npm downloads](https://img.shields.io/npm/d18m/@orygn/opa-mcp.svg)](https://www.npmjs.com/package/@orygn/opa-mcp)
 [![Docker pulls](https://img.shields.io/docker/pulls/orygn/opa-mcp.svg)](https://hub.docker.com/r/orygn/opa-mcp)
 [![OPA Ecosystem](https://img.shields.io/badge/OPA-ecosystem-blue.svg)](https://www.openpolicyagent.org/ecosystem/entry/opa-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
@@ -10,8 +11,8 @@
 [![opa-mcp-server MCP server](https://glama.ai/mcp/servers/OrygnsCode/opa-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/OrygnsCode/opa-mcp-server)
 
 A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server
-that turns any MCP-compatible client (Claude Desktop, Claude Code, Cursor,
-VS Code, Windsurf, Zed, and others) into a first-class
+that turns any MCP-compatible client (Claude Desktop, Claude Code, Codex,
+Cursor, VS Code, Windsurf, Zed, and others) into a first-class
 [Open Policy Agent](https://www.openpolicyagent.org/) and Rego authoring
 environment.
 
