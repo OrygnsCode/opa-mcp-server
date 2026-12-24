@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Question or idea
+    url: https://github.com/OrygnsCode/opa-mcp-server/discussions
+    about: Ask how to do something, or talk through an idea, in Discussions.
   - name: Security disclosure
     url: https://github.com/OrygnsCode/opa-mcp-server/security/advisories/new
     about: Report a vulnerability privately. Do not open a public issue for security problems.

@@ -3,6 +3,7 @@
 [![CI](https://github.com/OrygnsCode/opa-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/OrygnsCode/opa-mcp-server/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/OrygnsCode/opa-mcp-server/actions/workflows/codeql.yml/badge.svg)](https://github.com/OrygnsCode/opa-mcp-server/actions/workflows/codeql.yml)
 [![npm version](https://img.shields.io/npm/v/@orygn/opa-mcp.svg)](https://www.npmjs.com/package/@orygn/opa-mcp)
+[![npm downloads](https://img.shields.io/npm/d18m/@orygn/opa-mcp.svg)](https://www.npmjs.com/package/@orygn/opa-mcp)
 [![Docker pulls](https://img.shields.io/docker/pulls/orygn/opa-mcp.svg)](https://hub.docker.com/r/orygn/opa-mcp)
 [![OPA Ecosystem](https://img.shields.io/badge/OPA-ecosystem-blue.svg)](https://www.openpolicyagent.org/ecosystem/entry/opa-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
@@ -10,8 +11,8 @@
 [![opa-mcp-server MCP server](https://glama.ai/mcp/servers/OrygnsCode/opa-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/OrygnsCode/opa-mcp-server)
 
 A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server
-that turns any MCP-compatible client (Claude Desktop, Claude Code, Cursor,
-VS Code, Windsurf, Zed, and others) into a first-class
+that turns any MCP-compatible client (Claude Desktop, Claude Code, Codex,
+Cursor, VS Code, Windsurf, Zed, and others) into a first-class
 [Open Policy Agent](https://www.openpolicyagent.org/) and Rego authoring
 environment.
 
@@ -28,21 +29,18 @@ Claude Code tests a pod policy against the real OPA, finds the pods it lets
 through, and fixes it ([1 min video](https://youtu.be/trr0vwYJtjw)). Setup
 in Claude Code, step by step: [2 min walkthrough](https://youtu.be/GhuMid9tNl0).
 
-> **Status:** v0.13.0. Tool surface, error codes, and
+> **Status:** v0.14.0. Tool surface, error codes, and
 > environment variables follow [SemVer](https://semver.org/) from
 > v0.1.0 forward.
 
-> **Upgrading to 0.13.0:** the bundled OPA is 1.23.3, which fixes eight
-> advisories in 1.23.0. `opa_put_policy` and `opa_delete_policy` no longer
-> change the server's own authorization policy (package `system`, or the one
-> its configuration names) without `allowSystemPackage: true`, and the data
-> tools need `allowSystemData: true` under it; both policy tools read the
-> stored policy first, so they need read access too. Write tools refuse
-> targets inside `.git`, hooks folders and agent or editor settings such as
-> `.claude` and `.vscode`. `conftest_pull` replaces the contents of the folder
-> it is given, refuses sources on this machine and HTTP URLs ending in `/`,
-> and refuses a target that is an allowed folder or holds a repository. In
-> Codex, file tools now work in the git repository it was started in.
+> **Upgrading to 0.14.0:** an unknown tool name gets a JSON-RPC error
+> (-32602) instead of an error result, argument errors no longer start
+> `MCP error -32602:`, and tool schemas are JSON Schema 2020-12.
+> `opa_put_data` requires `value`, and the `roots` of `rego_test_multiroot`
+> and the `operations` of `opa_patch_data` refuse keys they do not declare.
+> Results can carry `notices` about the installation, such as a newer release
+> or an `opa` with published security advisories; `OPA_MCP_NO_NOTICES=1`
+> turns them off.
 
 > Upgrading from an earlier version? What changed in each release, and what
 > you may have to act on, is in the [CHANGELOG](CHANGELOG.md).
