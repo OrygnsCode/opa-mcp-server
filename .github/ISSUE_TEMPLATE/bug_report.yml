@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        A few sentences are enough. Only the first three fields are required; anything else you can add helps. For a security problem, use the security link on the previous page instead.
+        A few sentences are enough. Only what happened and the version are required; anything else you can add helps. For a security problem, use "Report a security vulnerability" on the previous page instead.
   - type: textarea
     id: what-happened
     attributes:
@@ -36,8 +36,6 @@ body:
         - Zed
         - ChatGPT Desktop
         - Other (say which above)
-    validations:
-      required: true
   - type: textarea
     id: reproduction
     attributes:
