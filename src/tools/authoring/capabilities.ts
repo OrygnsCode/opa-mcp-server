@@ -10,28 +10,19 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
+import { capabilitiesVersion, unknownVersion } from '../../lib/capabilities.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
 import { mapSubprocessFailure, tryParseJson, withToolEnvelope } from '../../lib/tool-helpers.js';
 
 const RegoCapabilitiesInput = {
-  current: z
-    .boolean()
-    .optional()
-    .describe(
-      'Print the capabilities of the currently installed OPA. Mutually exclusive with `version`.',
-    ),
-  version: z
-    .string()
-    .optional()
-    .describe(
-      'A specific OPA capabilities version (e.g. "v1.23.0"). When neither this nor `current` is set, the tool lists the available versions, unless `builtins` or `names_only: false` asks for records, which then come from the installed OPA.',
-    ),
+  current: z.boolean().optional().describe('The installed OPA. Not with `version`.'),
+  version: z.string().optional().describe('An OPA version, e.g. "v1.4.0".'),
   names_only: z
     .boolean()
     .optional()
     .describe(
-      'When true, or omitted, return only builtin names, count, future keywords, and features. The full payload for every builtin is larger than the default response cap (OPA_MCP_MAX_RESPONSE_BYTES), so `names_only: false` on its own needs that cap raised; use `builtins` to get full records for a few names instead.',
+      'Default true. `false` returns every full record, more than the default response cap (OPA_MCP_MAX_RESPONSE_BYTES) allows.',
     ),
   builtins: z
     .array(z.string().min(1))
@@ -39,7 +30,7 @@ const RegoCapabilitiesInput = {
     .max(100)
     .optional()
     .describe(
-      'Return the full record (type signature, documentation, metadata) for up to 100 builtin names, exact matches only. `matched` counts the records returned and names not found are listed under `missing`. When the records would not fit the response cap the tool returns OUTPUT_TOO_LARGE rather than a truncated result; ask for fewer names. Do not combine with `names_only: true`, which asks for the opposite.',
+      'Return the full record (type signature, documentation) of these built-ins, by exact name. Names not found come back in `missing`.',
     ),
 };
 
@@ -65,7 +56,7 @@ export function registerRegoCapabilities(server: McpServer, config: Config): voi
     {
       title: 'OPA capabilities',
       description:
-        'Return OPA capabilities -- the available builtins, future keywords, features, and WASM ABI versions. With `current: true`, returns the running OPA\'s capabilities. With `version: "v1.23.0"`, returns those of a specific version. With neither, lists available named versions, unless `builtins` or `names_only: false` asks for records, which then come from the installed OPA. By default (`names_only: true`), returns only builtin names and count to stay within response size limits. Pass `builtins: [...]` for the full type signatures and documentation of a few named builtins; `names_only: false` returns every full record, which needs OPA_MCP_MAX_RESPONSE_BYTES raised above its default.',
+        'List what an OPA version supports: built-in functions, future keywords, features and WASM ABI versions. Without `current`, `version` or `builtins` it lists the versions known. Whether a policy runs on a version: rego_check with `capabilities`.',
       inputSchema: z.strictObject(RegoCapabilitiesInput),
       annotations: {
         readOnlyHint: true,
@@ -97,7 +88,10 @@ export function registerRegoCapabilities(server: McpServer, config: Config): voi
         // Asking for records (`builtins`, or `names_only: false`) means one
         // set of capabilities; with no version named, the installed OPA's.
         // It used to list the version names and drop the request.
-        const named = version === undefined || version.trim() === '' ? undefined : version;
+        const named =
+          version === undefined || version.trim() === ''
+            ? undefined
+            : (capabilitiesVersion(version) ?? version);
         const wantsRecords = builtins !== undefined || names_only === false;
         const useCurrent = current === true || (named === undefined && wantsRecords);
         const result = await opa.capabilities(
@@ -108,11 +102,12 @@ export function registerRegoCapabilities(server: McpServer, config: Config): voi
         if (subprocessFailure) return subprocessFailure;
 
         if (result.exitCode !== 0) {
-          return err(
-            'INVALID_INPUT',
-            'opa capabilities exited non-zero -- `version` is likely unrecognized.',
-            { details: { stderr: result.stderr.trim(), version } },
-          );
+          // opa exits 1 here only for a version it has no record of, since
+          // 1.23 without a word.
+          if (named !== undefined) return unknownVersion(opa, named, signal);
+          return err('INVALID_INPUT', 'opa capabilities failed.', {
+            details: { stderr: result.stderr.trim() },
+          });
         }
 
         // When listing versions (no flags), output is a newline-separated

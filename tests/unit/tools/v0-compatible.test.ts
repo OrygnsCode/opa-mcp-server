@@ -40,6 +40,7 @@ const CALLS: Record<string, () => Record<string, unknown>> = {
   rego_format: () => ({ source: 'package x\n' }),
   rego_parse_ast: () => ({ source: 'package x\n' }),
   rego_inspect: () => ({ target: policy() }),
+  rego_deps: () => ({ paths: [policy()], ref: 'data.rbac.allow' }),
   rego_eval: () => ({ query: 'data.rbac.allow', paths: [policy()] }),
   rego_eval_with_explain: () => ({ query: 'data.rbac.allow', paths: [policy()] }),
   rego_eval_with_profile: () => ({ query: 'data.rbac.allow', paths: [policy()] }),
@@ -159,6 +160,7 @@ describe('v0Compatible', () => {
       pathA: policy(),
       sourceB: 'package rbac\n',
       query: 'data.rbac.allow',
+      explore: false,
       v0CompatibleA: true,
     });
     const evals = mockRun.mock.calls.map((c) => c[1].args).filter((a) => a[0] === 'eval');

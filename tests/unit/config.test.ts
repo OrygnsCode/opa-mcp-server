@@ -3,7 +3,7 @@
  *
  * loadConfig() is the single entry point that turns operator-supplied
  * environment variables into a typed Config object. Bugs here are
- * silent — the server boots with subtly wrong settings — so this
+ * silent - the server boots with subtly wrong settings - so this
  * surface deserves explicit coverage of every branch the parser walks.
  */
 import { tmpdir } from 'node:os';
@@ -22,7 +22,7 @@ const absBin = (name: string): string =>
 // These tests cover env-var parsing, so stub the resolver to an identity
 // function; resolve-binary.test.ts exercises the resolution itself.
 vi.mock('../../src/lib/resolve-binary.js', () => ({
-  resolveOpaBinary: (configured: string) => configured,
+  resolveBinary: (_bin: string, configured: string) => configured,
 }));
 
 // Every variable loadConfig reads. A name missing here stays set from the
@@ -43,6 +43,8 @@ const ENV_KEYS = [
   'OPA_MCP_MAX_SUBPROCESS_BYTES',
   'OPA_MCP_NO_CLIENT_ROOTS',
   'OPA_MCP_NO_NOTICES',
+  'OPA_MCP_ISOLATE_POLICIES',
+  'OPA_MCP_TOOLSETS',
 ] as const;
 
 let originalEnv: Record<string, string | undefined>;
@@ -66,7 +68,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('loadConfig — defaults', () => {
+describe('loadConfig - defaults', () => {
   it('produces sensible defaults when no env vars are set', () => {
     const config = loadConfig();
     expect(config.opaUrl).toBe('http://localhost:8181');
@@ -90,7 +92,7 @@ describe('loadConfig — defaults', () => {
   });
 });
 
-describe('loadConfig — env var overrides', () => {
+describe('loadConfig - env var overrides', () => {
   it('reads OPA_URL and validates it as a URL', () => {
     process.env['OPA_URL'] = 'https://opa.prod.example.com:443';
     expect(loadConfig().opaUrl).toBe('https://opa.prod.example.com:443');
@@ -132,7 +134,7 @@ describe('loadConfig — env var overrides', () => {
   });
 });
 
-describe('loadConfig — OPA_MCP_ALLOWED_PATHS parsing', () => {
+describe('loadConfig - OPA_MCP_ALLOWED_PATHS parsing', () => {
   it('parses comma-separated paths', () => {
     process.env['OPA_MCP_ALLOWED_PATHS'] = '/a,/b,/c';
     expect(loadConfig().allowedPaths).toEqual(['/a', '/b', '/c']);
@@ -240,26 +242,42 @@ describe('loadConfig - OPA_MCP_NO_CLIENT_ROOTS', () => {
     expect(loadConfig().ignoreClientRoots).toBe(true);
   });
 
-  it('stays off for any other value', () => {
-    for (const value of ['0', 'true', 'yes', '']) {
+  it('is off for a value that says so', () => {
+    for (const value of ['0', 'false', 'off', 'no', '']) {
       process.env['OPA_MCP_NO_CLIENT_ROOTS'] = value;
-      expect(loadConfig().ignoreClientRoots).toBeUndefined();
+      expect(loadConfig().ignoreClientRoots, value).toBeUndefined();
     }
   });
 });
 
-describe('loadConfig - OPA_MCP_NO_NOTICES', () => {
-  it('leaves notices on when unset', () => {
-    expect(loadConfig().noNotices).toBeUndefined();
+describe.each([
+  ['OPA_MCP_NO_CLIENT_ROOTS', 'ignoreClientRoots'],
+  ['OPA_MCP_NO_NOTICES', 'noNotices'],
+  ['OPA_MCP_ISOLATE_POLICIES', 'isolatePolicies'],
+] as const)('loadConfig - %s', (name, field) => {
+  it('is off when unset or blank', () => {
+    expect(loadConfig()[field]).toBeUndefined();
+    process.env[name] = ' ';
+    expect(loadConfig()[field]).toBeUndefined();
   });
 
-  it('turns them off with 1, and only with 1', () => {
-    process.env['OPA_MCP_NO_NOTICES'] = '1';
-    expect(loadConfig().noNotices).toBe(true);
-    for (const value of ['0', 'true', '']) {
-      process.env['OPA_MCP_NO_NOTICES'] = value;
-      expect(loadConfig().noNotices).toBeUndefined();
-    }
+  it.each(['1', 'true', 'TRUE', 'yes', 'On'])('is on with %s', (value) => {
+    process.env[name] = value;
+    expect(loadConfig()[field]).toBe(true);
+  });
+
+  // `OPA_MCP_ISOLATE_POLICIES=enabled` left isolation off without a word.
+  it('does not start on a value that says neither', () => {
+    process.env[name] = 'enabled';
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => loadConfig()).toThrow('exit');
+    expect(exit).toHaveBeenCalledWith(2);
+    expect(said.mock.calls.flat().join('\n')).toContain(
+      `${name}: "enabled" is neither on nor off; use 1 or 0`,
+    );
   });
 });
 
@@ -312,7 +330,7 @@ describe('loadConfig - binary paths', () => {
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(fragment));
   };
 
-  it('refuses a relative path with a separator, as the README says it does', () => {
+  it('refuses a relative path with a separator, as the documentation says it does', () => {
     process.env['OPA_BINARY'] = './bin/opa';
     try {
       expectExitWith('absolute path');
@@ -412,7 +430,7 @@ describe('loadConfig - a timeout Node cannot represent', () => {
     expect(loadConfig().subprocessTimeoutMs).toBe(2_147_483_647);
   });
 });
-describe('loadConfig — validation failures', () => {
+describe('loadConfig - validation failures', () => {
   it('exits with code 2 when OPA_URL is not a valid URL', () => {
     process.env['OPA_URL'] = 'not-a-url';
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((_code?: number) => {
@@ -482,7 +500,7 @@ describe('loadConfig — validation failures', () => {
   });
 });
 
-describe('loadConfig — combined real-world configurations', () => {
+describe('loadConfig - combined real-world configurations', () => {
   it('handles a typical Claude Desktop config (URL + allowed paths)', () => {
     process.env['OPA_URL'] = 'http://127.0.0.1:8181';
     process.env['OPA_MCP_ALLOWED_PATHS'] = '/Users/alice/policies';

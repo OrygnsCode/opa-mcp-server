@@ -10,8 +10,9 @@ import { isAbsolute, join, posix, win32 } from 'node:path';
 
 import { z } from 'zod';
 
-import { resolveOpaBinary } from './lib/resolve-binary.js';
-import { settingValue } from './lib/setting-value.js';
+import { resolveBinary } from './lib/resolve-binary.js';
+import { parseToolsets, TOOLSET_NAMES } from './toolsets.js';
+import { ON_OFF, settingValue } from './lib/setting-value.js';
 
 import { DEFAULT_MAX_OUTPUT_BYTES } from './lib/subprocess.js';
 
@@ -48,6 +49,17 @@ const MAX_TIMER_MS = 2_147_483_647;
 const TIMER_TOO_LARGE =
   'Timeout must be below 2147483647 ms (about 24 days). Node clamps anything larger to 1 ms, which times out every call immediately.';
 
+/**
+ * A setting that is on or off. A value that says neither stops the server:
+ * someone who wrote `OPA_MCP_ISOLATE_POLICIES=enabled` takes it to be on.
+ */
+const onOff = z
+  .string()
+  .refine((value) => Object.hasOwn(ON_OFF, value.toLowerCase()), {
+    error: ({ input }) => `${JSON.stringify(input)} is neither on nor off; use 1 or 0`,
+  })
+  .transform((value): boolean | undefined => ON_OFF[value.toLowerCase()] || undefined);
+
 const ConfigSchema = z.object({
   /** Base URL of a running OPA server (used by `opa_*` runtime tools). */
   opaUrl: z
@@ -61,10 +73,10 @@ const ConfigSchema = z.object({
   /** Optional bearer token for OPA running with `--authentication=token`. */
   opaToken: z.string().optional(),
 
-  /** Path to the `opa` binary. Defaults to `opa` on PATH. */
+  /** Path to the `opa` binary. Defaults to `opa` on PATH, else the bundled one. */
   opaBinary: binarySchema('opa'),
 
-  /** Path to the `regal` binary. Defaults to `regal` on PATH. */
+  /** Path to the `regal` binary. Defaults to `regal` on PATH, else the bundled one. */
   regalBinary: binarySchema('regal'),
 
   /** Path to the `conftest` binary. Defaults to `conftest` on PATH. */
@@ -116,14 +128,30 @@ const ConfigSchema = z.object({
    * tools stay off until OPA_MCP_ALLOWED_PATHS is set, as before roots were
    * used. Set by OPA_MCP_NO_CLIENT_ROOTS=1.
    */
-  ignoreClientRoots: z.boolean().optional(),
+  ignoreClientRoots: onOff.optional(),
 
   /**
    * Leave the notices about this installation (an update, an outdated opa, a
    * missing Regal) out of tool results and mcp_server_info. Set by
    * OPA_MCP_NO_NOTICES=1.
    */
-  noNotices: z.boolean().optional(),
+  noNotices: onOff.optional(),
+
+  /**
+   * Evaluate Rego without network or file access (see lib/isolation.ts). Set
+   * by OPA_MCP_ISOLATE_POLICIES=1.
+   */
+  isolatePolicies: onOff.optional(),
+
+  /** The tool groups to offer, from OPA_MCP_TOOLSETS; all when unset. */
+  toolsets: z
+    .array(
+      z.enum(TOOLSET_NAMES, {
+        error: ({ input }) =>
+          `${JSON.stringify(input)} is not a tool group; use ${TOOLSET_NAMES.join(', ')} or all`,
+      }),
+    )
+    .optional(),
 
   /** Path to the log file. Defaults to OS tmpdir + orygn-opa-mcp.log. */
   logFile: z.string().default(join(tmpdir(), 'orygn-opa-mcp.log')),
@@ -218,6 +246,8 @@ const ENV_VAR_NAMES: Record<string, string> = {
   allowedPaths: 'OPA_MCP_ALLOWED_PATHS',
   ignoreClientRoots: 'OPA_MCP_NO_CLIENT_ROOTS',
   noNotices: 'OPA_MCP_NO_NOTICES',
+  isolatePolicies: 'OPA_MCP_ISOLATE_POLICIES',
+  toolsets: 'OPA_MCP_TOOLSETS',
   logFile: 'OPA_MCP_LOG_FILE',
   logLevel: 'OPA_MCP_LOG_LEVEL',
   maxResponseBytes: 'OPA_MCP_MAX_RESPONSE_BYTES',
@@ -249,9 +279,10 @@ export function loadConfig(): Config {
     subprocessTimeoutMs: env('OPA_MCP_TIMEOUT_MS'),
     httpTimeoutMs: env('OPA_MCP_HTTP_TIMEOUT_MS'),
     allowedPaths,
-    // Only `1` turns it on.
-    ignoreClientRoots: env('OPA_MCP_NO_CLIENT_ROOTS') === '1' ? true : undefined,
-    noNotices: env('OPA_MCP_NO_NOTICES') === '1' ? true : undefined,
+    ignoreClientRoots: env('OPA_MCP_NO_CLIENT_ROOTS'),
+    noNotices: env('OPA_MCP_NO_NOTICES'),
+    isolatePolicies: env('OPA_MCP_ISOLATE_POLICIES'),
+    toolsets: parseToolsets(env('OPA_MCP_TOOLSETS')),
     logFile: env('OPA_MCP_LOG_FILE'),
     logLevel: env('OPA_MCP_LOG_LEVEL'),
     maxResponseBytes: env('OPA_MCP_MAX_RESPONSE_BYTES'),
@@ -273,9 +304,10 @@ export function loadConfig(): Config {
   }
 
   const config = parsed.data;
-  // Turn the configured binary name into a concrete path: an explicit
-  // OPA_BINARY is kept as-is, otherwise we prefer `opa` on PATH and fall
+  // Turn the configured names into concrete paths: an explicit OPA_BINARY or
+  // REGAL_BINARY is kept as-is, otherwise we prefer the one on PATH and fall
   // back to the bundled platform binary. See lib/resolve-binary.ts.
-  config.opaBinary = resolveOpaBinary(config.opaBinary);
+  config.opaBinary = resolveBinary('opa', config.opaBinary);
+  config.regalBinary = resolveBinary('regal', config.regalBinary);
   return config;
 }

@@ -8,7 +8,8 @@
  *   - parses the version string from conftest --version output
  *   - sanitizes inline temp paths from stdout before returning
  */
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -131,27 +132,133 @@ describe('ConftestCli.test()', () => {
     );
   });
 
-  it("runs from the policy's directory and leaves every path as given", async () => {
+  it("runs in the policy's folder on Windows, and leaves every path as given", async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orygn-conftest-'));
     const elsewhere = await mkdtemp(join(tmpdir(), 'orygn-conftest-inputs-'));
     try {
       const policy = join(dir, 'policy');
       await mkdir(policy);
       // The config sits outside the policy's tree. It is read by conftest
-      // itself rather than by OPA's loader, so it does not pull the working
-      // directory up to a common ancestor.
+      // itself rather than by OPA's loader, so it does not take part in
+      // choosing the working directory.
       const file = join(elsewhere, 'deploy.yaml');
       await writeFile(file, 'kind: Deployment');
       const cli = new ConftestCli(baseConfig);
       await cli.test({ files: [file], policy });
       const [, opts] = mockRun.mock.calls[0]!;
       expect(opts.args).toEqual(expect.arrayContaining(['--policy', policy, file]));
-      if (WINDOWS) expect(opts.cwd).toBe(dir);
-      else expect(opts.cwd).toBeUndefined();
+      if (WINDOWS) expect(opts.cwd).toBe(policy);
+      else expect(opts.cwd).toMatch(/orygn-conftest-[^/]+\/cwd$/);
     } finally {
       await rm(dir, { recursive: true, force: true });
       await rm(elsewhere, { recursive: true, force: true });
     }
+  });
+
+  it('gives conftest empty settings and an empty folder to run in', async () => {
+    const seen: string[] = [];
+    mockRun.mockImplementationOnce(async (_binary, { args, cwd }) => {
+      seen.push(await readFile(args[args.indexOf('--config-file') + 1]!, 'utf8'));
+      seen.push(...(await readdir(cwd!)));
+      return okSpawn;
+    });
+    await new ConftestCli(baseConfig).test({ files: ['/config.yaml'] });
+    expect(seen).toEqual(['']);
+    const { args, cwd } = mockRun.mock.calls[0]![1];
+    // Removed with everything else the run needed.
+    expect(existsSync(cwd!)).toBe(false);
+    expect(existsSync(args[args.indexOf('--config-file') + 1]!)).toBe(false);
+  });
+
+  it('blanks the CONFTEST_ variables an operator passes through', async () => {
+    vi.stubEnv('OPA_MCP_PASSTHROUGH_ENV', 'CONFTEST_NO_FAIL,CONFTEST_TLS,OTHER');
+    vi.stubEnv('CONFTEST_NO_FAIL', 'true');
+    vi.stubEnv('CONFTEST_TLS', 'false');
+    vi.stubEnv('CONFTEST_QUIET', 'true');
+    vi.stubEnv('OTHER', 'x');
+    try {
+      const cli = new ConftestCli(baseConfig);
+      await cli.test({ files: ['/config.yaml'] });
+      await cli.verify({});
+      await cli.push({ repository: 'ghcr.io/org/policies' });
+      for (const [, { env }] of mockRun.mock.calls) expect(env).toEqual({ CONFTEST_NO_FAIL: '' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('quotes a value with a comma, which conftest would read as two', async () => {
+    const cli = new ConftestCli(baseConfig);
+    const input = {
+      policy: ['/a/Policies, prod', '/b'],
+      data: ['/a/x,/outside', '/a/say "hi"'],
+      namespace: ['main', 'odd,name'],
+    };
+    await cli.test({ files: ['/a/deploy,prod.yaml'], ...input });
+    await cli.verify(input);
+    for (const [, { args }] of mockRun.mock.calls) {
+      const values = (flag: string) => args.filter((_, i) => args[i - 1] === flag);
+      expect(values('--policy')).toEqual(['"/a/Policies, prod"', '/b']);
+      expect(values('--data')).toEqual(['"/a/x,/outside"', '"/a/say ""hi"""']);
+      expect(values('--namespace')).toEqual(['main', '"odd,name"']);
+    }
+    // A positional argument is one path as it is.
+    expect(mockRun.mock.calls[0]![1].args.at(-1)).toBe('/a/deploy,prod.yaml');
+  });
+
+  it.runIf(WINDOWS)(
+    'spells data without its drive, which an older OPA mounts it under',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'orygn-conftest-'));
+      try {
+        const policy = join(dir, 'policy');
+        const data = join(dir, 'data');
+        for (const d of [policy, data]) await mkdir(d);
+        const cli = new ConftestCli(baseConfig);
+        await cli.test({ files: ['/config.yaml'], policy, data: [data, policy] });
+        await cli.verify({ policy, data: [data, policy] });
+        for (const [, { args }] of mockRun.mock.calls) {
+          const values = (flag: string) => args.filter((_, i) => args[i - 1] === flag);
+          expect(values('--data')).toEqual([join('..', 'data'), '.']);
+          expect(values('--policy')).toEqual([policy]);
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("does not run with a colon in a path, which OPA's loader splits there", async () => {
+    const cli = new ConftestCli(baseConfig);
+    for (const input of [{ policy: '/allowed/x:/etc' }, { data: ['/allowed/x:/etc'] }]) {
+      const result = await cli.test({ files: ['/a:b.yaml'], ...input });
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toMatch(/another path than \/allowed\/x:\/etc/);
+      expect((await cli.verify(input)).exitCode).toBe(1);
+    }
+    const push = await cli.push({ repository: 'ghcr.io/org/p', policy: '/allowed/x:y' });
+    expect(push.exitCode).toBe(1);
+    expect(mockRun).not.toHaveBeenCalled();
+    // Only a policy or data path goes through that loader.
+    await cli.test({ files: ['/a:b.yaml'], policy: '/policy' });
+    expect(mockRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes --ignore, --show-builtin-errors and the capabilities it is given', async () => {
+    let written = '';
+    mockRun.mockImplementationOnce(async (_binary, { args }) => {
+      written = await readFile(args[args.indexOf('--capabilities') + 1]!, 'utf8');
+      return okSpawn;
+    });
+    await new ConftestCli(baseConfig).test({
+      files: ['/config.yaml'],
+      ignore: '^vendor/',
+      showBuiltinErrors: true,
+      capabilities: '{"builtins":[]}',
+    });
+    expect(written).toBe('{"builtins":[]}');
+    const { args } = mockRun.mock.calls[0]![1];
+    expect(args).toEqual(expect.arrayContaining(['--ignore', '^vendor/', '--show-builtin-errors']));
   });
 
   it('passes --policy when provided', async () => {
@@ -254,7 +361,7 @@ describe('ConftestCli.test()', () => {
     // OPA's loader prints `\Users\...\orygn-conftest-policy-x\policy.rego`,
     // the drive letter dropped, which is not the string the wrapper built.
     mockRun.mockImplementation((_binary, opts) => {
-      const dir = opts.args.find((a) => a.includes('orygn-conftest-policy-'))!;
+      const dir = opts.args[opts.args.indexOf('--policy') + 1]!;
       const asPrinted = dir.replace(/^[A-Za-z]:/, '');
       return Promise.resolve({
         ...okSpawn,
@@ -327,8 +434,8 @@ describe('ConftestCli.verify()', () => {
       await cli.verify({ policy });
       const [, opts] = mockRun.mock.calls[0]!;
       expect(opts.args).toEqual(expect.arrayContaining(['--policy', policy]));
-      if (WINDOWS) expect(opts.cwd).toBe(dir);
-      else expect(opts.cwd).toBeUndefined();
+      if (WINDOWS) expect(opts.cwd).toBe(policy);
+      else expect(opts.cwd).toMatch(/orygn-conftest-[^/]+\/cwd$/);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -391,6 +498,14 @@ describe('ConftestCli.push()', () => {
     expect(args).toContain('policy');
     expect(args).not.toContain(join('/local', 'policy'));
     expect(cwd).toBe(join('/local'));
+  });
+
+  it('takes no settings file and no flag from the repository name', async () => {
+    // `data` in a conftest.toml beside the policies would publish any folder.
+    await new ConftestCli(baseConfig).push({ repository: '--help' });
+    const { args } = mockRun.mock.calls[0]![1];
+    expect(args[args.indexOf('--config-file') + 1]).toMatch(/orygn-conftest-/);
+    expect(args.slice(-2)).toEqual(['--', '--help']);
   });
 
   it('omits --policy when not provided', async () => {

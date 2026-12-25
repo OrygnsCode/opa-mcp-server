@@ -26,6 +26,7 @@ const EVALUATING = [
   'rego_policy_diff',
   'rego_coverage_gaps',
   'rego_migrate_v1',
+  'rego_migrate_v2',
   'conftest_test',
   'conftest_verify',
   'rego_lint',

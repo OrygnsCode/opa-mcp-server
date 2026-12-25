@@ -14,7 +14,8 @@
  * Both are fixed here on the v0 text, at the locations `opa parse
  * --v0-compatible` reports, so every other character reaches the formatter as
  * written and line numbers do not move. A reserved name is renamed everywhere
- * in the module. A removed built-in with a same-behaving v1 counterpart is
+ * in the module, and in every other module of the project that refers to the
+ * rule; see `ProjectNames`. A removed built-in with a same-behaving v1 counterpart is
  * renamed to it, unless the module calls both and mocks one with `with`; that
  * one, like each of the others, is replaced by a helper function appended to
  * the module, which returns what the built-in returned for every argument,
@@ -35,8 +36,10 @@ export interface MigrationPlan {
   rewrites: MigrationRewrite[];
   /** What was renamed or added and why, one sentence each. */
   notes: string[];
-  /** Rules renamed because v1 reserves their name: old name to new. */
+  /** Rules of the package renamed because v1 reserves their name: old name to new. */
   renamedRules: Record<string, string>;
+  /** Rules of other packages this module now names differently: full path to new name. */
+  foreignRules: Record<string, string>;
 }
 
 /**
@@ -45,6 +48,9 @@ export interface MigrationPlan {
  * others (`some contains`), so it is renamed wherever it names one.
  */
 const RESERVED = new Set(['contains', 'every', 'if', 'in']);
+
+/** Can no rule have this name in Rego v1? */
+export const isReservedInV1 = (name: string): boolean => RESERVED.has(name);
 
 interface Helper {
   /** Preferred function name. */
@@ -213,7 +219,7 @@ interface Term {
   location?: { row?: number; col?: number; text?: string };
 }
 
-interface Edit {
+export interface Edit {
   row: number;
   col: number;
   /** The text OPA reports at that location, which must be what is there. */
@@ -229,7 +235,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 const isTerm = (v: unknown): v is Term =>
   isObject(v) && typeof v['type'] === 'string' && 'value' in v;
 
-const decode = (text: string | undefined): string | undefined =>
+export const decode = (text: string | undefined): string | undefined =>
   text === undefined ? undefined : Buffer.from(text, 'base64').toString('utf8');
 
 /** Every value in the tree, depth first. */
@@ -313,6 +319,25 @@ function boundNames(ast: unknown): Set<string> {
   return names;
 }
 
+/** How many arguments the call at a location is given, or undefined for no call there. */
+export function callArity(
+  ast: unknown,
+  row: number | undefined,
+  col: number | undefined,
+): number | undefined {
+  const isHere = (node: unknown): boolean => {
+    const at = isObject(node) && isObject(node['location']) ? node['location'] : undefined;
+    return at !== undefined && at['row'] === row && at['col'] === col;
+  };
+  for (const node of walk(ast)) {
+    if (!isObject(node)) continue;
+    const call: unknown = node['type'] === 'call' ? node['value'] : node['terms'];
+    if (!Array.isArray(call) || call.length < 2) continue;
+    if (isHere(node) || isHere(call[0])) return call.length - 1;
+  }
+  return undefined;
+}
+
 /** The variables a pattern binds: a var, or those inside an array or object. */
 function patternVars(term: unknown, out: Set<string>): void {
   if (!isTerm(term)) return;
@@ -325,6 +350,32 @@ function patternVars(term: unknown, out: Set<string>): void {
       if (Array.isArray(pair)) patternVars(pair[1], out);
     }
   }
+}
+
+/**
+ * The variables the module gives a value: assigned, unified with something,
+ * declared by `some` or `every`, or an argument. One that opa calls unsafe
+ * depends on another that is, and is not a rule missing from the module.
+ */
+export function assignedNames(ast: unknown): Set<string> {
+  const out = new Set<string>();
+  for (const node of walk(ast)) {
+    if (!isObject(node)) continue;
+    const terms = node['terms'];
+    if (Array.isArray(terms) && isTerm(terms[0]) && refName(terms[0]) === 'eq') {
+      patternVars(isTerm(terms[1]) && terms[1].type === 'var' ? terms[1] : terms[2], out);
+    }
+    if (Array.isArray(node['args'])) for (const arg of node['args']) patternVars(arg, out);
+    if ('domain' in node) {
+      patternVars(node['key'], out);
+      patternVars(node['value'], out);
+    }
+    for (const name of declaredIn(node['body'])) out.add(name);
+    // A value of its own, such as a comprehension, carries its body in `value`.
+    if (isObject(node['value']))
+      for (const name of declaredIn(node['value']['body'])) out.add(name);
+  }
+  return out;
 }
 
 /**
@@ -452,6 +503,10 @@ function importPaths(ast: unknown): Array<{ path: string[]; alias?: string }> {
   return out;
 }
 
+/** Does the module import `rego.v1` or a later version, and so run on OPA 1.x as it is? */
+export const hasRegoVersionImport = (ast: unknown): boolean =>
+  importPaths(ast).some((i) => /^rego\.v\d+$/.test(i.path.join('.')));
+
 /**
  * The names imports bind: an alias, or else the last segment of the path. A
  * name imported this way shadowed the built-in of the same name in v0.
@@ -505,6 +560,49 @@ export const documentRules = (ast: unknown): string[] => rulesByKind(ast, false)
 /** The functions this module defines, which have no value without arguments. */
 export const functionRules = (ast: unknown): string[] => rulesByKind(ast, true);
 
+/** What the modules of a project define together, by package. */
+export interface ProjectNames {
+  /** Rules of each package, over all its modules. */
+  rules: Map<string, Set<string>>;
+  /** New names of the rules v1 reserves the name of: package to old to new. */
+  renamed: Map<string, Map<string, string>>;
+  /** Every identifier in the modules of each package, for picking new ones. */
+  used: Map<string, Set<string>>;
+  /** Helper functions given a name so far: package and helper to that name. */
+  helpers: Map<string, string>;
+  /** Where each helper was added: package, folder and helper. */
+  added: Set<string>;
+}
+
+/** A key for a package path; undefined paths (a dynamic package) share none. */
+const packageKey = (path: readonly string[]): string => JSON.stringify(path);
+
+/**
+ * Read the names of modules that are loaded together. A rule is renamed the
+ * same way in every module of its package, to a name none of them uses.
+ */
+export function projectNames(asts: readonly unknown[]): ProjectNames {
+  const names: ProjectNames = {
+    rules: new Map(),
+    renamed: new Map(),
+    used: new Map(),
+    helpers: new Map(),
+    added: new Set(),
+  };
+  for (const ast of asts) {
+    const key = packageKey(packagePath(ast) ?? []);
+    names.rules.set(key, new Set([...(names.rules.get(key) ?? []), ...ruleNames(ast)]));
+    names.used.set(key, new Set([...(names.used.get(key) ?? []), ...usedNames(ast)]));
+  }
+  for (const [key, rules] of names.rules) {
+    const reserved = [...rules].filter((n) => RESERVED.has(n)).sort();
+    if (reserved.length === 0) continue;
+    const used = names.used.get(key)!;
+    names.renamed.set(key, new Map(reserved.map((n) => [n, freeName(`${n}_`, used)])));
+  }
+  return names;
+}
+
 /** The first of `base`, then `base_2`, `base_3`, ... that is not in use. */
 function freeName(base: string, taken: Set<string>): string {
   const stem = base.endsWith('_') ? base : `${base}_`;
@@ -515,7 +613,7 @@ function freeName(base: string, taken: Set<string>): string {
 }
 
 /** The package path as plain segments after `data`, or undefined. */
-function packagePath(ast: unknown): string[] | undefined {
+export function packagePath(ast: unknown): string[] | undefined {
   const pkg = isObject(ast) && isObject(ast['package']) ? ast['package'] : undefined;
   const path = pkg && Array.isArray(pkg['path']) ? (pkg['path'] as unknown[]) : undefined;
   if (!path) return undefined;
@@ -528,13 +626,16 @@ function packagePath(ast: unknown): string[] | undefined {
 }
 
 /**
- * Whether the module reads the data document outside its own package, through
- * a reference or an import such as `data.roles[input.user]`. Evaluated with no
- * data loaded, every such reference is undefined on both sides of a
- * comparison, which then agrees about nothing.
+ * Whether the module reads a part of the data document that no module given
+ * defines, through a reference or an import such as `data.roles[input.user]`.
+ * Evaluated with no data loaded, every such reference is undefined on both
+ * sides of a comparison, which then agrees about nothing. `packages` are the
+ * paths of the modules loaded, this module's own if not given.
  */
-export function readsExternalData(ast: unknown): boolean {
-  const own = packagePath(ast);
+export function readsExternalData(
+  ast: unknown,
+  packages: ReadonlyArray<readonly string[]> = [packagePath(ast)].filter((p) => p !== undefined),
+): boolean {
   let found = false;
   const visit = (node: unknown): void => {
     if (found || node === null || typeof node !== 'object') return;
@@ -546,9 +647,12 @@ export function readsExternalData(ast: unknown): boolean {
     if (term.type === 'ref' && Array.isArray(term.value)) {
       const [head, ...rest] = term.value as Array<{ type?: unknown; value?: unknown }>;
       if (head?.type === 'var' && head.value === 'data') {
-        const inside =
-          own !== undefined &&
-          own.every((seg, i) => rest[i]?.type === 'string' && rest[i]?.value === seg);
+        // Into a package, or to one above it: `import data.lib` for data.lib.k8s.
+        const inside = packages.some((path) =>
+          path
+            .slice(0, Math.max(rest.length, 1))
+            .every((seg, i) => rest[i]?.type === 'string' && rest[i]?.value === seg),
+        );
         if (!inside) {
           found = true;
           return;
@@ -579,10 +683,26 @@ export function renameRuleRefs(
   renamed: Readonly<Record<string, string>>,
 ): string {
   const path = packagePath(ast);
-  if (path === undefined) return expr;
+  return path === undefined ? expr : renameRefsInto(path, expr, Object.entries(renamed));
+}
+
+/** `renameRuleRefs` for every rule a project renamed. */
+export function renameProjectRefs(expr: string, names: ProjectNames): string {
+  let out = expr;
+  for (const [key, renamed] of names.renamed) {
+    out = renameRefsInto(JSON.parse(key) as string[], out, renamed);
+  }
+  return out;
+}
+
+function renameRefsInto(
+  path: readonly string[],
+  expr: string,
+  renamed: Iterable<readonly [string, string]>,
+): string {
   const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let out = expr;
-  for (const [from, to] of Object.entries(renamed)) {
+  for (const [from, to] of renamed) {
     const ref = ['data', ...path, from].map(escape).join('\\s*\\.\\s*');
     out = out.replace(
       new RegExp(`(?<![\\w.])(${ref})(?!\\w)`, 'g'),
@@ -621,7 +741,7 @@ const dotted = (text: string): string =>
  * its line. An edit whose target text is not exactly what OPA reported is
  * refused rather than guessed at.
  */
-function applyEdits(source: string, edits: Edit[]): string | undefined {
+export function applyEdits(source: string, edits: Edit[]): string | undefined {
   const lines = source.split('\n');
   const byLine = new Map<number, Edit[]>();
   for (const e of edits) {
@@ -650,30 +770,50 @@ function applyEdits(source: string, edits: Edit[]): string | undefined {
   return lines.join('\n');
 }
 
+/** What planning one module of a project has to know about the others. */
+export interface PlanContext {
+  names: ProjectNames;
+  /**
+   * The folder the module is in. Modules of one package in one folder are
+   * loaded together, so they share a helper function; elsewhere each folder
+   * gets its own, since either may be loaded without the other.
+   */
+  folder: string;
+}
+
 /**
  * Work out the rewrites `source` needs before `opa fmt --v0-v1` will take it,
  * from the AST `opa parse --v0-compatible --json-include locations` printed.
  * Returns undefined when a location cannot be matched to the text, in which
  * case the source should be formatted as it is.
  */
-export function planV0Migration(source: string, ast: unknown): MigrationPlan | undefined {
-  const rules = ruleNames(ast);
+export function planV0Migration(
+  source: string,
+  ast: unknown,
+  project?: PlanContext,
+): MigrationPlan | undefined {
+  const { names, folder } = project ?? { names: projectNames([ast]), folder: '' };
+  const pkgPath = packagePath(ast);
+  const pkg = packageKey(pkgPath ?? []);
+  const ownRules = ruleNames(ast);
   // A rule or an imported name shadowed the built-in of the same name in v0.
-  const shadowing = new Set([...rules, ...importBindings(ast)]);
-  const importsRegoV1 = importPaths(ast).some((i) => i.path.join('.') === 'rego.v1');
-  const taken = usedNames(ast);
+  const shadowing = new Set([...(names.rules.get(pkg) ?? ownRules), ...importBindings(ast)]);
+  const renamedRules = new Map(names.renamed.get(pkg) ?? []);
+  const usedInPackage = names.used.get(pkg) ?? new Set<string>();
+  // Names of variables and imports have to be free in this module only.
+  const taken = new Set([...usedNames(ast), ...shadowing, ...renamedRules.values()]);
+  for (const [key, name] of names.helpers) if (key.startsWith(`${pkg} `)) taken.add(name);
+  const localName = (base: string): string => {
+    const name = freeName(base, taken);
+    usedInPackage.add(name);
+    return name;
+  };
   const operators = operatorRefs(ast);
   // Vars at the head of a call to the built-in `contains`, which keep their name.
   const builtinHeads = new Set<Term>();
-  const pkgPath = packagePath(ast);
   const edits: Edit[] = [];
   const notes: string[] = [];
-  const renamedRules = new Map<string, string>();
   const renamedVars = new Map<string, string>();
-
-  for (const name of [...rules].filter((n) => RESERVED.has(n)).sort()) {
-    renamedRules.set(name, freeName(`${name}_`, taken));
-  }
 
   // An import of `data` or `input` binds its alias, or else the last segment
   // of its path. v1 refuses two such names: a keyword (`import input.in`,
@@ -699,7 +839,7 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
       alias ??
       (segs.length >= 2 && isTerm(last) && typeof last.value === 'string' ? last.value : undefined);
     if (name === undefined || (!RESERVED.has(name) && removedBuiltin(name) === undefined)) continue;
-    renamedImports.set(name, renamedImports.get(name) ?? freeName(`${name}_`, taken));
+    renamedImports.set(name, renamedImports.get(name) ?? localName(`${name}_`));
     if (alias !== undefined) renamedAliases.add(alias);
     importsToAlias.push({ path, name, aliased: alias !== undefined });
   }
@@ -723,7 +863,11 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
     textIsThis: (text: string) => boolean,
   ): boolean => {
     const { row, col } = term.location ?? {};
-    const expected = decode(term.location?.text);
+    // OPA before 1.0 gives the name in a rule head no text. A variable's text is
+    // its name, and applyEdits checks that it is what stands there.
+    const expected =
+      decode(term.location?.text) ??
+      (term.type === 'var' && typeof term.value === 'string' ? term.value : undefined);
     if (typeof row !== 'number' || typeof col !== 'number' || expected === undefined) return false;
     if (!textIsThis(expected)) return true;
     const key = `${row}:${col}:${expected}`;
@@ -734,12 +878,26 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
   };
 
   const sourceLines = source.split('\n');
+  const rewrittenImports = new Set<Term>();
+  const foreignRules = new Map<string, string>();
   for (const { path, name, aliased } of importsToAlias) {
     const to = renamedImports.get(name)!;
     const text = decode(path.location?.text) ?? '';
     if (!aliased) {
       const endsInName = (t: string) => dotted(t).endsWith(`.${name}`);
-      if (!addEdit(path, `${text} as ${to}`, name, to, endsInName)) return undefined;
+      // The import may be of a rule that is itself renamed.
+      const segs = (path.value as Term[]).slice(1).map((seg) => String(seg.value));
+      const rule = names.renamed.get(packageKey(segs.slice(0, -1)))?.get(name);
+      const target =
+        rule === undefined
+          ? text
+          : text.replace(
+              /(["`]?)\w+\1\s*(\]?)\s*$/,
+              (_m, q: string, end: string) => q + rule + q + end,
+            );
+      if (rule !== undefined) foreignRules.set(['data', ...segs].join('.'), rule);
+      if (!addEdit(path, `${target} as ${to}`, name, to, endsInName)) return undefined;
+      rewrittenImports.add(path);
       continue;
     }
     // OPA locates the path of an import, not its alias, which follows it.
@@ -784,6 +942,7 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
       : replacement.helper;
 
   const helpersUsed = new Map<string, string>();
+  const helperKey = (helper: Helper): string => `${pkg} ${helper.body}`;
   const renamedBuiltins = new Set<string>();
   /** The name a removed built-in becomes, adding its helper when it has one. */
   const replacementFor = (fn: string, replacement: Replacement): string => {
@@ -791,23 +950,41 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
       renamedBuiltins.add(fn);
       return replacement.rename;
     }
-    const to = helpersUsed.get(fn) ?? freeName(helperFor(replacement).name, taken);
+    const helper = helperFor(replacement);
+    const to = names.helpers.get(helperKey(helper)) ?? freeName(helper.name, usedInPackage);
+    names.helpers.set(helperKey(helper), to);
+    taken.add(to);
     helpersUsed.set(fn, to);
     return to;
   };
 
-  // Refs that reach this package: `data.<package>`, and the name an import of
-  // the package, or of one above it, binds. After `import data.policy.ingress`,
-  // `ingress.contains` refers to the rule `contains` here.
-  const packageRefs: Array<{ head: string; rest: string[] }> = [];
+  // Refs that reach a package with a renamed rule, this one included:
+  // `data.<package>`, and the name an import of the package, or of one above
+  // it, binds. After `import data.policy.ingress`, `ingress.contains` refers
+  // to the rule `contains` there.
+  const packageRefs: Array<{
+    head: string;
+    rest: string[];
+    renamed: Map<string, string>;
+    /** The package, when it is another one. */
+    foreign?: string;
+  }> = [];
   const locals = localRefs(ast);
-  if (pkgPath) {
-    packageRefs.push({ head: 'data', rest: pkgPath });
+  for (const [key, renamed] of names.renamed) {
+    const target = JSON.parse(key) as string[];
+    if (target.length === 0) continue;
+    const foreign = key === pkg ? {} : { foreign: ['data', ...target].join('.') };
+    packageRefs.push({ head: 'data', rest: target, renamed, ...foreign });
     for (const { path, alias } of importPaths(ast)) {
       const within = path.slice(1);
-      if (path[0] !== 'data' || within.length === 0 || within.length > pkgPath.length) continue;
-      if (within.some((seg, i) => seg !== pkgPath[i])) continue;
-      packageRefs.push({ head: alias ?? path.at(-1)!, rest: pkgPath.slice(within.length) });
+      if (path[0] !== 'data' || within.length === 0 || within.length > target.length) continue;
+      if (within.some((seg, i) => seg !== target[i])) continue;
+      packageRefs.push({
+        head: alias ?? path.at(-1)!,
+        rest: target.slice(within.length),
+        renamed,
+        ...foreign,
+      });
     }
   }
 
@@ -818,6 +995,7 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
     // local variable. At the head of an operator ref and not a rule of this
     // module, it is the built-in `contains` and keeps its name.
     if (node.type === 'ref' && Array.isArray(node.value)) {
+      if (rewrittenImports.has(node)) continue;
       const head = (node.value as unknown[])[0];
       if (
         isTerm(head) &&
@@ -828,11 +1006,11 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
       ) {
         builtinHeads.add(head);
       }
-      // `data.<this package>.<renamed rule>` or `<import>.<renamed rule>`, in
-      // dot or bracket form.
+      // `data.<package>.<renamed rule>` or `<import>.<renamed rule>`, in dot
+      // or bracket form.
       const segs = node.value as unknown[];
       const first = segs[0];
-      for (const { head: prefix, rest } of packageRefs) {
+      for (const { head: prefix, rest, renamed, foreign } of packageRefs) {
         if (!isTerm(first) || first.type !== 'var' || first.value !== prefix) continue;
         // A local that reuses the import's name is not the package.
         if (prefix !== 'data' && locals.has(node)) continue;
@@ -847,10 +1025,10 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
           isTerm(target) &&
           target.type === 'string' &&
           typeof target.value === 'string' &&
-          renamedRules.has(target.value)
+          renamed.has(target.value)
         ) {
           const name = target.value;
-          const to = renamedRules.get(name)!;
+          const to = renamed.get(name)!;
           const text = decode(target.location?.text) ?? '';
           const replacement = text.startsWith('"')
             ? JSON.stringify(to)
@@ -861,6 +1039,7 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
           // recognised as the rule it names.
           const isName = (t: string) => stringValue(t) === name;
           if (!addEdit(target, replacement, name, to, isName)) return undefined;
+          if (foreign !== undefined) foreignRules.set(`${foreign}.${name}`, to);
           break;
         }
       }
@@ -895,7 +1074,7 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
 
       let to = renamedBinding(name);
       if (to === undefined && RESERVED.has(name)) {
-        to = renamedVars.get(name) ?? freeName(`${name}_`, taken);
+        to = renamedVars.get(name) ?? localName(`${name}_`);
         renamedVars.set(name, to);
       }
       if (to !== undefined && !addEdit(node, to, name, to, isName)) return undefined;
@@ -906,8 +1085,14 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
   if (rewritten === undefined) return undefined;
 
   for (const [from, to] of renamedRules) {
+    if (!ownRules.has(from)) continue;
+    const why = `Renamed the rule \`${from}\` to \`${to}\`: \`${from}\` is a keyword in Rego v1 and cannot name a rule.`;
+    if (project !== undefined) {
+      notes.push(why);
+      continue;
+    }
     notes.push(
-      `Renamed the rule \`${from}\` to \`${to}\`: \`${from}\` is a keyword in Rego v1 and cannot name a rule. Update any other module that refers to it` +
+      `${why} Update any other module that refers to it` +
         (from === 'contains'
           ? '; in another module of this package, a call to `contains` left unchanged would reach the built-in string function instead.'
           : '.'),
@@ -955,19 +1140,30 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
     }
     if (name === undefined) continue;
     const helper = helperFor(replacement);
-    if (!rewritten.endsWith('\n')) rewritten += '\n';
-    rewritten +=
-      '\n' + helper.body.replaceAll('NAME', name).replaceAll('@IF@', importsRegoV1 ? ' if' : '');
+    const place = `${helperKey(helper)} ${folder}`;
+    const here = !names.added.has(place);
+    if (here) {
+      names.added.add(place);
+      if (!rewritten.endsWith('\n')) rewritten += '\n';
+      rewritten +=
+        '\n' +
+        helper.body
+          .replaceAll('NAME', name)
+          .replaceAll('@IF@', hasRegoVersionImport(ast) ? ' if' : '');
+    }
+    const where = here
+      ? 'added at the end of the module'
+      : 'added to another module of the package in this folder';
     if (!('rename' in replacement)) {
       notes.push(
-        `Replaced \`${fn}()\`, which Rego v1 removed, with \`${name}()\`, added at the end of the module, which returns what \`${fn}()\` did for every argument.`,
+        `Replaced \`${fn}()\`, which Rego v1 removed, with \`${name}()\`, ${where}, which returns what \`${fn}()\` did for every argument.`,
       );
       continue;
     }
     const { rename } = replacement;
     const segment = rename.split('.')[0]!;
     notes.push(
-      `Replaced \`${fn}()\`, which Rego v1 removed, with \`${name}()\`, added at the end of the module, which returns what \`${fn}()\` did without calling \`${rename}\`: ` +
+      `Replaced \`${fn}()\`, which Rego v1 removed, with \`${name}()\`, ${where}, which returns what \`${fn}()\` did without calling \`${rename}\`: ` +
         (apart.get(fn) === 'bound'
           ? `this module binds the name \`${segment}\` itself, which would hide the built-in.`
           : 'this module mocks one of the two, and renaming would have let the mock reach calls made under the other name.'),
@@ -982,5 +1178,11 @@ export function planV0Migration(source: string, ast: unknown): MigrationPlan | u
   const rewrites = edits
     .map((e) => ({ line: e.row, from: e.from, to: e.to }))
     .sort((a, b) => a.line - b.line);
-  return { source: rewritten, rewrites, notes, renamedRules: Object.fromEntries(renamedRules) };
+  return {
+    source: rewritten,
+    rewrites,
+    notes,
+    renamedRules: Object.fromEntries(renamedRules),
+    foreignRules: Object.fromEntries(foreignRules),
+  };
 }

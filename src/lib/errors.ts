@@ -23,6 +23,14 @@ export function err(
   return { ok: false, error };
 }
 
+/** Thrown below a tool to end its call with this error. */
+export class Refusal extends Error {
+  constructor(readonly envelope: ToolEnvelope<never>) {
+    super(envelope.error?.message);
+    this.name = 'Refusal';
+  }
+}
+
 export function ok<T>(data: T, warnings?: string[]): ToolEnvelope<T> {
   const envelope: ToolEnvelope<T> = { ok: true, data };
   if (warnings && warnings.length > 0) envelope.warnings = warnings;

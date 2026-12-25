@@ -3,8 +3,10 @@
  * them: a file is taken as is, a directory is walked recursively. Symbolic
  * links are not followed, so a walk stays inside the validated root.
  */
-import { readdir, stat } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
+
+import { isIgnored } from './go-pattern.js';
 
 export async function findRegoFiles(root: string): Promise<string[]> {
   const files: string[] = [];
@@ -28,6 +30,46 @@ export async function expandRegoPaths(paths: readonly string[]): Promise<string[
     if (info.isDirectory()) files.push(...(await findRegoFiles(path)));
     else if (extname(path) === '.rego') files.push(path);
   }
+  return files;
+}
+
+/**
+ * Every `.rego` module `opa` would load from `paths`, links followed as it
+ * follows them. For checks that must see at least what opa sees; validatePaths
+ * has made sure no link in a folder leads outside the allowed roots.
+ */
+export const loadedRegoPaths = (paths: readonly string[]): Promise<string[]> =>
+  loadedPaths(paths, (name) => extname(name) === '.rego');
+
+/** The same for the bundle archives, which it loads from any folder. */
+export const loadedArchives = (
+  paths: readonly string[],
+  ignore: readonly string[] = [],
+): Promise<string[]> => loadedPaths(paths, (name) => name.endsWith('.tar.gz'), ignore);
+
+/** `ignore`: patterns of names to leave out below the paths, as `opa --ignore` takes them. */
+async function loadedPaths(
+  paths: readonly string[],
+  wanted: (name: string) => boolean,
+  ignore: readonly string[] = [],
+): Promise<string[]> {
+  const files: string[] = [];
+  const seen = new Set<string>();
+  const visit = async (path: string): Promise<void> => {
+    const info = await stat(path).catch(() => undefined);
+    if (info === undefined) return;
+    if (!info.isDirectory()) {
+      if (wanted(basename(path))) files.push(path);
+      return;
+    }
+    const real = await realpath(path).catch(() => path);
+    if (seen.has(real)) return;
+    seen.add(real);
+    for (const name of await readdir(path)) {
+      if (!isIgnored(name, ignore)) await visit(join(path, name));
+    }
+  };
+  for (const path of paths) await visit(path);
   return files;
 }
 

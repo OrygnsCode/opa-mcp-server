@@ -20,7 +20,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   binOnPath,
   bundledOpaPath,
+  bundledPath,
   platformPackageName,
+  resolveBinary,
   resolveOpaBinary,
 } from '../../../src/lib/resolve-binary.js';
 
@@ -41,7 +43,7 @@ describe('platformPackageName()', () => {
   });
 });
 
-describe('resolveOpaBinary() — decision tree', () => {
+describe('resolveOpaBinary() - decision tree', () => {
   it('returns an explicit OPA_BINARY verbatim without probing', () => {
     const onPath = vi.fn(() => true);
     const bundled = vi.fn(() => '/bundled/opa');
@@ -75,7 +77,31 @@ describe('resolveOpaBinary() — decision tree', () => {
   });
 });
 
-describe('binOnPath() — real filesystem scan', () => {
+describe('resolveBinary() for regal', () => {
+  it('follows the same order: explicit, then PATH, then the bundled copy, then the bare name', () => {
+    const none = { onPath: () => false, bundled: () => undefined };
+    expect(resolveBinary('regal', '/opt/regal', none)).toBe('/opt/regal');
+    expect(resolveBinary('regal', 'regal', { ...none, onPath: (b) => b === 'regal' })).toBe(
+      'regal',
+    );
+    expect(resolveBinary('regal', 'regal', { ...none, bundled: () => '/pkg/regal' })).toBe(
+      '/pkg/regal',
+    );
+    expect(resolveBinary('regal', 'regal', none)).toBe('regal');
+  });
+
+  it('asks PATH for regal, not opa', () => {
+    const onPath = vi.fn(() => false);
+    resolveBinary('regal', 'regal', { onPath, bundled: () => undefined });
+    expect(onPath).toHaveBeenCalledWith('regal');
+  });
+
+  it('has no path for a platform or a binary that is not shipped', () => {
+    expect(bundledPath('regal', 'freebsd', 'x64')).toBeUndefined();
+  });
+});
+
+describe('binOnPath() - real filesystem scan', () => {
   let dir: string;
 
   beforeEach(() => {

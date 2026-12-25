@@ -159,6 +159,8 @@ export function sanitizeInlinePathsDeep(value: unknown): unknown {
   if (typeof value === 'string') return sanitizeInlineText(value);
   if (Array.isArray(value)) return value.map(sanitizeInlinePathsDeep);
   if (value !== null && typeof value === 'object') {
+    // A value that serialises itself, such as a number kept as text, is whole.
+    if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return value;
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value)) {
       out[sanitizeInlineText(key)] = sanitizeInlinePathsDeep(val);

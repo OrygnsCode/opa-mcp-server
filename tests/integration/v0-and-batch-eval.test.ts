@@ -425,8 +425,8 @@ describe('partial evaluation with an input document', () => {
     expect(env.ok, JSON.stringify(env.error)).toBe(true);
     expect(env.warnings).toBeUndefined();
     const text = JSON.stringify(env.data);
-    expect(text).toContain('"region"');
-    expect(text).not.toContain('"role"');
+    expect(text).toContain('input.region');
+    expect(text).not.toContain('input.role');
   });
 
   it('warns about a value given for a field that is also unknown', async () => {

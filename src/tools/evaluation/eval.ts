@@ -1,55 +1,28 @@
 /**
- * `rego_eval` and the three flag-extended variants.
- *
- * Each variant is a thin adapter -- same input shape, different OPA
- * flags -- built on the shared `runEval` helper.
+ * `rego_eval`, and the three tools its options replaced. Those are no longer
+ * listed but still answer; see tools/retired.ts.
  */
 import { z } from 'zod';
 
 import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
+import { err } from '../../lib/errors.js';
 import { OpaCli } from '../../lib/opa-cli.js';
-import { fitPrefix } from '../../lib/output.js';
 import { withToolEnvelope } from '../../lib/tool-helpers.js';
 import {
   MAX_BATCH_INPUTS,
   runEval,
   runEvalBatch,
   SharedEvalInput,
+  shrinkBatch,
+  shrinkEval,
   type RegoEvalBatchOutput,
   type RegoEvalOutput,
 } from './_shared.js';
 
-interface ExplanationCut {
-  shown: number;
-  total: number;
-  /** Whether the events' `Locals` and `LocalMetadata` were removed. */
-  localsDropped: boolean;
-}
-
-type ExplainOutput = RegoEvalOutput & { explanationTruncated?: ExplanationCut };
-
-/**
- * Fit an oversized raw trace under the response cap while keeping the result:
- * drop the bound-variable payloads every event repeats, then trailing events.
- */
-function shrinkExplanation(
-  data: ExplainOutput,
-  fits: (candidate: ExplainOutput) => boolean,
-): ExplainOutput | undefined {
-  const events = (data.explanation ?? []) as Array<Record<string, unknown>>;
-  const lean = events.map(({ Locals: _l, LocalMetadata: _m, ...rest }) => rest);
-  return fitPrefix(
-    lean,
-    (kept) => ({
-      ...data,
-      explanation: kept,
-      explanationTruncated: { shown: kept.length, total: events.length, localsDropped: true },
-    }),
-    fits,
-  );
-}
+/** Rows `opa eval --profile` prints when not told how many. */
+const DEFAULT_PROFILE_ROWS = 10;
 
 const RegoEvalInput = {
   ...SharedEvalInput,
@@ -59,8 +32,29 @@ const RegoEvalInput = {
     .max(MAX_BATCH_INPUTS)
     .optional()
     .describe(
-      `Several input documents to evaluate the same query against, up to ${MAX_BATCH_INPUTS}, in place of \`input\`/\`inputPath\`. The result is \`batch\`: one entry per input, in order, each holding that input's \`result\` (empty when the query was undefined for it) or an \`error\`. An input that fails at runtime does not stop the others. A policy that does not compile fails the call, and after an input times out the inputs not yet started come back as \`NOT_EVALUATED\`.`,
+      `Up to ${MAX_BATCH_INPUTS} inputs to evaluate the same query on, in place of \`input\`. \`batch\` has one entry per input, in order: its \`result\` (empty when undefined) or its \`error\`. After an input times out the rest are \`NOT_EVALUATED\`.`,
     ),
+  profile: z
+    .boolean()
+    .optional()
+    .describe(
+      `Find what makes the policy slow: the ${DEFAULT_PROFILE_ROWS} expressions that took longest, with counts and location. \`profileTotal\` is how many were timed.`,
+    ),
+  coverage: z
+    .boolean()
+    .optional()
+    .describe('Which lines this evaluation reached. For a test suite: rego_coverage_gaps.'),
+};
+
+const RegoProfileInput = {
+  ...SharedEvalInput,
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(1000)
+    .optional()
+    .describe(`How many expressions to return, slowest first. Default ${DEFAULT_PROFILE_ROWS}.`),
 };
 
 export function registerRegoEval(server: McpServer, config: Config): void {
@@ -71,7 +65,7 @@ export function registerRegoEval(server: McpServer, config: Config): void {
     {
       title: 'Evaluate Rego query',
       description:
-        'Evaluate a Rego query against a policy and an input document using `opa eval`. Returns the standard `{result: [...]}` shape plus `defined`, which is false when the query produced no value (undefined is not `false`), and `printed`, the lines the policy wrote with `print()`. The bread-and-butter authoring tool. The policy is optional, so a query alone tries out a built-in or an expression. Pass `inputs` to evaluate one query against many input documents in one call, and `v0Compatible` for a policy still written in pre-1.0 Rego.',
+        "Evaluate a Rego query against a policy and input with `opa eval`: run a decision, try an expression or a built-in (no policy needed), or look for ways past a policy (fail-open, bypass) by passing `inputs` with each field absent, null or of the wrong type. `defined: false` means the query had no value, which is not `false`; `hint` says so when no such rule exists. `printed` holds the policy's print() output. Why a rule has no value: rego_explain_undefined.",
       inputSchema: z.strictObject(RegoEvalInput),
       annotations: {
         readOnlyHint: false,
@@ -79,13 +73,36 @@ export function registerRegoEval(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ inputs, ...args }, { mcpReq: { signal } }) => {
+    async ({ inputs, profile, coverage, ...args }, { mcpReq: { signal } }) => {
       if (inputs !== undefined) {
-        return withToolEnvelope<RegoEvalBatchOutput>(config, () =>
-          runEvalBatch(opa, config, args, inputs, signal),
+        if (profile || coverage) {
+          return withToolEnvelope(config, () =>
+            Promise.resolve(
+              err('INVALID_INPUT', '`profile` and `coverage` are for one input, not `inputs`.'),
+            ),
+          );
+        }
+        return withToolEnvelope<RegoEvalBatchOutput>(
+          config,
+          () => runEvalBatch(opa, config, args, inputs, signal),
+          { shrink: shrinkBatch },
         );
       }
-      return withToolEnvelope<RegoEvalOutput>(config, () => runEval(opa, config, args, {}, signal));
+      return withToolEnvelope<RegoEvalOutput>(
+        config,
+        () =>
+          runEval(
+            opa,
+            config,
+            args,
+            {
+              ...(profile ? { profile: DEFAULT_PROFILE_ROWS } : {}),
+              ...(coverage ? { coverage: true } : {}),
+            },
+            signal,
+          ),
+        { shrink: shrinkEval },
+      );
     },
   );
 
@@ -94,7 +111,7 @@ export function registerRegoEval(server: McpServer, config: Config): void {
     {
       title: 'Evaluate Rego with execution trace',
       description:
-        "Evaluate with `--explain=full` and return OPA's raw trace events (with their AST nodes) alongside the result. For a readable trace use `rego_explain_decision`, which renders the same events as lines. Raw events are large: over the response cap the bound-variable values are dropped first, then trailing events (`explanationTruncated`), and the result is kept.",
+        "Evaluate and return OPA's raw trace events (`--explain=full`, with their AST nodes) beside the result, for a program to read. For a readable trace use rego_explain_decision. Over the response cap variable values go first, then trailing events (`explanationTruncated`); the result stays.",
       inputSchema: z.strictObject(SharedEvalInput),
       annotations: {
         readOnlyHint: false,
@@ -103,10 +120,10 @@ export function registerRegoEval(server: McpServer, config: Config): void {
       },
     },
     async (args, { mcpReq: { signal } }) => {
-      return withToolEnvelope<ExplainOutput>(
+      return withToolEnvelope<RegoEvalOutput>(
         config,
         () => runEval(opa, config, args, { explain: 'full' }, signal),
-        { shrink: shrinkExplanation },
+        { shrink: shrinkEval },
       );
     },
   );
@@ -116,17 +133,26 @@ export function registerRegoEval(server: McpServer, config: Config): void {
     {
       title: 'Evaluate Rego with profiling',
       description:
-        'Evaluate with `--profile` and return per-rule timing and evaluation counts. Use this to find hot rules in slow policies.',
-      inputSchema: z.strictObject(SharedEvalInput),
+        'Find what makes a policy slow (`--profile`): the expressions that took longest, with time, evaluation counts and location; `profileTotal` is how many were timed. To time a whole query: rego_bench.',
+      inputSchema: z.strictObject(RegoProfileInput),
       annotations: {
         readOnlyHint: false,
         // Runs Rego supplied by the caller; a policy can reach the network through http.send.
         openWorldHint: true,
       },
     },
-    async (args, { mcpReq: { signal } }) => {
-      return withToolEnvelope<RegoEvalOutput>(config, () =>
-        runEval(opa, config, args, { profile: true, metrics: true }, signal),
+    async ({ limit, ...args }, { mcpReq: { signal } }) => {
+      return withToolEnvelope<RegoEvalOutput>(
+        config,
+        () =>
+          runEval(
+            opa,
+            config,
+            args,
+            { profile: limit ?? DEFAULT_PROFILE_ROWS, metrics: true },
+            signal,
+          ),
+        { shrink: shrinkEval },
       );
     },
   );
@@ -136,7 +162,7 @@ export function registerRegoEval(server: McpServer, config: Config): void {
     {
       title: 'Evaluate Rego with coverage',
       description:
-        "Evaluate with `--coverage` and return per-line coverage data. Useful for verifying that tests actually exercise the rules they're meant to.",
+        'Show which lines of the policy one evaluation reached (`--coverage`). Coverage of a test suite: rego_coverage_gaps.',
       inputSchema: z.strictObject(SharedEvalInput),
       annotations: {
         readOnlyHint: false,
@@ -145,8 +171,10 @@ export function registerRegoEval(server: McpServer, config: Config): void {
       },
     },
     async (args, { mcpReq: { signal } }) => {
-      return withToolEnvelope<RegoEvalOutput>(config, () =>
-        runEval(opa, config, args, { coverage: true }, signal),
+      return withToolEnvelope<RegoEvalOutput>(
+        config,
+        () => runEval(opa, config, args, { coverage: true }, signal),
+        { shrink: shrinkEval },
       );
     },
   );

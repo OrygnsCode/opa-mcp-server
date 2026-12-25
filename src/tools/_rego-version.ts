@@ -26,9 +26,21 @@ export function mentionsPreV1(...diagnostics: unknown[]): boolean {
   );
 }
 
+/**
+ * The hint for a failed call, as an object to spread into a result or into the
+ * options of `err`: set when the diagnostics say the policy is pre-1.0 Rego
+ * and it was read as v1, empty otherwise.
+ */
+export function preV1Hint(
+  v0Compatible: boolean | undefined,
+  ...diagnostics: unknown[]
+): { hint?: string } {
+  return !v0Compatible && mentionsPreV1(...diagnostics) ? { hint: PRE_V1_HINT } : {};
+}
+
 export const v0CompatibleField = z
   .boolean()
   .optional()
   .describe(
-    'Read the policy as Rego v0 (`--v0-compatible`), the syntax OPA used before 1.0: rules without `if`, partial sets as `deny[msg] { ... }`. Needed for a policy that has not been migrated, which OPA 1.x otherwise refuses to load. Where the tool also takes a query, the query is read as v0 too, with the future keywords imported so `in`, `every` and `some x in` still work in it.',
+    'Read pre-1.0 Rego (`deny[msg] { ... }`, rules without `if`), which OPA 1.x otherwise refuses (`--v0-compatible`).',
   );

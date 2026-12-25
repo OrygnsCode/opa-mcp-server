@@ -60,11 +60,13 @@ export function formatHelp(col: boolean): string {
     ['OPA_MCP_MAX_SUBPROCESS_BYTES', 'max bytes captured per stream', '33554432'],
     ['OPA_MCP_PASSTHROUGH_ENV', 'extra env names to pass to child processes', ''],
     ['OPA_MCP_BLOCK_ENV', 'env names withheld from child processes', ''],
-    ['OPA_MCP_CONFTEST_FILE_READS', 'set to 1 to allow conftest parse_config_file', ''],
+    ['OPA_MCP_CONFTEST_FILE_READS', 'set to 1 to let conftest read files by name', ''],
     ['OPA_MCP_TELEMETRY', 'daily usage stats: on, off or log', 'on'],
     ['DO_NOT_TRACK', 'set to 1 to turn usage stats off', ''],
     ['OPA_MCP_NO_CLIENT_ROOTS', "set to 1 to ignore the client's roots", ''],
     ['OPA_MCP_NO_NOTICES', 'set to 1 to turn off install notices', ''],
+    ['OPA_MCP_ISOLATE_POLICIES', 'set to 1: no network or files for Rego', ''],
+    ['OPA_MCP_TOOLSETS', 'tool groups to offer, comma-separated', 'all'],
   ];
 
   // Pad the name to 30 and the description to 40 so the default column lines

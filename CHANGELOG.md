@@ -17,6 +17,158 @@ not part of the public surface and may change in minor releases.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-25
+
+### Added
+
+- `rego_explain_undefined` now answers "why was this denied?" in one call. Each
+  definition of the rule is marked matched or stopped, and the cause is followed
+  through helper rules, functions and packages to the condition that failed, with
+  the values it compared.
+- `rego_migrate_v2` shows what `import rego.v2` changes in a policy. OPA 2.0 will
+  apply it by default, and a `not` then also holds when a value inside it is
+  missing. The tool lists the decisions that change with the smallest input for
+  each, and with `write: true` adds the import where none do. Needs OPA 1.23.
+- `rego_policy_diff` now looks for an input on which two policies decide
+  differently, starting from yours or from none, and reports the smallest one.
+  Finding none is not a proof, and the result says how many were tried.
+- Regal comes with the npm package and the plugin, so `rego_lint`, `rego_fix` and
+  `rego_security_audit` work without installing anything. `REGAL_BINARY` and a
+  `regal` on `PATH` still come first. The download grows by about 12.5 MB. Regal
+  has no build for Intel Macs, so there it still has to be installed.
+- `OPA_MCP_ISOLATE_POLICIES=1` evaluates Rego without network or file access, for
+  policies from places you do not control.
+- `OPA_MCP_TOOLSETS` offers only some groups of tools, for a client that loads
+  every definition into the model's context.
+- `rego_security_audit` has eight checks of its own next to Regal's, among them a
+  decision that is true by default, JWT claims read without verifying the token,
+  and patterns that are not anchored. It also takes a policy as text.
+- `rego_migrate_v1` converts a whole project and compares it with the original on
+  your `inputs`. With `write: true` it replaces the files, all or none.
+- `rego_generate_test_skeleton` writes a test for each definition, with inputs
+  that make it hold, and one for each field going missing.
+- `rego_describe_policy`, `rego_generate_test_skeleton` and `rego_verify` read
+  files, `rego_test` takes inline `source` and `tests`, and `rego_coverage_gaps`
+  quotes the lines tests miss.
+- `rego_check` with `capabilities: "v1.4.0"` says whether a policy runs on that
+  OPA version and what it lacks.
+- `opa_status` shows each plugin and bundle of a running OPA, and
+  `opa_query_decision` returns the decision id, OPA's warnings and, on request,
+  the bundle revisions.
+- `conftest_test` and `conftest_verify` take several policy folders,
+  `capabilities` and `strictBuiltinErrors`.
+- A query that names no rule says so and suggests the likely name.
+- New arguments: `ignore` and `bundle` on `rego_eval`, `rego_compile_query` and
+  `rego_bench`, `scope` on `opa_bundle_build`, `onConflict` on `rego_fix`, and a
+  range of lines on `opa_get_policy`.
+- A [reference of every tool and argument](https://github.com/OrygnsCode/opa-mcp-server/blob/main/docs/tools.md).
+
+### Changed
+
+- A check that had nothing to check is no longer a pass. `rego_check`,
+  `rego_lint` and `rego_security_audit` on a folder without Rego, and an
+  `opa_exec` that found nothing to evaluate, are errors. `conftest_test` does not
+  pass an empty config, a document conftest missed or a rule that broke on a
+  built-in error; `notChecked` says why. `conftest_verify` does not pass when
+  every test was skipped.
+- An `input` that starts as JSON and does not parse is refused, and so is a file
+  path given as `input` or `source`. Both were evaluated as text, which has no
+  fields, so `allow if not input.blocked` was true.
+- Results that changed shape: `rego_policy_diff` lists what a set `added` and
+  `removed`, and gives `equal: null` for two undefined results; `rego_deps` names
+  references as text; `rego_compile_query` returns `outcome` and the residual
+  policy as Rego (`ast: true` for the tree); failing tests carry a short readable
+  trace, and `printed` replaces the base64 `output`; `explain` on
+  `opa_query_decision` returns readable lines; `opa_exec` has `failed` only with a
+  gate. `force` on `rego_fix` has no effect any more.
+- `rego_test_multiroot` runs every test in the tree, as `opa test` does, and lists
+  what it left out under `notRun`.
+- `rego_security_audit` follows the rule levels a project sets.
+- A `conftest.toml` no longer changes what the `conftest_*` tools do. The result
+  names the file and what it sets.
+- Relative paths are looked up in the allowed folders, and `~/`, `file:` addresses
+  and quoted paths are understood. A path that could mean several places is
+  reported.
+- Errors from a running OPA have specific codes and OPA's own message, and a
+  failed connection says why.
+- `opa_*_data` and `opa_query_decision` refuse `segments` that start with `data`.
+- The prompt `policy_review_checklist` accepts a path, and
+  `policy_authoring_assistant` no longer has `package_name`.
+
+### Deprecated
+
+- `rego_eval_with_profile` and `rego_eval_with_coverage` are now `profile` and
+  `coverage` on `rego_eval`, and `rego_explain_decision` replaces
+  `rego_eval_with_explain`. The old names are not listed but still answer, with a
+  warning.
+
+### Fixed
+
+- `rego_fix` could delete the policies it was given on Windows when a `.regal`
+  folder lay above the project, and could overwrite a file it was not asked to
+  fix. It now writes every change or none.
+- `rego_format`, `rego_format_write` and `rego_fix` compare the parsed policy
+  before and after formatting and refuse a result that says something else.
+- `opa_bundle_build` replaces only bundles. It replaced whatever file `output`
+  named.
+- Numbers above 2^53, such as nanosecond timestamps, come back exact. They were
+  rounded, which could change a decision.
+- `rego_test_multiroot` could report `allPassed: true` while tests in the tree
+  failed, and a large test, `opa_exec` or Conftest run could lose its verdict and
+  counts to the response cap.
+- `opa_compile_query` turned a rule that is not true or false into a data filter
+  that matches every row. It is an error now.
+- The advice `rego_security_audit` gave for `not deny` could turn a policy that
+  refused everything into one that allowed an empty input.
+- Three of the policies under `opa://patterns` let some requests through: the rate
+  limit without a principal, ABAC with two `null` ids, and the agent example's mail
+  rule. The Terraform example missed inline admin policies. If you copied one,
+  compare it with the new version.
+- Data paths such as `a["b.c"][0]` and `/v1/data/...` were stored or looked up as a
+  document of that literal name, and `opa_put_data` on an array element inserted
+  beside it instead of replacing it.
+- `OPA_MCP_NO_CLIENT_ROOTS=true` and `OPA_MCP_NO_NOTICES=true` had no effect; only
+  `1` counted. A value that is neither on nor off now stops the server.
+- The explain tools failed on small policies that loop over their input, and could
+  call a rule defined because of one with the same name in another package.
+- `rego_verify` gives up after 20 seconds instead of sometimes not answering, and
+  an unknown rule name is an error.
+- `rego_infer_input_schema` follows `import input as x` and helpers in other files.
+- `rego_coverage_gaps` reports `NO_TESTS_FOUND` when no test ran, instead of 0%.
+- `ignoreFiles` on `rego_lint` and `rego_security_audit` adds to the project's
+  ignore list instead of replacing it.
+- A folder given together with a file inside it loaded the file twice on Windows,
+  which made valid policies fail to compile.
+- A server that is not OPA, such as a sign-in page, is no longer reported as a
+  healthy OPA.
+- A timeout costs one test root instead of every result, `rego_migrate_v1` accepts
+  a module that uses code in another file, coverage on Linux and macOS lists each
+  file once, and policy ids that contain `..` can be read and deleted.
+
+### Security
+
+- A policy, configuration or path could reach files outside the allowed folders:
+  through a schema's `$ref` in `rego_check` and `rego_check_schema`, through
+  Jsonnet imports, HOCON includes and `parse_config` in Conftest, through a comma
+  in a Conftest path, through a colon in a path on Linux and macOS, and through
+  `capabilities.from.file` in a Regal configuration. All are refused.
+- `rego_fix` could move files to folders outside the allowed ones, and `rego_format_write`
+  wrote to `.git`, `.claude` and other protected folders inside a folder it was
+  given.
+- `conftest_pull` kept a folder that git takes for a repository by its content. Git
+  runs commands named in such a folder's configuration.
+- Linting policy text ran custom Regal rules from a `.regal` folder above the temp
+  folder, which on a shared `/tmp` can belong to another user.
+- A redirect from `OPA_URL` is refused. Following one sent the decision request
+  without its input, so `allow if not input.suspended` could answer true.
+- On Windows, a path on a network share is refused before it is looked up, which
+  connected to the host it names and could offer it the account's credentials.
+- On Windows, `OPA_MCP_BLOCK_ENV` did not withhold variables the system fills in,
+  such as `USERNAME` and `TEMP`. They now reach the policy empty.
+- Explanations leave out values from `opa.runtime()` and fields named like secrets,
+  `opa_config` and `opa_status` leave out the query of an address, and `OPA_TOKEN`
+  is cut from what a server answers.
+
 ## [0.14.0] - 2026-12-20
 
 ### Added
@@ -2364,7 +2516,8 @@ wrappers end-to-end. CI matrix: Ubuntu, macOS, and Windows on Node
 20 and 22, plus CodeQL security scanning and weekly Dependabot updates
 for npm, GitHub Actions, and Docker base images.
 
-[Unreleased]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/OrygnsCode/opa-mcp-server/compare/v0.11.2...v0.12.0

@@ -190,7 +190,7 @@ describe('the analysis tools on v0', () => {
       paths: [join(work, 'gate.rego')],
     });
     expect(without.error?.code).toBe('INVALID_REGO');
-    expect(without.error?.hint).toMatch(/set `v0Compatible`/);
+    expect(without.error?.hint).toMatch(/`v0Compatible: true`/);
 
     const withFlag = await callTool<{ inputPaths: string[] }>(s, 'rego_infer_input_schema', {
       paths: [join(work, 'gate.rego')],

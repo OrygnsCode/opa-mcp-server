@@ -1,13 +1,14 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   baseConfig,
   callTool,
   fixturePath,
+  getToolHandler,
   makeServer,
   resolvedArgs,
   spawnFailure,
@@ -38,6 +39,9 @@ const evalSuccessStdout = (overrides: Record<string, unknown> = {}): string =>
 
 beforeEach(() => {
   mockRun.mockReset();
+  // A run beyond the ones a test sets up, such as the look for a mistyped rule
+  // name or for the traces of failing tests, finds nothing.
+  mockRun.mockResolvedValue(spawnFailure(1));
 });
 
 afterEach(() => {
@@ -642,6 +646,260 @@ describe('rego_eval batch', () => {
   });
 });
 
+describe('exact numbers', () => {
+  const call = async (tool: string, args: Record<string, unknown>) => {
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const signal = new AbortController().signal;
+    const handler = getToolHandler(server, tool);
+    const result = await handler(args, { mcpReq: { id: 0, signal } });
+    // Read as text: JSON.parse would round what is being checked.
+    return result.content[0]!.text;
+  };
+
+  it('returns a number too large for a double as opa printed it', async () => {
+    mockRun.mockResolvedValue(
+      spawnSuccess('{"result":[{"expressions":[{"value":1704067200123456789}]}]}'),
+    );
+    expect(await call('rego_eval', { query: 'x' })).toContain('"value":1704067200123456789}');
+    expect(await call('rego_eval', { query: 'x', inputs: [{}] })).toContain('1704067200123456789}');
+  });
+
+  it('keeps one in a trace, a conflict and an exec result', async () => {
+    mockRun.mockResolvedValueOnce(
+      spawnSuccess('{"explanation":[{"Node":{"type":"number","value":9007199254740993}}]}'),
+    );
+    expect(await call('rego_eval_with_explain', { query: 'x' })).toContain('9007199254740993');
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(2, '', '{"errors":[{"code":"eval_x","details":{"n":9007199254740993}}]}'),
+    );
+    expect(await call('rego_eval', { query: 'x' })).toContain('"n":9007199254740993');
+    mockRun.mockResolvedValueOnce(
+      spawnSuccess('{"result":[{"path":"/w/a.json","result":9007199254740993}]}'),
+    );
+    expect(await call('opa_exec', { inputPaths: [validInputPath()], decision: 'a/b' })).toContain(
+      '"result":9007199254740993',
+    );
+  });
+
+  it('says when an input value may have been rounded before it arrived', async () => {
+    mockRun.mockResolvedValue(spawnSuccess(evalSuccessStdout()));
+    const id = 9007199254740992;
+    expect(await call('rego_eval', { query: 'x', input: { user: { id } } })).toMatch(
+      /`input\.user\.id` arrived as 9007199254740992/,
+    );
+    expect(await call('rego_eval', { query: 'x', inputs: [{}, [id]] })).toMatch(
+      /`inputs\[1\]\[0\]` arrived/,
+    );
+    expect(await call('rego_eval', { query: 'x', input: `{"id":${id}}` })).not.toMatch(/arrived/);
+  });
+});
+
+describe('a query that names no rule', () => {
+  const deps = (...rules: string[]) =>
+    spawnSuccess(
+      JSON.stringify({
+        virtual: rules.map((r) => r.split('.').map((value) => ({ type: 'string', value }))),
+      }),
+    );
+  const run = async (args: Record<string, unknown>, tool = 'rego_eval') => {
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    return callTool<{ hint?: string }>(server, tool, args);
+  };
+  const source = 'package authz\nallow if not input.banned';
+
+  it('says so, for one input and for a batch in which nothing is defined', async () => {
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess('{}'))
+      .mockResolvedValueOnce(deps('data.authz.allow'));
+    expect((await run({ query: 'data.authz.alow', source })).data?.hint).toMatch(
+      /Did you mean data\.authz\.allow/,
+    );
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess('{}'))
+      .mockResolvedValueOnce(spawnSuccess('{}'))
+      .mockResolvedValueOnce(deps('data.authz.allow'));
+    const env = await run({ query: 'data.main.allow', source, inputs: [{}, { banned: true }] });
+    expect(env.data?.hint).toMatch(/Nothing is defined at data\.main\.allow/);
+    // Before the entries, where it cannot be missed.
+    expect(Object.keys(env.data!)[0]).toBe('hint');
+  });
+
+  it('asks opa nothing more when some input has a value', async () => {
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess('{}'))
+      .mockResolvedValueOnce(spawnSuccess(evalSuccessStdout()));
+    const env = await run({ query: 'data.authz.allow', source, inputs: [{ banned: true }, {}] });
+    expect(env.data?.hint).toBeUndefined();
+    expect(mockRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives the full name for a rule asked for without `data.`', async () => {
+    const unsafe = JSON.stringify({
+      errors: [{ code: 'rego_unsafe_var_error', message: 'var authz is unsafe' }],
+    });
+    for (const tool of ['rego_eval', 'rego_bench', 'rego_compile_query']) {
+      mockRun.mockReset();
+      mockRun.mockImplementation((_binary, { args }) =>
+        Promise.resolve(
+          args[0] === 'deps' ? deps('data.authz.allow') : spawnFailure(2, '', unsafe),
+        ),
+      );
+      const env = await run({ query: 'authz.allow', paths: [validRegoPath()] }, tool);
+      expect(env.error?.code, tool).toBe('INVALID_REGO');
+      expect(env.error?.hint, tool).toContain('try data.authz.allow');
+    }
+  });
+});
+
+describe('a file path in place of its content', () => {
+  const run = async (args: Record<string, unknown>, tool = 'rego_eval') => {
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    return callTool(server, tool, args);
+  };
+
+  it.each([
+    ['input', { input: 'configs/input.json' }],
+    ['input', { input: ' request.YAML ' }],
+    ['input', { input: fixturePath('policies') }],
+    ['inputs[1]', { inputs: [{}, validInputPath()] }],
+  ])('is refused as `%s`', async (name, args) => {
+    const env = await run({ query: 'data.x.allow', ...args });
+    expect(env.error).toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringContaining(`\`${name}\``),
+      hint: expect.stringContaining('`inputPath`'),
+    });
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('is refused as a policy or a test module', async () => {
+    const path = validRegoPath();
+    expect((await run({ query: 'data.x', source: path })).error?.hint).toContain('`paths`');
+    expect((await run({ source: path }, 'rego_test')).error?.code).toBe('INVALID_INPUT');
+    const env = await run({ source: 'package x', tests: 'x_test.rego' }, 'rego_test');
+    expect(env.error?.message).toContain('`tests`');
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('leaves any other text alone, a path outside the allowed folders included', async () => {
+    mockRun.mockResolvedValue(spawnSuccess(evalSuccessStdout()));
+    for (const input of ['alice', '/api/v1/users', '../../secrets', 'a.b', '{"file":"a.json"}']) {
+      expect((await run({ query: 'x', input })).ok, input).toBe(true);
+    }
+  });
+});
+
+describe('failures at evaluation', () => {
+  const failing = async (stdout: object, stderr = '') => {
+    mockRun.mockResolvedValueOnce(spawnFailure(2, stderr, JSON.stringify(stdout)));
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    return callTool(server, 'rego_eval', { query: 'data.x', paths: [validRegoPath()] });
+  };
+
+  it('returns what the policy printed before it failed', async () => {
+    const errors = [{ code: 'eval_conflict_error', message: 'conflict' }];
+    const env = await failing({ errors }, 'dbg {"a": true}\n');
+    expect(env.error?.details).toEqual({ errors, printed: ['dbg {"a": true}'] });
+  });
+
+  it('says how to leave out the fixtures that conflict', async () => {
+    const env = await failing({ errors: [{ message: 'good.json: merge error: conflicting' }] });
+    expect(env.error).toMatchObject({
+      code: 'EVAL_ERROR',
+      hint: expect.stringMatching(/`ignore`.*`bundle`/),
+    });
+  });
+});
+
+describe('an input file with more documents than opa reads', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'orygn-docs-'));
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+
+  it.each([
+    ['rego_eval', evalSuccessStdout()],
+    ['rego_bench', JSON.stringify({ N: 1, T: 1 })],
+    ['rego_compile_query', '# Query 1\ninput.x\n'],
+  ])('is said to be one by %s', async (tool, stdout) => {
+    const file = join(dir, 'all.yaml');
+    await writeFile(file, 'kind: Service\n---\nkind: Pod\n');
+    mockRun.mockResolvedValue(spawnSuccess(stdout));
+    const server = makeServer();
+    registerEvaluationTools(server, { ...baseConfig, allowedPaths: [dir] });
+    const args = {
+      query: 'x',
+      inputPath: file,
+      ...(tool === 'rego_compile_query' ? { unknowns: ['data.y'] } : {}),
+    };
+    const env = await callTool<{ hint?: string }>(server, tool, args);
+    expect(env.data?.hint).toMatch(/all\.yaml holds 2 YAML documents.*conftest_test/);
+    await writeFile(file, '---\nkind: Service\n');
+    expect((await callTool<{ hint?: string }>(server, tool, args)).data?.hint).toBeUndefined();
+  });
+});
+
+describe('eval results over the response cap', () => {
+  const run = async (args: Record<string, unknown>, tool = 'rego_eval') => {
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    return callTool<Record<string, unknown>>(server, tool, { query: 'x', ...args });
+  };
+  const huge = 'x'.repeat(120_000);
+
+  it('drops only the entry of a batch that is too large', async () => {
+    mockRun.mockImplementation((_binary, { stdin }) =>
+      Promise.resolve(
+        spawnSuccess(
+          evalSuccessStdout({
+            result: [{ expressions: [{ value: stdin === '{"n":1}' ? huge : 'small' }] }],
+          }),
+        ),
+      ),
+    );
+    const env = await run({ inputs: [{ n: 0 }, { n: 1 }, { n: 2 }] });
+    expect(env.truncated).toBe(true);
+    expect(env.data).toMatchObject({
+      errorCount: 0,
+      batch: [
+        { index: 0, defined: true, result: [{ expressions: [{ value: 'small' }] }] },
+        { index: 1, defined: true, resultOmitted: expect.any(Number) },
+        { index: 2, defined: true, result: [{ expressions: [{ value: 'small' }] }] },
+      ],
+    });
+  });
+
+  it('keeps whether there was a value when the value itself does not fit', async () => {
+    mockRun.mockResolvedValueOnce(
+      spawnSuccess(evalSuccessStdout({ result: [{ expressions: [{ value: huge }] }] }), 'dbg\n'),
+    );
+    const env = await run({});
+    expect(env.data).toEqual({
+      defined: true,
+      printed: [],
+      printedOmitted: 1,
+      resultOmitted: expect.any(Number),
+    });
+  });
+
+  it('gives up covered lines before the result', async () => {
+    const covered = Array.from({ length: 4000 }, (_, row) => ({ start: { row }, end: { row } }));
+    const coverage = { files: { '/w/a.rego': { covered, coverage: 50 } }, coverage: 50 };
+    mockRun.mockResolvedValueOnce(spawnSuccess(evalSuccessStdout({ coverage })));
+    const env = await run({}, 'rego_eval_with_coverage');
+    expect(env.data).toMatchObject({
+      defined: true,
+      result: [{}],
+      coverage: { files: { '/w/a.rego': { coverage: 50 } }, coverage: 50 },
+    });
+  });
+});
+
 describe('the nothing-loaded hint', () => {
   const hintFor = async (args: Record<string, unknown>, tool = 'rego_eval') => {
     const server = makeServer();
@@ -660,8 +918,14 @@ describe('the nothing-loaded hint', () => {
 
   it('reads a partial evaluation as undefined only when no residual is left', async () => {
     mockRun.mockResolvedValue(spawnSuccess(JSON.stringify({ partial: { queries: [[]] } })));
-    expect(await hintFor({ query: 'data.x.allow' }, 'rego_compile_query')).toBeUndefined();
+    expect(await hintFor({ query: 'data.x.allow', partial: true })).toBeUndefined();
     mockRun.mockResolvedValue(spawnSuccess(JSON.stringify({ partial: {} })));
+    expect(await hintFor({ query: 'data.x.allow', partial: true })).toMatch(
+      /No policy or data was loaded/,
+    );
+    mockRun.mockResolvedValue(spawnSuccess('# Query 1\n\n'));
+    expect(await hintFor({ query: 'data.x.allow' }, 'rego_compile_query')).toBeUndefined();
+    mockRun.mockResolvedValue(spawnSuccess(''));
     expect(await hintFor({ query: 'data.x.allow' }, 'rego_compile_query')).toMatch(
       /No policy or data was loaded/,
     );
@@ -675,7 +939,7 @@ describe('the nothing-loaded hint', () => {
   });
 });
 
-// ─── eval variants — verify each sets the right flag ──────────────────────
+// ─── eval variants - verify each sets the right flag ──────────────────────
 
 describe('rego_eval_with_explain', () => {
   it('attaches --explain=full', async () => {
@@ -708,6 +972,22 @@ describe('rego_eval_with_profile', () => {
     const args = mockRun.mock.calls[0]![1].args;
     expect(args).toContain('--profile');
     expect(args).toContain('--metrics');
+  });
+
+  it('returns the slowest expressions and says how many there were', async () => {
+    const profile = Array.from({ length: 61 }, (_, i) => ({ total_time_ns: 1000 - i }));
+    mockRun.mockResolvedValue(spawnSuccess(evalSuccessStdout({ profile })));
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const run = (args: object) =>
+      callTool<{ profile: unknown[]; profileTotal: number }>(server, 'rego_eval_with_profile', {
+        query: 'data.x',
+        paths: [validRegoPath()],
+        ...args,
+      });
+    const env = await run({});
+    expect(env.data).toMatchObject({ profile: profile.slice(0, 10), profileTotal: 61 });
+    expect((await run({ limit: 30 })).data?.profile).toHaveLength(30);
   });
 });
 
@@ -989,21 +1269,111 @@ describe('rego_test', () => {
     expect((env.error?.details as { stderr?: string }).stderr).toContain('rego_parse_error');
   });
 
-  it('forwards --verbose and --run flags in normal mode', async () => {
+  it('forwards --run', async () => {
     mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
     const server = makeServer();
     registerEvaluationTools(server, baseConfig);
-    await callTool(server, 'rego_test', {
-      paths: [validRegoPath()],
-      verbose: true,
-      runPattern: '^test_a',
-    });
+    await callTool(server, 'rego_test', { paths: [validRegoPath()], runPattern: '^test_a' });
     const args = mockRun.mock.calls[0]![1].args;
-    expect(args).toContain('--verbose');
-    expect(args).toContain('--run');
-    expect(args).toContain('^test_a');
+    expect(args[args.indexOf('--run') + 1]).toBe('^test_a');
     expect(args).not.toContain('--coverage'); // not set
     expect(args).not.toContain('--threshold'); // not set
+  });
+
+  it.each([
+    [
+      'timeout',
+      'Error: invalid argument "200" for "--timeout" flag: must be a duration like "30s"\nUsage:\n  opa test <path>',
+    ],
+    ['runPattern', 'error parsing regexp: missing closing ): `(`'],
+  ])('reports a bad `%s` as an argument, not as a broken policy', async (name, stderr) => {
+    mockRun.mockResolvedValueOnce(spawnFailure(1, stderr));
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const env = await callTool(server, 'rego_test', { paths: [validRegoPath()], [name]: '(' });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.message).toContain(`\`${name}\``);
+    expect(JSON.stringify(env)).not.toContain('Usage');
+  });
+
+  it('keeps the results when only the coverage run times out', async () => {
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])))
+      .mockResolvedValueOnce(spawnTimedOut());
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const env = await callTool(server, 'rego_test', { paths: [validRegoPath()], coverage: true });
+    expect(env.data).toMatchObject({ allPassed: true, passed: 1 });
+    expect(env.warnings?.[0]).toMatch(/Coverage was not measured.*timeout/);
+  });
+
+  it.each([
+    ['good.json: merge error: conflicting values', /`ignorePatterns`/],
+    ['rego_type_error: multiple default rules data.main.allow found', /rego_test_multiroot/],
+  ])('says what to do about %j', async (stderr, hint) => {
+    mockRun.mockResolvedValueOnce(spawnFailure(1, stderr));
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const env = await callTool(server, 'rego_test', { paths: [validRegoPath()] });
+    expect(env.error).toMatchObject({ code: 'INVALID_REGO', hint: expect.stringMatching(hint) });
+  });
+
+  describe('a file that was not given', () => {
+    let dir: string;
+    const run = async (...names: string[]) => {
+      const server = makeServer();
+      registerEvaluationTools(server, { ...baseConfig, allowedPaths: [dir] });
+      return callTool<{ hint?: string }>(server, 'rego_test', {
+        paths: names.map((name) => join(dir, name)),
+      });
+    };
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'orygn-missing-'));
+      await mkdir(join(dir, 'tests'));
+      await writeFile(join(dir, 'authz.rego'), 'package authz\nallow if input.ok\n');
+      await writeFile(
+        join(dir, 'authz_test.rego'),
+        'package authz_test\nimport data.authz\ntest_a if authz.allow\n',
+      );
+      await writeFile(join(dir, 'tests', 'own_test.rego'), 'package authz\ntest_b if allow\n');
+      await writeFile(join(dir, 'alone.rego'), 'package alone\n');
+    });
+    afterEach(() => rm(dir, { recursive: true, force: true }));
+
+    it('is named when it holds the tests', async () => {
+      mockRun.mockResolvedValue(spawnSuccess('[]'));
+      const env = await run('authz.rego');
+      expect(env.error?.code).toBe('NO_TESTS_FOUND');
+      expect(env.error?.hint).toContain(join(dir, 'authz_test.rego'));
+      expect((await run('alone.rego')).error?.hint).not.toContain('alone_test.rego');
+    });
+
+    it('is named when it holds the policy the failing tests refer to', async () => {
+      const failing = [{ name: 'test_a', fail: true, duration: 1 }];
+      mockRun.mockResolvedValue(spawnFailure(2, '', JSON.stringify(failing)));
+      for (const given of ['authz_test.rego', 'tests']) {
+        const hint = (await run(given)).data?.hint;
+        expect(hint, given).toContain(`data.authz (${join(dir, 'authz.rego')})`);
+      }
+      expect((await run('authz_test.rego', 'authz.rego')).data?.hint).toBeUndefined();
+      expect((await run('.')).data?.hint).toBeUndefined();
+    });
+  });
+
+  it('runs inline modules, alone or with paths', async () => {
+    mockRun.mockResolvedValue(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const run = (args: Record<string, unknown>) => callTool(server, 'rego_test', args);
+    expect((await run({ source: 'package a', tests: 'package a_test' })).ok).toBe(true);
+    expect((await run({ paths: [validRegoPath()], tests: 'package a_test' })).ok).toBe(true);
+    const files = mockRun.mock.calls.map(([, { args }]) => args.slice(2).map((a) => basename(a)));
+    expect(files).toEqual([
+      ['source.rego', 'tests.rego'],
+      ['rbac.rego', 'tests.rego'],
+    ]);
+    expect((await run({})).error?.message).toContain('`source` and `tests`');
+    expect((await run({ source: 'package a', bundle: true })).error?.code).toBe('INVALID_INPUT');
   });
 
   // ─── coverage mode ────────────────────────────────────────────────────
@@ -1147,7 +1517,7 @@ describe('rego_test', () => {
     expect(env.data?.coverage).toBeUndefined();
     expect(env.data?.thresholdMet).toBeUndefined();
     expect(env.warnings?.[0]).toMatch(/Coverage was not measured/);
-    expect(mockRun).toHaveBeenCalledTimes(1);
+    for (const [, { args }] of mockRun.mock.calls) expect(args).not.toContain('--coverage');
   });
 
   it('keeps the counts and the report for a suite holding a todo test', async () => {
@@ -1234,97 +1604,127 @@ describe('rego_test', () => {
 
   // ─── varValues ────────────────────────────────────────────────────────
 
-  it('forwards --var-values to opa when varValues: true', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
-    const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    await callTool(server, 'rego_test', {
-      paths: [validRegoPath()],
-      varValues: true,
-    });
-    expect(mockRun.mock.calls[0]![1].args).toContain('--var-values');
-  });
+  // ─── traces ───────────────────────────────────────────────────────────
 
-  it('does not forward --var-values when varValues is false', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
-    const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    await callTool(server, 'rego_test', {
-      paths: [validRegoPath()],
-      varValues: false,
-    });
-    expect(mockRun.mock.calls[0]![1].args).not.toContain('--var-values');
+  /** A trace event as opa prints it, for a test in p_test.rego. */
+  const event = (Op: string, row: number, name = 'x') => ({
+    Op,
+    Node: { index: 0, terms: { type: 'var', value: name } },
+    Location: { file: '/w/p_test.rego', row, col: 1 },
+    QueryID: 1,
+    ParentID: 0,
   });
-
-  it('does not forward --var-values when varValues is omitted', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
+  /** The events opa wraps around every test, which carry no file. */
+  const wrapper = (Op: string) => ({ ...event(Op, 1), Location: { file: '', row: 1, col: 1 } });
+  type TraceEnv = {
+    failed: number;
+    tracesOmitted?: number;
+    results: Array<{ name?: string; fail?: boolean; trace?: string[]; printed?: string[] }>;
+  };
+  const runTraced = async (input: Record<string, unknown> = {}, config = baseConfig) => {
     const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    await callTool(server, 'rego_test', { paths: [validRegoPath()] });
-    expect(mockRun.mock.calls[0]![1].args).not.toContain('--var-values');
-  });
+    registerEvaluationTools(server, config);
+    return callTool<TraceEnv>(server, 'rego_test', { paths: [validRegoPath()], ...input });
+  };
 
-  it('can combine varValues: true with verbose: true', async () => {
-    // --var-values is only meaningful alongside --verbose; the tool should pass
-    // both flags without conflict.
-    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
-    const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    await callTool(server, 'rego_test', {
-      paths: [validRegoPath()],
-      verbose: true,
-      varValues: true,
-    });
-    const args = mockRun.mock.calls[0]![1].args;
-    expect(args).toContain('--verbose');
-    expect(args).toContain('--var-values');
-  });
-
-  it('preserves test records with trace data when varValues is set', async () => {
-    // When --var-values is set, OPA adds a `trace` array to each failing test
-    // record. The tool must not strip unknown fields -- they pass through as-is.
-    const traceRecord = {
-      name: 'test_table_case',
-      fail: true,
-      duration: 5,
-      trace: [
-        {
-          op: 'Eval',
-          node: { type: 'Every' },
-          locals: [{ key: 'tc', value: { input: {}, expected: true } }],
-        },
-      ],
-    };
-    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify([traceRecord])));
-    const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    const env = await callTool<{
-      results: Array<{ name?: string; trace?: unknown; fail?: boolean }>;
-    }>(server, 'rego_test', { paths: [validRegoPath()], varValues: true });
-    expect(env.ok).toBe(true);
-    expect(env.data?.results[0]?.trace).toBeDefined();
-    expect(env.data?.results[0]?.fail).toBe(true);
-  });
-
-  it('keeps tracing flags on the results run and the threshold on the coverage run', async () => {
-    // Coverage overrides tracing in opa, so --var-values belongs to the run
-    // that produces the records.
+  it('runs the failing tests again with tracing and returns the trace as lines', async () => {
+    const failing = { package: 'data.p_test', name: 'test_bad', fail: true, duration: 1 };
     mockRun
-      .mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])))
-      .mockResolvedValueOnce(spawnSuccess(JSON.stringify({ coverage: 90 })));
-    const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    await callTool(server, 'rego_test', {
-      paths: [validRegoPath()],
-      varValues: true,
-      threshold: 80,
+      .mockResolvedValueOnce(
+        spawnFailure(
+          2,
+          '',
+          JSON.stringify([{ package: 'data.p_test', name: 'test_ok', duration: 1 }, failing]),
+        ),
+      )
+      .mockResolvedValueOnce(
+        spawnFailure(
+          2,
+          '',
+          JSON.stringify([
+            {
+              ...failing,
+              trace: [wrapper('Enter'), event('Enter', 3), event('Fail', 4), wrapper('Fail')],
+            },
+          ]),
+        ),
+      );
+    const env = await runTraced();
+    expect(mockRun.mock.calls[0]![1].args).not.toContain('--verbose');
+    const again = mockRun.mock.calls[1]![1].args;
+    expect(again).toContain('--verbose');
+    expect(again[again.indexOf('--run') + 1]).toBe('^(?:data\\.p_test\\.test_bad)$');
+    // The failing test first, whatever order opa printed.
+    expect(env.data?.results.map((r) => r.name)).toEqual(['test_bad', 'test_ok']);
+    expect(env.data?.results[0]!.trace).toEqual([
+      'p_test.rego:3 Enter x',
+      'p_test.rego:4 | Fail x',
+    ]);
+    expect(env.data?.results[1]!.trace).toBeUndefined();
+  });
+
+  it('starts no second run when nothing failed', async () => {
+    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_ok', duration: 1 }])));
+    await runTraced({ verbose: true });
+    expect(mockRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the outcome when the traced run brings nothing', async () => {
+    mockRun
+      .mockResolvedValueOnce(
+        spawnFailure(2, '', JSON.stringify([{ name: 'test_bad', fail: true, duration: 1 }])),
+      )
+      .mockResolvedValueOnce(spawnTimedOut());
+    const env = await runTraced();
+    expect(env.ok).toBe(true);
+    expect(env.data).toMatchObject({ failed: 1, results: [{ name: 'test_bad', fail: true }] });
+    expect(env.data?.results[0]!.trace).toBeUndefined();
+  });
+
+  it('shortens a long trace unless verbose asks for all of it', async () => {
+    const failing = { name: 'test_bad', fail: true, duration: 1 };
+    const trace = Array.from({ length: 100 }, (_, i) => event('Fail', i + 1));
+    const answers = () =>
+      mockRun
+        .mockResolvedValueOnce(spawnFailure(2, '', JSON.stringify([failing])))
+        .mockResolvedValueOnce(spawnFailure(2, '', JSON.stringify([{ ...failing, trace }])));
+    answers();
+    const short = (await runTraced()).data!.results[0]!.trace!;
+    expect(short).toHaveLength(31);
+    expect(short[20]).toMatch(/70 lines left out/);
+    expect(short.at(-1)).toContain('p_test.rego:100');
+    answers();
+    expect((await runTraced({ verbose: true })).data!.results[0]!.trace).toHaveLength(100);
+  });
+
+  it('asks for the traces of ten failing tests, and of all of them when verbose', async () => {
+    const records = Array.from({ length: 12 }, (_, i) => ({
+      name: `test_${i}`,
+      fail: true,
+      duration: 1,
+    }));
+    mockRun.mockResolvedValue(spawnFailure(2, '', JSON.stringify(records)));
+    const asked = (call: number): number => {
+      const args = mockRun.mock.calls[call]![1].args;
+      return args[args.indexOf('--run') + 1]!.split('|').length;
+    };
+    await runTraced();
+    expect(asked(1)).toBe(10);
+    await runTraced({ verbose: true });
+    expect(asked(3)).toBe(12);
+  });
+
+  it('returns what a test printed, decoded', async () => {
+    const output = Buffer.from('hello from test 42\nzw\u00f6lf\n').toString('base64');
+    mockRun.mockResolvedValueOnce(
+      spawnSuccess(JSON.stringify([{ name: 'test_ok', duration: 1, output }])),
+    );
+    const env = await runTraced();
+    expect(env.data?.results[0]).toEqual({
+      name: 'test_ok',
+      duration: 1,
+      printed: ['hello from test 42', 'zw\u00f6lf'],
     });
-    const results = mockRun.mock.calls[0]![1].args;
-    expect(results).toContain('--var-values');
-    expect(results).not.toContain('--threshold');
-    const coverage = mockRun.mock.calls[1]![1].args;
-    expect(coverage).toContain('--threshold');
-    expect(coverage).not.toContain('--var-values');
   });
 
   // ─── new params: ignorePatterns, bundle, count, timeout ───────────────
@@ -1456,154 +1856,235 @@ describe('rego_test', () => {
     expect(mockRun.mock.calls[0]![1].args).not.toContain('--explain');
   });
 
-  // In JSON mode -v, --var-values and --explain fails trace passing tests
-  // too; a passing four-test suite came back at 3 MB. OPA 1.22 gives an
-  // errored test no trace in these modes and a skipped one none at all.
-  const tracedRecords = () => [
-    { name: 'test_pass', duration: 1, trace: [{ op: 'Enter' }] },
-    { name: 'test_fail', fail: true, duration: 1, trace: [{ op: 'Fail' }] },
-    { name: 'test_error', error: { code: 'eval_conflict_error' }, duration: 1 },
-    { name: 'todo_test_later', skip: true, duration: 0 },
-  ];
-  const traceOf = (results: Array<{ name?: string; trace?: unknown }> | undefined, name: string) =>
-    results?.find((r) => r.name === name)?.trace;
-
-  for (const input of [{ explain: 'fails' }, { verbose: true }, { varValues: true }] as const) {
-    it(`keeps traces only where a test failed (${JSON.stringify(input)})`, async () => {
-      mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify(tracedRecords())));
-      const server = makeServer();
-      registerEvaluationTools(server, baseConfig);
-      const env = await callTool<{ results: Array<{ name?: string; trace?: unknown }> }>(
-        server,
-        'rego_test',
-        { paths: [validRegoPath()], ...input },
-      );
-      expect(env.ok).toBe(true);
-      expect(traceOf(env.data?.results, 'test_pass')).toBeUndefined();
-      expect(traceOf(env.data?.results, 'todo_test_later')).toBeUndefined();
-      expect(traceOf(env.data?.results, 'test_fail')).toEqual([{ op: 'Fail' }]);
-      expect(env.data?.results.find((r) => r.name === 'test_error')).toBeDefined();
-    });
-  }
-
   for (const explain of ['full', 'debug', 'notes'] as const) {
-    it(`keeps the traces of passing tests when explain is ${explain}`, async () => {
-      const records = [
-        ...tracedRecords(),
-        { name: 'test_error_traced', error: { code: 'x' }, duration: 1, trace: [{ op: 'Err' }] },
-      ];
-      mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify(records)));
-      const server = makeServer();
-      registerEvaluationTools(server, baseConfig);
-      const env = await callTool<{ results: Array<{ name?: string; trace?: unknown }> }>(
-        server,
-        'rego_test',
-        { paths: [validRegoPath()], explain },
+    it(`traces every test in one run when explain is ${explain}`, async () => {
+      mockRun.mockResolvedValueOnce(
+        spawnFailure(
+          2,
+          '',
+          JSON.stringify([
+            { name: 'test_pass', duration: 1, trace: [event('Eval', 3), event('Redo', 3)] },
+            { name: 'test_fail', fail: true, duration: 1, trace: [event('Fail', 7)] },
+          ]),
+        ),
       );
-      expect(traceOf(env.data?.results, 'test_pass')).toEqual([{ op: 'Enter' }]);
-      expect(traceOf(env.data?.results, 'test_fail')).toEqual([{ op: 'Fail' }]);
-      expect(traceOf(env.data?.results, 'test_error_traced')).toEqual([{ op: 'Err' }]);
+      const env = await runTraced({ explain });
+      expect(mockRun).toHaveBeenCalledTimes(1);
+      expect(env.data?.results.map((r) => [r.name, r.trace])).toEqual([
+        ['test_fail', ['p_test.rego:7 | Fail x']],
+        ['test_pass', ['p_test.rego:3 | Eval x']],
+      ]);
     });
   }
 
-  it('with count, keeps the trace of the run in which a flaky test failed', async () => {
+  it('with count, explains the run in which a flaky test failed', async () => {
     // opa test --count N prints one array per repetition, back to back.
-    const run1 = [{ name: 'test_flaky', duration: 1, trace: [{ op: 'passing-run' }] }];
-    const run2 = [{ name: 'test_flaky', fail: true, duration: 2, trace: [{ op: 'failing-run' }] }];
+    const printed = (text: string) => Buffer.from(text).toString('base64');
+    const run1 = [
+      { name: 'test_flaky', duration: 1, output: printed('good run'), trace: [event('Eval', 1)] },
+    ];
+    const run2 = [
+      {
+        name: 'test_flaky',
+        fail: true,
+        duration: 2,
+        output: printed('bad run'),
+        trace: [event('Fail', 2)],
+      },
+    ];
     mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify(run1) + JSON.stringify(run2)));
+    const env = await runTraced({ explain: 'full', count: 2 });
+    expect(env.data?.results[0]).toEqual({
+      name: 'test_flaky',
+      fail: true,
+      duration: 2,
+      printed: ['bad run'],
+      trace: ['p_test.rego:2 | Fail x'],
+    });
+  });
+
+  it('with count, keeps the worst outcome of each case', async () => {
+    const run = (failing: string[]) =>
+      JSON.stringify([
+        {
+          name: 'test_flaky',
+          duration: 1,
+          ...(failing.length > 0 ? { fail: true } : {}),
+          sub_results: Object.fromEntries(
+            ['a', 'b'].map((name) => [
+              name,
+              { name, ...(failing.includes(name) ? { fail: true } : {}) },
+            ]),
+          ),
+        },
+      ]);
+    mockRun.mockResolvedValueOnce(spawnFailure(2, '', run([]) + run(['b'])));
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const env = await callTool(server, 'rego_test', { paths: [validRegoPath()], count: 2 });
+    expect(env.data).toMatchObject({
+      failed: 1,
+      caseCounts: { total: 2, passed: 1, failed: 1, skipped: 0 },
+      results: [{ sub_results: { a: { name: 'a' }, b: { name: 'b', fail: true } } }],
+    });
+  });
+
+  it('counts the innermost cases of a test under several brackets', async () => {
+    const inner = { '1': { name: '1' }, '2': { name: '2', fail: true } };
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(
+        2,
+        '',
+        JSON.stringify([
+          {
+            package: 'data.p',
+            name: 'test_nested',
+            fail: true,
+            duration: 1,
+            sub_results: {
+              x: { name: 'x', fail: true, sub_results: inner },
+              y: { name: 'y', fail: true, sub_results: inner },
+            },
+          },
+        ]),
+      ),
+    );
     const server = makeServer();
     registerEvaluationTools(server, baseConfig);
     const env = await callTool<{
-      repetitions?: number;
-      results: Array<{ name?: string; fail?: boolean; trace?: unknown }>;
-    }>(server, 'rego_test', { paths: [validRegoPath()], verbose: true, count: 2 });
-    expect(env.data?.repetitions).toBe(2);
-    expect(env.data?.results[0]?.fail).toBe(true);
-    expect(env.data?.results[0]?.trace).toEqual([{ op: 'failing-run' }]);
+      caseCounts: unknown;
+      parameterizedGroups: Record<string, Array<{ name: string; fail?: boolean }>>;
+    }>(server, 'rego_test', { paths: [validRegoPath()] });
+    expect(env.data?.caseCounts).toEqual({ total: 4, passed: 2, failed: 2, skipped: 0 });
+    expect(
+      env.data?.parameterizedGroups['test_nested']!.map((c) => [c.name, c.fail === true]),
+    ).toEqual([
+      ['x/1', false],
+      ['x/2', true],
+      ['y/1', false],
+      ['y/2', true],
+    ]);
   });
+
+  // ─── over the response cap ────────────────────────────────────────────
+
+  const underCap = (env: unknown) =>
+    expect(Buffer.byteLength(JSON.stringify(env))).toBeLessThanOrEqual(baseConfig.maxResponseBytes);
 
   it('drops traces before the counts when the answer is over the cap', async () => {
-    // Three failing tests, each with a 60 KB trace: one fits under the
-    // 100 KB cap, two do not.
-    const big = (op: string) => Array.from({ length: 600 }, () => ({ op, node: 'x'.repeat(90) }));
+    // Three failing tests, each with a trace of about 60 KB: one fits under
+    // the 100 KB cap, two do not.
+    const big = Array.from({ length: 600 }, (_, i) => event('Fail', i, 'n'.repeat(75)));
     const records = [
-      { name: 'test_ok', duration: 1, trace: big('pass') },
-      { name: 'test_one', fail: true, duration: 1, trace: big('one') },
-      { name: 'test_two', fail: true, duration: 1, trace: big('two') },
-      { name: 'test_three', fail: true, duration: 1, trace: big('three') },
+      { name: 'test_ok', duration: 1, trace: big },
+      { name: 'test_one', fail: true, duration: 1, trace: big },
+      { name: 'test_two', fail: true, duration: 1, trace: big },
+      { name: 'test_three', fail: true, duration: 1, trace: big },
     ];
     mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify(records)));
-    const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    const env = await callTool<{
-      passed: number;
-      failed: number;
-      total: number;
-      tracesOmitted?: number;
-      results: Array<{ name?: string; fail?: boolean; trace?: unknown }>;
-    }>(server, 'rego_test', { paths: [validRegoPath()], explain: 'full' });
-    expect(env.ok).toBe(true);
+    const env = await runTraced({ explain: 'full' });
     expect(env.truncated).toBe(true);
-    expect(env.data?.passed).toBe(1);
-    expect(env.data?.failed).toBe(3);
-    expect(env.data?.total).toBe(4);
-    expect(env.data?.results.map((r) => r.name)).toEqual([
-      'test_ok',
-      'test_one',
-      'test_two',
-      'test_three',
-    ]);
-    expect(env.data?.results.every((r) => r.name === 'test_ok' || r.fail === true)).toBe(true);
-    expect(traceOf(env.data?.results, 'test_ok')).toBeUndefined();
-    expect(traceOf(env.data?.results, 'test_one')).toHaveLength(600);
-    expect(traceOf(env.data?.results, 'test_two')).toBeUndefined();
-    expect(traceOf(env.data?.results, 'test_three')).toBeUndefined();
+    expect(env.data).toMatchObject({ allPassed: false, passed: 1, failed: 3, total: 4 });
+    const traced = env.data!.results.filter((r) => r.trace !== undefined).map((r) => r.name);
+    expect(traced).toEqual(['test_one']);
     expect(env.data?.tracesOmitted).toBe(3);
-    // What reaches the client is under the cap.
-    expect(Buffer.byteLength(JSON.stringify(env))).toBeLessThanOrEqual(baseConfig.maxResponseBytes);
+    underCap(env);
   });
 
-  it('counts the traces of old-style parameterized records in their groups too', async () => {
-    // Older OPA named each case in the record; those records also sit in
-    // parameterizedGroups, so dropping their traces must be counted there.
-    const big = Array.from({ length: 700 }, () => ({ op: 'case', node: 'x'.repeat(90) }));
-    const records = [
-      { name: 'test_x[{"a":1}]', fail: true, duration: 1, trace: big },
-      { name: 'test_x[{"a":2}]', duration: 1 },
-    ];
+  it('keeps as many traces of passing tests as fit, when they were asked for', async () => {
+    const big = Array.from({ length: 300 }, (_, i) => event('Eval', i, 'n'.repeat(75)));
+    const records = Array.from({ length: 5 }, (_, i) => ({
+      name: `test_${i}`,
+      duration: 1,
+      trace: big,
+    }));
     mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify(records)));
-    const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    const env = await callTool<{
-      tracesOmitted?: number;
-      results: Array<{ trace?: unknown }>;
-      parameterizedGroups?: Record<string, Array<{ trace?: unknown }>>;
-    }>(server, 'rego_test', { paths: [validRegoPath()], explain: 'full' });
-    expect(env.truncated).toBe(true);
-    const groupTraces = Object.values(env.data?.parameterizedGroups ?? {})
-      .flat()
-      .filter((r) => r.trace !== undefined).length;
-    const resultTraces = (env.data?.results ?? []).filter((r) => r.trace !== undefined).length;
-    // One 63 KB trace fits under the cap; its second copy in the group does not.
-    expect(resultTraces).toBe(1);
-    expect(groupTraces).toBe(0);
-    expect(env.data?.tracesOmitted).toBe(1);
-    expect(Buffer.byteLength(JSON.stringify(env))).toBeLessThanOrEqual(baseConfig.maxResponseBytes);
+    const env = await runTraced({ explain: 'full' });
+    const kept = env.data!.results.filter((r) => r.trace !== undefined).length;
+    expect(kept).toBeGreaterThan(1);
+    expect(env.data?.tracesOmitted).toBe(5 - kept);
+    underCap(env);
   });
 
-  it('leaves an over-cap answer with no traces to the generic truncation', async () => {
+  it('keeps the counts and the failing test of a suite too long to list', async () => {
     const records = Array.from({ length: 2500 }, (_, i) => ({
       name: `test_${'n'.repeat(40)}_${i}`,
       duration: 1,
+      ...(i === 1200 ? { fail: true } : {}),
     }));
-    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify(records)));
-    const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
-    const env = await callTool<{ __truncated?: boolean }>(server, 'rego_test', {
-      paths: [validRegoPath()],
-    });
+    mockRun.mockResolvedValueOnce(spawnFailure(2, '', JSON.stringify(records)));
+    const env = await runTraced();
     expect(env.truncated).toBe(true);
-    expect(env.data?.__truncated).toBe(true);
+    expect(env.data).toMatchObject({
+      allPassed: false,
+      passed: 2499,
+      failed: 1,
+      total: 2500,
+      passingOmitted: 2499,
+    });
+    expect(env.data?.results).toEqual([expect.objectContaining({ fail: true })]);
+  });
+
+  it('keeps the verdict when every one of too many tests fails', async () => {
+    const records = Array.from({ length: 2500 }, (_, i) => ({
+      name: `test_${'n'.repeat(40)}_${i}`,
+      duration: 1,
+      fail: true,
+    }));
+    mockRun.mockResolvedValueOnce(spawnFailure(2, '', JSON.stringify(records)));
+    const env = await runTraced();
+    const data = env.data as unknown as { failed: number; failingOmitted: number };
+    expect(data.failed).toBe(2500);
+    expect(env.data!.results.length).toBeGreaterThan(100);
+    expect(data.failingOmitted).toBe(2500 - env.data!.results.length);
+    underCap(env);
+  });
+
+  it('keeps the failing case of a test with too many cases', async () => {
+    const cases = Object.fromEntries(
+      Array.from({ length: 3000 }, (_, i) => {
+        const name = `case_${'c'.repeat(20)}_${i}`;
+        return [name, { name, ...(i === 1500 ? { fail: true } : {}) }];
+      }),
+    );
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(
+        2,
+        '',
+        JSON.stringify([{ name: 'test_many', fail: true, duration: 1, sub_results: cases }]),
+      ),
+    );
+    const env = await runTraced();
+    expect(env.data).toMatchObject({
+      failed: 1,
+      caseCounts: { total: 3000, passed: 2999, failed: 1 },
+      casesOmitted: 2999,
+      results: [{ name: 'test_many', fail: true }],
+      parameterizedGroups: { test_many: [{ name: expect.stringMatching(/_1500$/), fail: true }] },
+    });
+    underCap(env);
+  });
+
+  it('keeps the threshold verdict and the percentages when coverage is too long', async () => {
+    const lines = Array.from({ length: 400 }, (_, i) => ({ start: { row: i }, end: { row: i } }));
+    const files = Object.fromEntries(
+      Array.from({ length: 30 }, (_, i) => [
+        `/w/mod${i}.rego`,
+        { covered: lines, not_covered: lines.slice(0, 5), coverage: 80 },
+      ]),
+    );
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])))
+      .mockResolvedValueOnce(spawnSuccess(JSON.stringify({ files, coverage: 80 })));
+    const env = await runTraced({ threshold: 10 });
+    expect(env.data).toMatchObject({ allPassed: true, thresholdMet: true, coveragePct: 80 });
+    const kept = (env.data as unknown as { coverage: { files: Record<string, object> } }).coverage;
+    expect(Object.values(kept.files)).toHaveLength(30);
+    expect(kept.files['/w/mod29.rego']).toEqual({
+      not_covered: lines.slice(0, 5),
+      coverage: 80,
+    });
+    underCap(env);
   });
 
   it('passes --v1-compatible when v1Compatible is true', async () => {
@@ -1852,6 +2333,29 @@ describe('rego_bench', () => {
     expect(JSON.stringify(env.error?.details)).toContain('rego_parse_error');
   });
 
+  it('names `count` when repeating the benchmark ran out of time', async () => {
+    mockRun.mockResolvedValue(spawnTimedOut());
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const hint = async (args: object) =>
+      (await callTool(server, 'rego_bench', { query: '1 == 1', ...args })).error?.hint;
+    expect(await hint({ count: 3 })).toContain('`count`');
+    expect(await hint({})).not.toContain('`count`');
+  });
+
+  it('says why a query without a value cannot be timed, naming only its own arguments', async () => {
+    const undefinedResult = JSON.stringify({ errors: [{ message: 'undefined result' }] });
+    mockRun.mockResolvedValueOnce(spawnFailure(1, '', undefinedResult));
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    const env = await callTool(server, 'rego_bench', {
+      query: 'data.x',
+      paths: [validRegoPath()],
+    });
+    expect(env.error?.hint).toContain('`paths`');
+    expect(env.error?.hint).not.toContain('`source`');
+  });
+
   it('rejects calls with both input and inputPath', async () => {
     const server = makeServer();
     registerEvaluationTools(server, baseConfig);
@@ -1926,6 +2430,75 @@ describe('rego_bench', () => {
 // ─── rego_compile_query (partial eval) ────────────────────────────────────
 
 describe('rego_compile_query', () => {
+  const compile = async (args: Record<string, unknown> = {}) => {
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    return callTool<Record<string, unknown>>(server, 'rego_compile_query', {
+      query: 'data.rbac.allow',
+      paths: [validRegoPath()],
+      ...args,
+    });
+  };
+
+  it.each([
+    ['', { outcome: 'never' }],
+    ['# Query 1\n\n', { outcome: 'always' }],
+    ['# Query 1\r\ninput.x\r\n\r\n# Query 2\r\n\r\n', { outcome: 'always' }],
+    [
+      '# Query 1\ndata.partial.a.d\n\n# Module 1\npackage partial.a\n\nd if input.y\n',
+      {
+        outcome: 'conditional',
+        residual: '# Query 1\ndata.partial.a.d\n\n# Module 1\npackage partial.a\n\nd if input.y',
+      },
+    ],
+  ])('reads %j', async (stdout, expected) => {
+    mockRun.mockResolvedValueOnce(spawnSuccess(stdout));
+    expect((await compile()).data).toEqual(expected);
+    expect(mockRun.mock.calls[0]![1].args).toContain('--format=source');
+  });
+
+  it('adds the AST when asked, from a second run', async () => {
+    const partial = { queries: [[{ index: 0 }]] };
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess('# Query 1\ninput.x\n'))
+      .mockResolvedValueOnce(spawnSuccess(JSON.stringify({ partial })));
+    const env = await compile({ ast: true });
+    expect(env.data).toEqual({
+      outcome: 'conditional',
+      residual: '# Query 1\ninput.x',
+      partial,
+    });
+    expect(mockRun.mock.calls[1]![1].args).toContain('--format=json');
+  });
+
+  it('reports a policy that does not compile with the codes only JSON output has', async () => {
+    const errors = [{ code: 'rego_parse_error', message: 'unexpected token' }];
+    mockRun
+      .mockResolvedValueOnce(spawnFailure(2, '1 error occurred: rego_parse_error'))
+      .mockResolvedValueOnce(spawnFailure(2, '', JSON.stringify({ errors })));
+    const env = await compile();
+    expect(env.error).toMatchObject({ code: 'INVALID_REGO', details: { errors } });
+  });
+
+  it('keeps the outcome and the start of a residual over the response cap', async () => {
+    const lines = Array.from({ length: 5000 }, (_, i) => `input.field_${i} == "some value"`);
+    mockRun.mockResolvedValueOnce(spawnSuccess(`# Query 1\n${lines.join('\n')}\n`));
+    const env = await compile();
+    expect(env.data?.['outcome']).toBe('conditional');
+    const kept = (env.data?.['residual'] as string).split('\n').length;
+    expect(kept).toBeGreaterThan(1000);
+    expect(env.data?.['residualLinesOmitted']).toBe(5001 - kept);
+  });
+
+  it('warns about a value it will not use in an input sent as a string too', async () => {
+    mockRun.mockResolvedValueOnce(spawnSuccess('# Query 1\ninput.region\n'));
+    const env = await compile({ input: '{"region":"eu"}', unknowns: ['input.region'] });
+    expect(env.warnings?.[0]).toContain('input.region');
+    // An empty document gives nothing to ignore, however it is spelled.
+    mockRun.mockResolvedValueOnce(spawnSuccess('# Query 1\ninput.region\n'));
+    expect((await compile({ input: '{}' })).ok).toBe(true);
+  });
+
   it('forces --partial and defaults unknowns to ["input"]', async () => {
     mockRun.mockResolvedValueOnce(spawnSuccess(evalSuccessStdout({ partial: { queries: [] } })));
     const server = makeServer();
@@ -2021,6 +2594,11 @@ describe('opa_exec', () => {
       ['data.a.b.c', 'a/b/c'],
       // A package that merely starts with "data" keeps its first segment.
       ['database.allow', 'database/allow'],
+      ['data.foo["bar-baz"].allow', 'foo/bar-baz/allow'],
+      ['data["foo"][`b.c`]["d"]', 'foo/b.c/d'],
+      ['foo["bar"].allow', 'foo/bar/allow'],
+      ['foo/bar-baz/allow', 'foo/bar-baz/allow'],
+      ['foo-bar.allow', 'foo-bar/allow'],
     ];
     for (const [given, expected] of forms) {
       mockRun.mockReset();
@@ -2037,6 +2615,205 @@ describe('opa_exec', () => {
       const args = mockRun.mock.calls[0]![1].args;
       expect(args[args.indexOf('--decision') + 1], given).toBe(expected);
     }
+  });
+
+  it('rejects a decision opa exec cannot name', async () => {
+    const server = makeServer();
+    registerEvaluationTools(server, baseConfig);
+    for (const decision of ['data.a["b/c"].d', 'data.a[_]', 'data.a[x].b', 'data.a["b"', 'a..b']) {
+      const env = await callTool(server, 'opa_exec', {
+        inputPaths: [validInputPath()],
+        decision,
+      });
+      expect(env.error?.code, decision).toBe('INVALID_INPUT');
+    }
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  describe('input files', () => {
+    let dir: string;
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'orygn-exec-'));
+    });
+    afterEach(() => rm(dir, { recursive: true, force: true }));
+
+    interface ExecEnv {
+      failed: boolean;
+      hint?: string;
+      count: number;
+      errorCount: number;
+      notEvaluated?: string[];
+      resultsOmitted?: number;
+      findingsOmitted?: number;
+      results: Array<{ path: string; result?: unknown; error?: { code: string; message: string } }>;
+    }
+    const run = async (args: Record<string, unknown>) => {
+      const server = makeServer();
+      registerEvaluationTools(server, { ...baseConfig, allowedPaths: [dir] });
+      return callTool<ExecEnv>(server, 'opa_exec', { decision: 'k8s/deny', ...args });
+    };
+    /** `opa exec` over real folders: each file's text is its result. */
+    const echo = (exitCode = 0) =>
+      mockRun.mockImplementation((_binary, { args }) => {
+        const files = args
+          .slice(3)
+          .filter((a) => a.startsWith(dir) || a.includes('orygn-opa-mcp-exec-'))
+          .flatMap((path) =>
+            statSync(path).isDirectory()
+              ? readdirSync(path)
+                  .sort()
+                  .map((name) => join(path, name))
+              : [path],
+          )
+          .filter((path) => /\.(json|ya?ml)$/.test(path));
+        const entries = files.map((path) => ({ path, result: readFileSync(path, 'utf8') }));
+        return Promise.resolve({ ...spawnSuccess(execSuccessStdout(entries)), exitCode });
+      });
+
+    it('evaluates every document of a YAML file and says which is which', async () => {
+      const documents = Array.from({ length: 12 }, (_, i) => `n: ${i + 1}\n`);
+      await writeFile(join(dir, 'all.yaml'), documents.join('---\n'));
+      await writeFile(join(dir, 'b.yml'), '---\nn: only\n---\n# nothing\n');
+      await writeFile(join(dir, 'c.json'), '{}');
+      echo(1);
+      const env = await run({ inputPaths: [dir], failNonEmpty: true });
+      expect(env.data?.failed).toBe(true);
+      expect(env.data?.count).toBe(14);
+      expect(env.data?.results.map((r) => r.path)).toEqual([
+        ...documents.map((_, i) => `${join(dir, 'all.yaml')}#${i + 1}`),
+        join(dir, 'b.yml'),
+        join(dir, 'c.json'),
+      ]);
+      // The first document as opa read it from the file, the others from theirs.
+      expect(env.data?.results[11]!.result).toBe('---\nn: 12\n');
+      // Nothing of the split is left behind.
+      const extra = mockRun.mock.calls[0]![1].args.at(-1)!;
+      expect(extra).toContain('orygn-opa-mcp-exec-');
+      expect(existsSync(dirname(extra))).toBe(false);
+    });
+
+    it('numbers documents by their place in the file', async () => {
+      const file = join(dir, 'gap.yaml');
+      await writeFile(file, 'n: 1\n---\n# left empty by a template\n---\nn: 3\n');
+      echo();
+      const env = await run({ inputPaths: [file] });
+      expect(env.data?.results.map((r) => r.path)).toEqual([`${file}#1`, `${file}#3`]);
+    });
+
+    it('hands opa nothing extra when every file holds one document', async () => {
+      const file = join(dir, 'one.yaml');
+      await writeFile(file, 'text: |\n  ---\n  more\n');
+      echo();
+      const env = await run({ inputPaths: [file] });
+      expect(env.data?.results.map((r) => r.path)).toEqual([file]);
+      expect(mockRun.mock.calls[0]![1].args.at(-1)).toBe(file);
+    });
+
+    it('does not pass a gate for a named file that opa skipped', async () => {
+      const tf = join(dir, 'main.tf');
+      const ok = join(dir, 'ok.json');
+      await writeFile(tf, 'x');
+      await writeFile(ok, '{}');
+      echo();
+      const env = await run({ inputPaths: [tf, ok], failNonEmpty: true });
+      expect(env.data).toMatchObject({ failed: true, count: 1, notEvaluated: [tf] });
+      expect(env.data?.hint).toContain('conftest_test');
+      // A folder is there to be searched; without a gate there is no verdict.
+      expect((await run({ inputPaths: [dir], failNonEmpty: true })).data?.failed).toBe(false);
+      expect((await run({ inputPaths: [tf, ok] })).data).not.toHaveProperty('failed');
+    });
+
+    it('says what is wrong with a file opa could not parse', async () => {
+      const json = join(dir, 'broken.json');
+      const yaml = join(dir, 'broken.yaml');
+      await writeFile(json, '{"a": 1,}');
+      await writeFile(yaml, 'a: [');
+      const entries = [json, yaml, join(dir, 'gone.json')].map((path) => ({ path, error: {} }));
+      mockRun.mockResolvedValueOnce(spawnSuccess(execSuccessStdout(entries)));
+      const env = await run({ inputPaths: [dir] });
+      const errors = env.data!.results.map((r) => r.error!);
+      expect(errors.map((e) => e.code)).toEqual([
+        'input_not_parsed',
+        'input_not_parsed',
+        'input_not_read',
+      ]);
+      expect(errors[0]!.message).toMatch(/position 8|line 1/);
+      expect(errors[1]!.message).toContain('inputPath');
+    });
+
+    it('names the mistake when the decision exists nowhere', async () => {
+      await writeFile(join(dir, 'a.json'), '{}');
+      const undefinedEntry = {
+        path: join(dir, 'a.json'),
+        error: { code: 'opa_undefined_error', message: 'undefined' },
+      };
+      mockRun
+        .mockResolvedValueOnce(spawnSuccess(execSuccessStdout([undefinedEntry])))
+        .mockResolvedValueOnce(
+          spawnSuccess(
+            JSON.stringify({
+              virtual: [['data', 'k8s', 'deny'].map((value) => ({ type: 'string', value }))],
+            }),
+          ),
+        );
+      const bundle = join(dir, 'b');
+      await mkdir(bundle);
+      const env = await run({
+        inputPaths: [join(dir, 'a.json')],
+        bundle,
+        decision: 'k8s/dney',
+        failNonEmpty: true,
+      });
+      expect(env.data?.failed).toBe(true);
+      expect(env.data?.hint).toMatch(/Did you mean data\.k8s\.deny/);
+      expect(mockRun.mock.calls[1]![1].args).toContain('--bundle');
+    });
+
+    it('reports a duration without a unit as the argument it is', async () => {
+      await writeFile(join(dir, 'a.json'), '{}');
+      mockRun.mockResolvedValueOnce(
+        spawnFailure(1, 'Error: invalid argument "200" for "--timeout" flag: time: missing unit'),
+      );
+      const env = await run({ inputPaths: [dir], timeout: '200' });
+      expect(env.error).toMatchObject({
+        code: 'INVALID_INPUT',
+        message: expect.stringContaining('`timeout`'),
+      });
+    });
+
+    it('over the response cap keeps the verdict, the counts and the files with findings', async () => {
+      const entries = Array.from({ length: 1500 }, (_, i) => ({
+        path: `/w/${'d'.repeat(40)}/input_${i}.json`,
+        result: i % 500 === 7 ? ['denied'] : [],
+        decision_id: '7e8f656a-101e-4ba0-807e-3e8574571532',
+      }));
+      mockRun.mockResolvedValue({ ...spawnSuccess(execSuccessStdout(entries)), exitCode: 1 });
+      const env = await run({ inputPaths: [dir], failNonEmpty: true });
+      expect(env.truncated).toBe(true);
+      expect(env.data).toMatchObject({ failed: true, count: 1500, resultsOmitted: 1497 });
+      expect(env.data?.results).toEqual(
+        [7, 507, 1007].map((i) => ({
+          path: `/w/${'d'.repeat(40)}/input_${i}.json`,
+          result: ['denied'],
+        })),
+      );
+    });
+
+    it('over the response cap drops the largest findings before any file name', async () => {
+      const entries = [
+        { path: '/w/big.json', result: ['x'.repeat(120_000)] },
+        { path: '/w/small.json', result: ['denied'] },
+      ];
+      mockRun.mockResolvedValue({ ...spawnSuccess(execSuccessStdout(entries)), exitCode: 1 });
+      const env = await run({ inputPaths: [dir], failDefined: true });
+      expect(env.data).toMatchObject({
+        failed: true,
+        results: [
+          { path: '/w/big.json', resultOmitted: expect.any(Number) },
+          { path: '/w/small.json', result: ['denied'] },
+        ],
+      });
+    });
   });
 
   it('rejects a decision that names nothing', async () => {
@@ -2614,17 +3391,18 @@ describe('opa_exec', () => {
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
   });
 
-  it('handles empty result array (no inputs matched)', async () => {
+  it('fails when opa found nothing to evaluate, rather than passing', async () => {
     mockRun.mockResolvedValueOnce(spawnSuccess(execSuccessStdout([])));
     const server = makeServer();
     registerEvaluationTools(server, baseConfig);
-    const env = await callTool<{ count: number; results: unknown[] }>(server, 'opa_exec', {
+    const env = await callTool(server, 'opa_exec', {
       inputPaths: [validInputPath()],
       decision: 'data.rbac.allow',
+      fail: true,
     });
-    expect(env.ok).toBe(true);
-    expect(env.data?.count).toBe(0);
-    expect(env.data?.results).toEqual([]);
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.message).toMatch(/Nothing was evaluated/);
+    expect(env.error?.hint).toContain('conftest_test');
   });
 
   it('passes the --fail gate flag through to argv', async () => {
@@ -2727,7 +3505,7 @@ describe('opa_exec', () => {
     expect(mockRun).not.toHaveBeenCalled();
   });
 
-  it('reports failed:false on an ungated success', async () => {
+  it('gives no verdict without a gate', async () => {
     mockRun.mockResolvedValueOnce(
       spawnSuccess(execSuccessStdout([{ path: validInputPath(), result: true }])),
     );
@@ -2738,7 +3516,7 @@ describe('opa_exec', () => {
       decision: 'data.rbac.allow',
     });
     expect(env.ok).toBe(true);
-    expect(env.data?.failed).toBe(false);
+    expect(env.data).not.toHaveProperty('failed');
   });
 
   it('reports failed:true with parsed results when a gate fires', async () => {

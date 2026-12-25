@@ -8,12 +8,21 @@
  * preps inputs and forwards.
  */
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { basename, extname, isAbsolute, resolve } from 'node:path';
 
 import { z } from 'zod';
 
 import type { Config } from '../../config.js';
+import { allowedRoots } from '../../lib/client-roots.js';
 import { err, ok } from '../../lib/errors.js';
+import { wholeFiles } from '../../lib/coverage.js';
+import { brokenInput, coerceJsonArg, firstRoundedInteger } from '../../lib/json-coerce.js';
+import { parseExactJson } from '../../lib/json-numbers.js';
+import { missingDataPrefix, noSuchRule } from '../../lib/loaded-rules.js';
 import type { OpaCli, EvalInput } from '../../lib/opa-cli.js';
+import { isUnder } from '../../lib/opa-paths.js';
+import type { Shrink } from '../../lib/output.js';
 import {
   checkPartialInput,
   overlapWarnings,
@@ -24,40 +33,46 @@ import {
   inputParseFailure,
   mapSubprocessFailure,
   sanitizeInlinePathsDeep,
-  tryParseJson,
   validateInputFile,
   validatePaths,
 } from '../../lib/tool-helpers.js';
+import { documentsUnread, yamlDocuments } from '../../lib/yaml-documents.js';
 import type { ToolEnvelope } from '../../types.js';
 import { mentionsPreV1, PRE_V1_HINT, v0CompatibleField } from '../_rego-version.js';
+import { allOrNone, jsonBytes, shrinkInSteps, type CutStep } from './_shrink.js';
+
+/** How `paths` are loaded, alike in every tool that runs a query. */
+export const LoadFields = {
+  ignore: z
+    .array(z.string())
+    .optional()
+    .describe('Names in `paths` to leave out, `*` allowed, e.g. ["testdata"].'),
+  bundle: z
+    .boolean()
+    .optional()
+    .describe('Load `paths` as bundles (`--bundle`): data only from data.json and data.yaml.'),
+};
+
+export const INPUT_DESCRIPTION =
+  'Input document: a JSON value, not a file path. Integers above 2^53 arrive rounded unless it is sent as a JSON string.';
 
 /** Common input fields shared across rego_eval and its variants. */
 export const SharedEvalInput = {
-  query: z.string().min(1).describe('Rego query to evaluate, e.g. "data.example.allow".'),
-  source: z
-    .string()
-    .optional()
-    .describe(
-      'Inline Rego policy source. Optional: without `source` or `paths` the query runs on its own, which is enough to try a built-in or an expression.',
-    ),
+  query: z.string().min(1).describe('Query; a rule with its full name: "data.example.allow".'),
+  source: z.string().optional().describe('Policy text. Not a file path.'),
   paths: z
     .array(z.string())
     .optional()
-    .describe('Policy / data file or directory paths. Each must be inside an allowed root.'),
-  input: z.unknown().optional().describe('Inline input document.'),
-  inputPath: z
-    .string()
-    .optional()
-    .describe('Path to a JSON input file. Mutually exclusive with `input`.'),
-  unknowns: z
-    .array(z.string())
-    .optional()
-    .describe('Refs to treat as unknown during partial evaluation.'),
-  partial: z.boolean().optional().describe('Run partial evaluation rather than full evaluation.'),
+    .describe('Policy and data files or folders. Inside an allowed root.'),
+  ...LoadFields,
+  input: z.unknown().optional().describe(INPUT_DESCRIPTION),
+  inputPath: z.string().optional().describe('JSON or YAML input file. Not with `input`.'),
+  unknowns: z.array(z.string()).optional().describe('With `partial`: references to leave unknown.'),
+  partial: z.boolean().optional().describe('Partial evaluation: return what is left to decide.'),
   strictBuiltinErrors: z
     .boolean()
     .optional()
-    .describe('Treat builtin errors as fatal instead of returning undefined.'),
+    .describe('Fail on a built-in error instead of leaving the rule undefined.'),
   v0Compatible: v0CompatibleField,
 };
 
@@ -68,22 +83,79 @@ export interface RegoEvalOutput {
    * nothing is undefined, which opa reports as an empty object.
    */
   defined?: boolean;
+  /** What a partial evaluation comes to; see `partialOutcome`. */
+  outcome?: PartialOutcome;
+  /**
+   * What the result does not show by itself: that the query names no rule the
+   * policy defines, that nothing was loaded for it, or that the input file
+   * held more documents than the one opa read.
+   */
+  hint?: string;
   result?: unknown[];
+  /** Bytes of `result` or `partial`, when leaving it out made the rest fit. */
+  resultOmitted?: number;
   /** The residual of a partial evaluation, in place of `result`. */
   partial?: unknown;
   errors?: unknown[];
   metrics?: Record<string, unknown>;
   explanation?: unknown[];
+  /** Set when a trace was cut to fit the response cap. */
+  explanationTruncated?: ExplanationCut;
+  /** The slowest expressions, slowest first. */
   profile?: unknown[];
-  coverage?: unknown;
+  /** How many expressions were timed, `profile` holding the first of them. */
+  profileTotal?: number;
+  coverage?: CoverageReport;
   /** Lines the policy wrote with `print()`, which opa sends to stderr. */
   printed?: string[];
-  /**
-   * Present when the query came back undefined, referred to `data`, and no
-   * policy or data was loaded: the undefined result then says nothing about
-   * any policy.
-   */
-  hint?: string;
+  /** Lines of `printed` left out to fit the response cap. */
+  printedOmitted?: number;
+}
+
+export interface ExplanationCut {
+  shown: number;
+  total: number;
+  /** Whether the events' `Locals` and `LocalMetadata` were removed. */
+  localsDropped: boolean;
+}
+
+interface CoverageRange {
+  start: { row: number };
+  end: { row: number };
+}
+
+export interface CoverageFile {
+  covered?: CoverageRange[];
+  not_covered?: CoverageRange[];
+  covered_lines?: number;
+  not_covered_lines?: number;
+  coverage?: number;
+}
+
+export interface CoverageReport {
+  files?: Record<string, CoverageFile>;
+  covered_lines?: number;
+  not_covered_lines?: number;
+  /** Overall coverage percentage (0-100). */
+  coverage?: number;
+}
+
+/**
+ * `never`: no input can satisfy the query. `always`: every input does.
+ * `conditional`: it depends on the unknowns, as the residual says.
+ */
+export type PartialOutcome = 'never' | 'always' | 'conditional';
+
+/**
+ * opa prints a partial evaluation as alternative queries, any of which
+ * satisfies the original: none at all when nothing can, and one with an empty
+ * body when nothing is left to decide.
+ */
+export function partialOutcome(queries: ReadonlyArray<unknown> | undefined): PartialOutcome {
+  if (!queries?.length) return 'never';
+  return queries.some((body) => (body as unknown[] | string).length === 0)
+    ? 'always'
+    : 'conditional';
 }
 
 /** Whether a query refers to the data document, outside its string literals. */
@@ -93,10 +165,12 @@ function readsData(query: string): boolean {
   return /(?<![.\w])data\b/.test(code);
 }
 
-interface EvalArgs {
+export interface EvalArgs {
   query: string;
   source?: string;
   paths?: string[];
+  ignore?: string[];
+  bundle?: boolean;
   input?: unknown;
   inputPath?: string;
   unknowns?: string[];
@@ -107,26 +181,103 @@ interface EvalArgs {
 
 interface EvalFlags {
   explain?: 'full' | 'notes' | 'fails' | 'debug';
-  profile?: boolean;
+  /** How many expressions of the profile to return. */
+  profile?: number;
   coverage?: boolean;
   metrics?: boolean;
+}
+
+/** Whether `text` names a file or folder the server may read. Looks only inside the allowed roots. */
+function namesAllowedPath(text: string, config: Config): boolean {
+  if (text.length > 1024 || !/[\\/.]/.test(text) || /\p{Cc}/u.test(text)) return false;
+  const roots = allowedRoots(config).paths.map((root) => resolve(root));
+  const places = isAbsolute(text) ? [resolve(text)] : roots.map((root) => resolve(root, text));
+  return places.some(
+    (path) =>
+      roots.some((root) => isUnder(path, root)) &&
+      validatePaths([path], config, { mustExist: true }).ok,
+  );
+}
+
+/**
+ * Refuse the path of a file where its content belongs, and JSON that does not
+ * parse. A path is a string like
+ * any other to opa: as the input it is a document no rule matches, which reads
+ * as an answer about the file. `name` is the argument it came in.
+ */
+export function pathAsInput(
+  value: unknown,
+  name: string,
+  query: string,
+  config: Config,
+): ToolEnvelope<never> | undefined {
+  const broken = brokenInput(value, name);
+  if (broken) return broken;
+  if (typeof value !== 'string' || /[\r\n]/.test(value)) return undefined;
+  const text = value.trim();
+  if (!/\.(?:json|ya?ml)$/i.test(text) && !namesAllowedPath(text, config)) return undefined;
+  return err(
+    'INVALID_INPUT',
+    `\`${name}\` is the text ${JSON.stringify(text)}, which looks like a file path: the policy would decide on that text, not on the file.`,
+    {
+      hint: `Pass the file as \`inputPath\`, or its content as \`input\`. To decide on the text itself, put it in the query: \`${query} with input as ${JSON.stringify(text)}\`.`,
+    },
+  );
+}
+
+/** The same for a policy: Rego is never one line ending in `.rego`. */
+export function pathAsSource(
+  source: string | undefined,
+  name = 'source',
+): ToolEnvelope<never> | undefined {
+  const text = source?.trim() ?? '';
+  if (!/^[^\r\n]*\.rego$/i.test(text)) return undefined;
+  return err('INVALID_INPUT', `\`${name}\` is a file path, not the text of a policy: ${text}`, {
+    hint: 'Pass the file in `paths`.',
+  });
+}
+
+/** What to say about an input value whose integers arrived rounded. */
+export function roundedInputWarning(value: unknown, name: string): string | undefined {
+  const found = firstRoundedInteger(value);
+  if (found === undefined) return undefined;
+  return `\`${name}${found.path}\` arrived as ${found.number}, above 2^53, where a number in a tool call loses digits, so the policy may have seen another number than the one sent. Send the input as a JSON string, or use \`inputPath\`.`;
+}
+
+/**
+ * What to say when an input file holds more documents than the first, which
+ * is the only one opa reads.
+ */
+export async function unreadDocumentsHint(path: string | undefined): Promise<string | undefined> {
+  // A JSON file cannot hold a document marker.
+  if (path === undefined || extname(path).toLowerCase() === '.json') return undefined;
+  const text = await readFile(path, 'utf8').catch(() => '');
+  const documents = yamlDocuments(text);
+  const unread = documentsUnread(documents);
+  if (unread === 0) return undefined;
+  return `${basename(path)} holds ${unread + 1} YAML documents and opa read only the first: nothing here is about the other${unread === 1 ? '' : 's'}. conftest_test and opa_exec check every document.`;
 }
 
 /**
  * Validate inputs (paths, input/inputPath conflict) and build the arguments
  * for `opa eval`, or return the error envelope for the first problem.
  */
-function prepareEval(
+export function prepareEval(
   config: Config,
   args: EvalArgs,
   flags: EvalFlags,
+  tool = 'rego_eval',
 ): { ok: true; evalInput: EvalInput } | { ok: false; error: ToolEnvelope<never> } {
   if (args.input !== undefined && args.inputPath) {
     return {
       ok: false,
-      error: err('INVALID_INPUT', 'rego_eval accepts either `input` or `inputPath`, not both.'),
+      error: err('INVALID_INPUT', `${tool} accepts either \`input\` or \`inputPath\`, not both.`),
     };
   }
+
+  const misplaced =
+    pathAsSource(args.source) ?? pathAsInput(args.input, 'input', args.query, config);
+  if (misplaced) return { ok: false, error: misplaced };
 
   const evalInput: EvalInput = { query: args.query };
   // An empty `source` is no policy, as it was before a policy became
@@ -134,14 +285,16 @@ function prepareEval(
   if (args.source !== undefined && args.source.trim() !== '') evalInput.source = args.source;
 
   if (args.paths?.length) {
-    const validation = validatePaths(args.paths, config, { mustExist: true });
+    const validation = validatePaths(args.paths, config, { mustExist: true, ignore: args.ignore });
     if (!validation.ok) return validation;
     evalInput.paths = validation.resolved;
+    if (args.ignore?.length) evalInput.ignore = args.ignore;
+    if (args.bundle) evalInput.bundle = true;
   }
 
   if (args.input !== undefined) {
     // Passed through as given. A JSON object or array that arrived as a string
-    // is repaired at the opa-cli boundary by coerceJsonArg, the same way for
+    // is recognized at the opa-cli boundary by jsonArgText, the same way for
     // every tool; parsing it here as well retyped a string such as "42" or
     // "true" into a number or boolean, and the policy saw a different input.
     evalInput.input = args.input;
@@ -157,7 +310,7 @@ function prepareEval(
   if (args.v0Compatible) evalInput.v0Compatible = true;
 
   if (flags.explain) evalInput.explain = flags.explain;
-  if (flags.profile) evalInput.profile = true;
+  if (flags.profile !== undefined) evalInput.profile = true;
   if (flags.coverage) evalInput.coverage = true;
   if (flags.metrics) evalInput.metrics = true;
 
@@ -180,11 +333,81 @@ export function compileErrors(errors: unknown): boolean {
   );
 }
 
+/**
+ * opa's complaint about an argument rather than about the policy, as
+ * INVALID_INPUT, or undefined when `stderr` holds none. Reported as a policy
+ * that does not load, it sent the reader off to edit good Rego.
+ */
+export function badArgument(stderr: string): ToolEnvelope<never> | undefined {
+  const flag = /invalid argument (".*?") for "(?:-\w, )?--([\w-]+)" flag: (.*)/.exec(stderr);
+  if (flag) {
+    const name = flag[2]!;
+    return err('INVALID_INPUT', `\`${name}\` is not valid: ${flag[1]}: ${flag[3]!.trim()}`, {
+      ...(name === 'timeout' ? { hint: 'Write a Go duration with its unit, e.g. "30s".' } : {}),
+    });
+  }
+  const pattern = /error parsing regexp: (.*)/.exec(stderr);
+  if (pattern) {
+    return err(
+      'INVALID_INPUT',
+      `\`runPattern\` is not a valid regular expression: ${pattern[1]!.trim()}`,
+      { hint: 'opa uses RE2 syntax, which has no lookaround or backreferences.' },
+    );
+  }
+  return undefined;
+}
+
 /** Text from `opa test` or another command that names a `rego_*` compile error. */
 export const COMPILE_ERROR_TEXT = /\brego_[a-z_]+_error\b/;
 
+/** The lines a policy wrote with `print()`, which opa sends to stderr. */
+function printedLines(stderr: string): string[] {
+  const lines = stderr.split(/\r?\n/).filter((line) => line.trim() !== '');
+  return sanitizeInlinePathsDeep(lines) as string[];
+}
+
+/** Why the policy, its data or the query was refused, and what to do about it. */
+export function evalFailure(
+  what: 'opa eval' | 'opa bench',
+  result: { stdout: string; stderr: string },
+  input: { v0Compatible?: boolean; ignore?: string[] },
+): ToolEnvelope<never> {
+  const parsed = parseExactJson<{ errors?: Array<{ code?: unknown; message?: unknown }> }>(
+    result.stdout,
+  );
+  const unparsed = inputParseFailure(result.stderr, parsed ?? result.stdout);
+  if (unparsed) return unparsed;
+  const errors = parsed?.errors;
+  // A policy or query that does not compile is the caller's Rego to fix, as
+  // opa_exec and the conftest tools report it; EVAL_ERROR stays for a
+  // failure at evaluation time.
+  const compile = compileErrors(errors);
+  const messages = [...(errors ?? []).map((e) => e.message), result.stderr];
+  let hint: string | undefined;
+  if (!input.v0Compatible && mentionsPreV1(...messages)) hint = PRE_V1_HINT;
+  else if (messages.some((m) => MERGE_ERROR.test(String(m)))) hint = MERGE_HINT;
+  // With the errors on stdout, stderr holds what the policy printed first.
+  const printed = parsed === undefined ? [] : printedLines(result.stderr);
+  return err(
+    compile ? 'INVALID_REGO' : 'EVAL_ERROR',
+    compile ? 'The policy or query does not compile.' : `${what} exited with an error.`,
+    {
+      ...(hint !== undefined ? { hint } : {}),
+      details:
+        parsed === undefined
+          ? { stderr: result.stderr.trim(), stdout: result.stdout.trim() }
+          : { ...parsed, ...(printed.length > 0 ? { printed } : {}) },
+    },
+  );
+}
+
+export const MERGE_ERROR = /merge error/;
+
+const MERGE_HINT =
+  'Every JSON and YAML file in a folder is loaded as data at its place in the folder, so two files setting the same key conflict. Test fixtures kept beside a policy are the usual cause: leave them out with `ignore`, e.g. ["testdata"], or set `bundle` to load only data.json and data.yaml files.';
+
 /** Call `opa eval` and turn its output into the structured envelope. */
-async function executeEval(
+export async function executeEval(
   opa: OpaCli,
   evalInput: EvalInput,
   signal?: AbortSignal,
@@ -197,32 +420,9 @@ async function executeEval(
   // `opa eval` returns exit code 0 even when the query produces no
   // results or partial results. A non-zero exit means a hard error
   // (parse, type, runtime). Output JSON is on stdout.
-  const parsed = tryParseJson<RegoEvalOutput>(result.stdout);
+  if (result.exitCode !== 0) return evalFailure('opa eval', result, evalInput);
 
-  if (result.exitCode !== 0) {
-    const unparsed = inputParseFailure(result.stderr, result.stdout);
-    if (unparsed) return unparsed;
-    // The diagnostics name the temp file the inline source was written to;
-    // the success path already hides it, and the failure path must too.
-    const details = sanitizeInlinePathsDeep(
-      parsed ?? { stderr: result.stderr.trim(), stdout: result.stdout.trim() },
-    );
-    const errors = (parsed as { errors?: Array<{ code?: unknown; message?: unknown }> } | undefined)
-      ?.errors;
-    // A policy or query that does not compile is the caller's Rego to fix, as
-    // opa_exec and the conftest tools report it; EVAL_ERROR stays for a
-    // failure at evaluation time.
-    const compile = compileErrors(errors);
-    const preV1 =
-      !evalInput.v0Compatible &&
-      mentionsPreV1(...(errors ?? []).map((e) => e.message), result.stderr);
-    return err(
-      compile ? 'INVALID_REGO' : 'EVAL_ERROR',
-      compile ? 'The policy or query does not compile.' : 'opa eval exited with an error.',
-      { ...(preV1 ? { hint: PRE_V1_HINT } : {}), details },
-    );
-  }
-
+  const parsed = parseExactJson<RegoEvalOutput>(result.stdout);
   if (parsed === undefined) {
     return err('UNKNOWN_ERROR', 'opa eval produced no parseable JSON output.', {
       details: sanitizeInlinePathsDeep({ stdout: result.stdout.trim() }),
@@ -236,32 +436,78 @@ async function executeEval(
     parsed.explanation = sanitizeInlinePathsDeep(parsed.explanation) as unknown[];
   }
   if (parsed.coverage !== undefined) {
-    parsed.coverage = sanitizeInlinePathsDeep(parsed.coverage);
+    const report = parsed.coverage;
+    if (report.files !== undefined) report.files = wholeFiles(report.files);
+    parsed.coverage = sanitizeInlinePathsDeep(report) as CoverageReport;
   }
   if (parsed.profile) {
     parsed.profile = sanitizeInlinePathsDeep(parsed.profile) as unknown[];
   }
 
-  // `print()` writes to stderr on a successful run; dropping it hid the one
-  // debugging aid Rego has.
-  const printed = result.stderr.split(/\r?\n/).filter((line) => line.trim() !== '');
-  if (printed.length > 0) parsed.printed = sanitizeInlinePathsDeep(printed) as string[];
-  if (!evalInput.partial) parsed.defined = (parsed.result?.length ?? 0) > 0;
+  // A partial evaluation is undefined when no residual query is left.
+  const outcome = evalInput.partial
+    ? partialOutcome((parsed.partial as { queries?: unknown[] } | undefined)?.queries)
+    : undefined;
+  const hint = isUndefined({ outcome, result: parsed.result })
+    ? nothingLoadedHint(evalInput)
+    : undefined;
+  const printed = printedLines(result.stderr);
+  return ok<RegoEvalOutput>({
+    // First, so that a reader who sees only the start sees the verdict.
+    ...(outcome !== undefined ? { outcome } : { defined: (parsed.result?.length ?? 0) > 0 }),
+    ...(hint !== undefined ? { hint } : {}),
+    ...parsed,
+    ...(printed.length > 0 ? { printed } : {}),
+  });
+}
 
-  // A query run with nothing loaded is how a built-in or an expression gets
-  // tried out. The same call naming a rule is almost always a forgotten
-  // `source`, and its undefined result would otherwise read as the policy
-  // denying. A partial evaluation is undefined when no residual query is left.
-  const nothingLoaded = evalInput.source === undefined && !evalInput.paths?.length;
-  const cameBackUndefined = evalInput.partial
-    ? !(parsed.partial as { queries?: unknown[] } | undefined)?.queries?.length
-    : !parsed.result?.length;
-  if (nothingLoaded && cameBackUndefined && readsData(evalInput.query)) {
-    parsed.hint =
-      'No policy or data was loaded (neither `source` nor `paths` was given), so every `data` reference in the query is undefined.';
+/** Whether a query came back with nothing: no result, or no residual. */
+function isUndefined(data: { outcome?: PartialOutcome; result?: unknown[] }): boolean {
+  return data.outcome !== undefined ? data.outcome === 'never' : !data.result?.length;
+}
+
+/**
+ * A query run with nothing loaded is how a built-in or an expression gets
+ * tried out. The same call naming a rule is almost always a forgotten
+ * `source`, and its undefined result would otherwise read as the policy
+ * denying.
+ */
+export function nothingLoadedHint(evalInput: EvalInput): string | undefined {
+  if (evalInput.source !== undefined || evalInput.paths?.length || !readsData(evalInput.query)) {
+    return undefined;
   }
+  return 'No policy or data was loaded (neither `source` nor `paths` was given), so every `data` reference in the query is undefined.';
+}
 
-  return ok<RegoEvalOutput>(parsed);
+/** `error` with the rule's full name as its hint, when the query lacked `data.`. */
+export async function withDataPrefixHint(
+  opa: OpaCli,
+  error: ToolEnvelope<never>,
+  evalInput: Pick<EvalInput, 'query' | 'source' | 'paths' | 'v0Compatible' | 'bundle' | 'ignore'>,
+  signal?: AbortSignal,
+): Promise<ToolEnvelope<never>> {
+  const errors = (error.error?.details as { errors?: Array<{ code?: unknown }> } | undefined)
+    ?.errors;
+  if (error.error?.hint !== undefined || !Array.isArray(errors)) return error;
+  if (!errors.some((e) => e?.code === 'rego_unsafe_var_error')) return error;
+  const hint = await missingDataPrefix(opa, evalInput.query, evalInput, signal);
+  return hint === undefined ? error : { ...error, error: { ...error.error!, hint } };
+}
+
+/** `hints` as one text, or undefined when there is none. */
+function joinHints(...hints: Array<string | undefined>): string | undefined {
+  const given = hints.filter((h) => h !== undefined);
+  return given.length > 0 ? given.join(' ') : undefined;
+}
+
+/** `data` with `hint` at its head. */
+export function withHint<T extends { hint?: string }>(
+  data: T,
+  ...more: Array<string | undefined>
+): T {
+  const { hint: own, ...rest } = data;
+  const hint = joinHints(own, ...more);
+  return hint === undefined ? data : ({ hint, ...rest } as T);
 }
 
 /**
@@ -276,19 +522,116 @@ export async function runEval(
 ): Promise<ToolEnvelope<RegoEvalOutput>> {
   const prepared = prepareEval(config, args, flags);
   if (!prepared.ok) return prepared.error;
-  if (!args.partial) return executeEval(opa, prepared.evalInput, signal);
+  const { evalInput } = prepared;
 
-  // opa eval --partial treats `input` as unknown when no unknowns are named.
+  const partial = checkPartial(args, evalInput);
+  if (!partial.ok) return partial.error;
+
+  const envelope = await executeEval(opa, evalInput, signal);
+  if (!envelope.ok) {
+    return withDataPrefixHint(opa, envelope as ToolEnvelope<never>, evalInput, signal);
+  }
+  const data = envelope.data!;
+  if (flags.profile !== undefined && data.profile !== undefined) {
+    data.profileTotal = data.profile.length;
+    data.profile = data.profile.slice(0, flags.profile);
+  }
+  const rounded = roundedInputWarning(args.input, 'input');
+  return ok(
+    withHint(
+      data,
+      isUndefined(data) ? await noSuchRule(opa, evalInput.query, evalInput, signal) : undefined,
+      await unreadDocumentsHint(evalInput.inputPath),
+    ),
+    [...partial.warnings, ...(rounded !== undefined ? [rounded] : [])],
+  );
+}
+
+/**
+ * Whether partial evaluation would use the input given; see `partial-input.ts`.
+ * opa eval --partial treats `input` as unknown when no unknowns are named.
+ */
+export function checkPartial(
+  args: EvalArgs,
+  evalInput: EvalInput,
+): { ok: true; warnings: string[] } | { ok: false; error: ToolEnvelope<never> } {
+  if (!args.partial) return { ok: true, warnings: [] };
   const given =
-    args.input !== undefined ? args.input : inputFileDocument(prepared.evalInput.inputPath);
+    args.input !== undefined ? coerceJsonArg(args.input) : inputFileDocument(evalInput.inputPath);
   const check = checkPartialInput(given, args.unknowns?.length ? args.unknowns : ['input']);
   if (check.wholeInputIgnored) {
-    return err('INVALID_INPUT', WHOLE_INPUT_IGNORED, { hint: WHOLE_INPUT_IGNORED_HINT });
+    return {
+      ok: false,
+      error: err('INVALID_INPUT', WHOLE_INPUT_IGNORED, { hint: WHOLE_INPUT_IGNORED_HINT }),
+    };
   }
-  const envelope = await executeEval(opa, prepared.evalInput, signal);
-  const warnings = overlapWarnings(check.overlaps);
-  if (!envelope.ok || warnings.length === 0) return envelope;
-  return { ...envelope, warnings: [...(envelope.warnings ?? []), ...warnings] };
+  return { ok: true, warnings: overlapWarnings(check.overlaps) };
+}
+
+/** An event without the bound variables every event repeats. */
+const leanEvent = ({ Locals: _l, LocalMetadata: _m, ...rest }: Record<string, unknown>) => rest;
+
+/** A coverage report whose files after the first `kept` lost their `field` line ranges. */
+export function withoutRanges(
+  report: CoverageReport,
+  field: 'covered' | 'not_covered',
+  kept: number,
+): CoverageReport {
+  const files = Object.entries(report.files ?? {}).map(([name, file], i) => {
+    if (i < kept || file[field] === undefined) return [name, file] as const;
+    const { [field]: _ranges, ...rest } = file;
+    return [name, rest] as const;
+  });
+  return { ...report, files: Object.fromEntries(files) };
+}
+
+const cutRanges =
+  (field: 'covered' | 'not_covered'): CutStep<RegoEvalOutput> =>
+  (data) => ({
+    count: Object.keys(data.coverage?.files ?? {}).length,
+    keep: (kept) => ({ ...data, coverage: withoutRanges(data.coverage!, field, kept) }),
+  });
+
+/**
+ * Over the response cap: the trace, the profile and the covered lines go
+ * before the lines a policy printed, and the result goes last, leaving
+ * whether there was one.
+ */
+export const shrinkEval: Shrink<RegoEvalOutput> = shrinkInSteps<RegoEvalOutput>([
+  (data) => {
+    const events = (data.explanation ?? []) as Array<Record<string, unknown>>;
+    return {
+      count: events.length,
+      keep: (shown) => ({
+        ...data,
+        explanation: events.slice(0, shown).map(leanEvent),
+        explanationTruncated: { shown, total: events.length, localsDropped: true },
+      }),
+    };
+  },
+  (data) => ({
+    count: data.profile?.length ?? 0,
+    keep: (kept) => ({ ...data, profile: data.profile!.slice(0, kept) }),
+  }),
+  allOrNone(cutRanges('covered')),
+  cutRanges('not_covered'),
+  (data) => ({
+    count: data.printed?.length ?? 0,
+    keep: (kept) => ({
+      ...data,
+      printed: data.printed!.slice(0, kept),
+      printedOmitted: data.printed!.length - kept,
+    }),
+  }),
+  (data) => ({ count: 1, keep: () => withoutResult(data) }),
+]);
+
+/** The same data with the size of its result in place of the result. */
+function withoutResult<T extends { result?: unknown[]; partial?: unknown }>(
+  data: T,
+): T & { resultOmitted: number } {
+  const { result, partial, ...rest } = data;
+  return { ...rest, resultOmitted: jsonBytes(result ?? partial) } as T & { resultOmitted: number };
 }
 
 /** Stands for an input file whose fields cannot be read here. */
@@ -319,12 +662,16 @@ export interface RegoEvalBatchEntry {
   index: number;
   /** Whether the query produced a value for this input. Absent for a partial evaluation. */
   defined?: boolean;
+  /** For a partial evaluation; see `partialOutcome`. */
+  outcome?: PartialOutcome;
   /** OPA's result for this input. Empty when the query was undefined for it. */
   result?: unknown[];
   /** Lines the policy wrote with `print()` for this input. */
   printed?: string[];
   /** For a partial evaluation, the residual for this input, in place of `result`. */
   partial?: unknown;
+  /** Bytes of the entry, when leaving out all but its verdict made the rest fit. */
+  resultOmitted?: number;
   /**
    * Set instead of `result` when OPA could not evaluate this input. The code
    * is `NOT_EVALUATED` for an input the batch stopped before reaching.
@@ -333,13 +680,43 @@ export interface RegoEvalBatchEntry {
 }
 
 export interface RegoEvalBatchOutput {
-  /** One entry per element of `inputs`, in the same order. */
-  batch: RegoEvalBatchEntry[];
-  /** Inputs with an `error`, those not evaluated included. */
-  errorCount: number;
   /** See `RegoEvalOutput.hint`. */
   hint?: string;
+  /** Inputs with an `error`, those not evaluated included. */
+  errorCount: number;
+  /** One entry per element of `inputs`, in the same order. */
+  batch: RegoEvalBatchEntry[];
 }
+
+/** Over the response cap, only the largest entries lose their content. */
+export const shrinkBatch: Shrink<RegoEvalBatchOutput> = shrinkInSteps<RegoEvalBatchOutput>([
+  (data) => {
+    const smallestFirst = data.batch
+      .map((entry) => ({ index: entry.index, bytes: jsonBytes(entry) }))
+      .sort((a, b) => a.bytes - b.bytes);
+    return {
+      count: smallestFirst.length,
+      keep: (kept) => {
+        const bytes = new Map(smallestFirst.slice(kept).map((e) => [e.index, e.bytes]));
+        return {
+          ...data,
+          batch: data.batch.map((entry) => {
+            const omitted = bytes.get(entry.index);
+            if (omitted === undefined) return entry;
+            const { result: _r, partial: _p, printed: _t, error, ...verdict } = entry;
+            return {
+              ...verdict,
+              ...(error === undefined
+                ? {}
+                : { error: { code: error.code, message: error.message } }),
+              resultOmitted: omitted,
+            };
+          }),
+        };
+      },
+    };
+  },
+]);
 
 /**
  * Whether a failure is the same whatever the input, so the call fails once
@@ -393,6 +770,10 @@ export async function runEvalBatch(
       `\`inputs\` must hold between 1 and ${MAX_BATCH_INPUTS} documents; it holds ${inputs.length}.`,
     );
   }
+  for (const [index, input] of inputs.entries()) {
+    const misplaced = pathAsInput(input, `inputs[${index}]`, args.query, config);
+    if (misplaced) return misplaced;
+  }
   if (args.partial && (!args.unknowns?.length || args.unknowns.some((u) => u.trim() === 'input'))) {
     return err(
       'INVALID_INPUT',
@@ -425,7 +806,7 @@ export async function runEvalBatch(
         const data = envelope.data!;
         entries[index] =
           data.partial !== undefined
-            ? { index, partial: data.partial }
+            ? { index, outcome: data.outcome, partial: data.partial }
             : { index, defined: data.defined ?? false, result: data.result ?? [] };
         if (data.printed !== undefined) entries[index].printed = data.printed;
         hint ??= data.hint;
@@ -452,7 +833,7 @@ export async function runEvalBatch(
   await Promise.all(
     Array.from({ length: Math.min(BATCH_CONCURRENCY, inputs.length) }, () => worker()),
   );
-  if (fatal !== undefined) return fatal;
+  if (fatal !== undefined) return withDataPrefixHint(opa, fatal, base, signal);
 
   if (stoppedAt !== undefined) {
     const cause = stoppedAt.code === 'TIMEOUT' ? 'timed out' : 'was killed';
@@ -467,9 +848,22 @@ export async function runEvalBatch(
     }
   }
 
-  return ok<RegoEvalBatchOutput>({
-    batch: entries,
-    errorCount: entries.filter((e) => e.error !== undefined).length,
-    ...(hint !== undefined ? { hint } : {}),
-  });
+  // A rule that has no value for any of the inputs is what a mistyped name
+  // looks like too, and a batch is how a policy is probed for ways past it.
+  const evaluated = entries.filter((e) => e.error === undefined);
+  if (evaluated.length > 0 && evaluated.every(isUndefined)) {
+    hint ??= await noSuchRule(opa, base.query, base, signal);
+  }
+  const rounded = inputs
+    .map((input, index) => roundedInputWarning(input, `inputs[${index}]`))
+    .find((w) => w !== undefined);
+
+  return ok<RegoEvalBatchOutput>(
+    {
+      ...(hint !== undefined ? { hint } : {}),
+      errorCount: entries.length - evaluated.length,
+      batch: entries,
+    },
+    rounded !== undefined ? [rounded] : [],
+  );
 }

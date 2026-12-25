@@ -1,7 +1,7 @@
 {
   "_comment": "Merge the 'hooks' block below into your .claude/settings.json.",
-  "_usage": "After Claude writes or edits a .rego file, opa check runs on it. On a failure the hook exits 2, which hands opa's error back to Claude to fix without a manual tool call.",
-  "_prereq": "python3 and opa must be on PATH; otherwise replace 'opa' in the command below with the absolute path to the binary.",
+  "_usage": "After Claude writes or edits a .rego file, opa check runs on it. On an error the hook exits 2, which hands opa's message back to Claude to fix. One file is checked on its own, so a call to a function defined in another file is not reported.",
+  "_prereq": "node and opa must be on PATH; otherwise replace 'opa' in the command below with the absolute path to the binary.",
   "hooks": {
     "PostToolUse": [
       {
@@ -9,7 +9,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -c \"import sys,json,subprocess; d=json.load(sys.stdin); fp=(d.get('tool_input') or {}).get('file_path',''); sys.exit(0) if not fp.endswith('.rego') else None; r=subprocess.run(['opa','check',fp],capture_output=True,text=True); sys.stderr.write(r.stderr or r.stdout) if r.returncode else None; sys.exit(2 if r.returncode else 0)\""
+            "command": "node -e \"let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const f=(JSON.parse(s).tool_input||{}).file_path||'';if(!f.endsWith('.rego'))return;const r=require('child_process').spawnSync('opa',['check','--format','json',f],{encoding:'utf8'});if(r.error){console.error('opa check did not run: '+r.error.message);process.exitCode=1;return}if(!r.status)return;let e;try{e=JSON.parse(r.stdout||r.stderr).errors}catch{e=[{message:r.stderr}]}e=e.filter(x=>!/^undefined function data\\./.test(x.message));if(e.length){console.error(e.map(x=>(x.location?x.location.file+':'+x.location.row+': ':'')+x.message).join('\\n'));process.exitCode=2}})\""
           }
         ]
       }

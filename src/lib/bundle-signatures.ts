@@ -57,15 +57,39 @@ export async function readSignaturesSummary(path: string): Promise<SignaturesSum
   return summary;
 }
 
-/**
- * `opa sign` and `opa build` both print these when the key file is not a PEM
- * key or the algorithm is not one OPA knows. They are the caller's input, not
- * the bundle, so the tools report them as INVALID_INPUT.
- */
+/** What opa prints for a verification key or algorithm it cannot read. */
 const KEY_OR_ALGORITHM_ERROR = /failed to parse PEM block|unknown signature algorithm/i;
 
-export function isKeyOrAlgorithmError(output: string): boolean {
-  return KEY_OR_ALGORITHM_ERROR.test(output);
+const ALGORITHMS =
+  'RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512, HS256, HS384 or HS512';
+
+/**
+ * Why opa could not sign with a key: what to do about each message it prints,
+ * those of OPA before 1.0 included. All of them are the caller's input.
+ */
+const SIGNING_KEY_ERRORS: ReadonlyArray<{ pattern: RegExp; hint: string }> = [
+  {
+    pattern: /failed to parse PEM block/i,
+    hint: 'signingKey must be a PEM private key. For a file holding an HMAC secret set signingAlg to HS256, HS384 or HS512.',
+  },
+  { pattern: /unknown signature algorithm/i, hint: `signingAlg is one of ${ALGORITHMS}.` },
+  {
+    pattern: /unsupported key type: PUBLIC KEY|tags don't match/i,
+    hint: 'This is a public key. Sign with the private key it belongs to.',
+  },
+  {
+    pattern: /ecdsa\.PrivateKey is required/i,
+    hint: 'The key is not an ECDSA key, which ES algorithms need. For an RSA key set signingAlg to RS256 or PS256.',
+  },
+  {
+    pattern: /invalid key type|ParseECPrivateKey/i,
+    hint: 'The key does not fit the algorithm, which is RS256 unless signingAlg says otherwise. For an ECDSA key set it to ES256 (ES384 or ES512 for a larger curve).',
+  },
+];
+
+/** The hint for a signing key or algorithm opa could not use, or undefined. */
+export function signingKeyHint(output: string): string | undefined {
+  return SIGNING_KEY_ERRORS.find((e) => e.pattern.test(output))?.hint;
 }
 
 export type VerificationFailureReason =

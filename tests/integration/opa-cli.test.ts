@@ -85,7 +85,7 @@ describe('OpaCli integration', () => {
       const result = await opa.check({ source: 'package x\nallow if y' });
       expect(result.exitCode).not.toBe(0);
       const parsed = JSON.parse(result.stderr) as { errors?: Array<{ code?: string }> };
-      // `allow if y` parses as a malformed rule head — could be parse or
+      // `allow if y` parses as a malformed rule head - could be parse or
       // unsafe-var depending on Rego version. We just assert there's an error.
       expect((parsed.errors ?? []).length).toBeGreaterThan(0);
     });

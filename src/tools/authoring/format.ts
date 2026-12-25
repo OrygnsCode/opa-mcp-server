@@ -9,22 +9,24 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
+import { checkedFormat, FORMATTER_HINT, formatterChanged } from '../../lib/checked-format.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
+import { opaErrorLine } from '../../lib/opa-message.js';
 import {
   mapSubprocessFailure,
-  sanitizeInlinePathsDeep,
-  tryParseJson,
+  sanitizeInlineText,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
+import { preV1Hint } from '../_rego-version.js';
 
 const RegoFormatInput = {
-  source: z.string().min(1).describe('Rego source code to format.'),
+  source: z.string().min(1).describe('Rego source.'),
   v0Compatible: z
     .boolean()
     .optional()
     .describe(
-      'Format a policy written in pre-1.0 Rego as pre-1.0 Rego (`--v0-compatible`), leaving its syntax as it is. OPA 1.x otherwise refuses it. To convert it to Rego v1 instead, use `rego_migrate_v1`.',
+      'Format pre-1.0 Rego, which OPA 1.x otherwise refuses, and keep its syntax (`--v0-compatible`). To convert it use rego_migrate_v1.',
     ),
 };
 
@@ -78,8 +80,7 @@ export function registerRegoFormat(server: McpServer, config: Config): void {
     {
       title: 'Format Rego',
       description:
-        'Format Rego source code using `opa fmt`. Returns the formatted source and a `changed` flag indicating whether the input was already canonical. ' +
-        'When the source uses string interpolation ($"..." or $`...` syntax) and OPA v1.12.0 or v1.12.1 is detected, the tool warns about or blocks formatting due to a known OPA bug that corrupts \\{ escape sequences (fixed in OPA v1.12.2).',
+        'Format Rego text with `opa fmt`. Returns `formatted`, and `changed`. To format files in place use rego_format_write.',
       inputSchema: z.strictObject(RegoFormatInput),
       annotations: {
         readOnlyHint: true,
@@ -117,29 +118,25 @@ export function registerRegoFormat(server: McpServer, config: Config): void {
           }
         }
 
-        const result = await opa.fmt({ source, v0Compatible }, signal);
-
-        const subprocessFailure = mapSubprocessFailure(result, 'opa');
-        if (subprocessFailure) return subprocessFailure;
-
-        if (result.exitCode !== 0) {
+        const done = await checkedFormat(opa, { source, v0Compatible }, signal);
+        if (done.kind === 'changed') {
+          return err('OPA_VERSION_UNSUPPORTED', formatterChanged('the source', done.what), {
+            hint: FORMATTER_HINT,
+          });
+        }
+        if (done.kind === 'failed') {
+          const { result } = done;
+          const subprocessFailure = mapSubprocessFailure(result, 'opa');
+          if (subprocessFailure) return subprocessFailure;
           // `opa fmt` only fails when the source cannot be parsed.
-          // The error report goes to stderr as JSON (or as plain text
-          // for older OPA builds). Tools should surface whichever is
-          // available.
-          const parsedErrors = tryParseJson<{
-            errors?: Array<{ message?: string; code?: string; location?: unknown }>;
-          }>(result.stderr);
-          return err(
-            'INVALID_REGO',
-            'opa fmt rejected the source; the input is not parseable Rego.',
-            {
-              details: sanitizeInlinePathsDeep(parsedErrors ?? { stderr: result.stderr.trim() }),
-            },
-          );
+          const why = opaErrorLine(sanitizeInlineText(result.stderr));
+          return err('INVALID_REGO', `opa could not parse the source${why ? `: ${why}` : ''}.`, {
+            ...preV1Hint(v0Compatible, result.stderr),
+            details: { stderr: result.stderr.trim() },
+          });
         }
 
-        const formatted = result.stdout;
+        const formatted = done.text;
         return ok<RegoFormatOutput>(
           { formatted, changed: formatted !== source },
           warnings.length > 0 ? warnings : undefined,

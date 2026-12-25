@@ -8,13 +8,13 @@
     "url": "https://github.com/OrygnsCode/opa-mcp-server",
     "source": "github"
   },
-  "version": "0.14.0",
+  "version": "0.15.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@orygn/opa-mcp",
-      "version": "0.14.0",
+      "version": "0.15.0",
       "runtimeHint": "npx",
       "transport": { "type": "stdio" },
       "environmentVariables": [
@@ -50,7 +50,12 @@
         },
         {
           "name": "OPA_MCP_ALLOWED_PATHS",
-          "description": "Comma-separated list of root directories tools may read/write. When unset, file-based tools refuse to access the disk.",
+          "description": "Comma-separated list of folders the tools may read and write. When unset, the folders the client shares are used; without those, file tools are off.",
+          "isRequired": false
+        },
+        {
+          "name": "OPA_MCP_ISOLATE_POLICIES",
+          "description": "Set to 1 to evaluate Rego without network or file access.",
           "isRequired": false
         },
         {
@@ -63,7 +68,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "docker.io/orygn/opa-mcp:0.14.0",
+      "identifier": "docker.io/orygn/opa-mcp:0.15.0",
       "transport": { "type": "stdio" },
       "environmentVariables": [
         {
@@ -90,7 +95,7 @@
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "tool": "manual",
-      "version": "0.14.0"
+      "version": "0.15.0"
     }
   }
 }

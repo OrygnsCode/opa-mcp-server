@@ -12,32 +12,39 @@ import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
 import { parseJsonValues } from '../../lib/json-stream.js';
+import { noSuchRule } from '../../lib/loaded-rules.js';
+import { mapSubprocessFailure, withToolEnvelope } from '../../lib/tool-helpers.js';
+import { v0CompatibleField } from '../_rego-version.js';
 import {
-  mapSubprocessFailure,
-  tryParseJson,
-  inputParseFailure,
-  validateInputFile,
-  validatePaths,
-  withToolEnvelope,
-} from '../../lib/tool-helpers.js';
-import { mentionsPreV1, PRE_V1_HINT, v0CompatibleField } from '../_rego-version.js';
-import { compileErrors } from './_shared.js';
+  evalFailure,
+  INPUT_DESCRIPTION,
+  LoadFields,
+  nothingLoadedHint,
+  prepareEval,
+  roundedInputWarning,
+  unreadDocumentsHint,
+  withDataPrefixHint,
+} from './_shared.js';
 
 const RegoBenchInput = {
-  query: z.string().min(1).describe('Rego query to benchmark.'),
+  query: z
+    .string()
+    .min(1)
+    .describe('Query to time; a rule with its full name: "data.example.allow".'),
   paths: z
     .array(z.string())
     .optional()
-    .describe('Policy / data paths to load. Each must be in an allowed root.'),
-  input: z.unknown().optional().describe('Inline input document.'),
-  inputPath: z.string().optional().describe('Path to a JSON input file.'),
+    .describe('Policy and data files or folders. Inside an allowed root.'),
+  ...LoadFields,
+  input: z.unknown().optional().describe(INPUT_DESCRIPTION),
+  inputPath: z.string().optional().describe('JSON or YAML input file. Not with `input`.'),
   count: z
     .number()
     .int()
     .positive()
     .optional()
     .describe(
-      "Number of times to repeat the benchmark (`--count N`). Defaults to OPA's built-in default of one. Above one, every repetition is returned in `runs`, `fastest` indexes the one the top-level figures come from, and `raw` is omitted since that document is in `runs`.",
+      'Repeat the benchmark, a few seconds each. Default 1. All are in `runs`; the figures beside it are of the fastest.',
     ),
   v0Compatible: v0CompatibleField,
 };
@@ -54,6 +61,8 @@ interface BenchRun {
 }
 
 export interface RegoBenchOutput {
+  /** Set when the input file held more documents than the one opa read. */
+  hint?: string;
   /** Iterations opa ran, `N` in the document it prints. */
   iterations?: number;
   nsPerOp?: number;
@@ -107,7 +116,7 @@ export function registerRegoBench(server: McpServer, config: Config): void {
     {
       title: 'Benchmark Rego query',
       description:
-        'Benchmark a Rego query against a policy + input with `opa bench`. Returns statistical timing data: iterations, ns/op, and allocation counts. Use this to spot slow rules.',
+        'Time a Rego query against a policy and input with `opa bench`: iterations, nanoseconds and allocations per evaluation. Which expressions take the time: rego_eval with `profile: true`.',
       inputSchema: z.strictObject(RegoBenchInput),
       annotations: {
         readOnlyHint: false,
@@ -115,81 +124,46 @@ export function registerRegoBench(server: McpServer, config: Config): void {
         openWorldHint: true,
       },
     },
-    async ({ query, paths, input, inputPath, count, v0Compatible }, { mcpReq: { signal } }) => {
+    async ({ count, ...args }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoBenchOutput>(config, async () => {
-        if (input !== undefined && inputPath) {
-          return err(
-            'INVALID_INPUT',
-            'rego_bench accepts either `input` or `inputPath`, not both.',
-          );
-        }
-        let resolvedPaths: string[] | undefined;
-        if (paths?.length) {
-          const validation = validatePaths(paths, config, { mustExist: true });
-          if (!validation.ok) return validation.error;
-          resolvedPaths = validation.resolved;
-        }
-        let resolvedInputPath: string | undefined;
-        if (inputPath) {
-          const validation = validateInputFile(inputPath, config);
-          if (!validation.ok) return validation.error;
-          resolvedInputPath = validation.resolved;
-        }
+        const prepared = prepareEval(config, args, {}, 'rego_bench');
+        if (!prepared.ok) return prepared.error;
+        const { evalInput } = prepared;
 
-        const result = await opa.bench(
-          {
-            query,
-            paths: resolvedPaths,
-            input,
-            inputPath: resolvedInputPath,
-            count,
-            v0Compatible,
-          },
-          signal,
-        );
+        const result = await opa.bench({ ...evalInput, count }, signal);
         const subprocessFailure = mapSubprocessFailure(result, 'opa');
+        if (subprocessFailure?.error?.code === 'TIMEOUT') {
+          return err('TIMEOUT', subprocessFailure.error.message, {
+            hint:
+              count !== undefined && count > 1
+                ? `Each of the ${count} repetitions takes a few seconds. Lower \`count\`, or raise OPA_MCP_TIMEOUT_MS.`
+                : 'A benchmark runs the query many times over. Benchmark a smaller query or input, or raise OPA_MCP_TIMEOUT_MS.',
+            details: subprocessFailure.error.details,
+          });
+        }
         if (subprocessFailure) return subprocessFailure;
 
         if (result.exitCode !== 0) {
-          // `opa bench --format=json` writes its diagnostics to stdout as an
-          // `errors` array and leaves stderr empty, so reporting stderr alone
-          // handed back an error with nothing in it.
-          const diagnostics = tryParseJson<{ errors?: Array<{ message?: unknown }> }>(
-            result.stdout,
-          );
-          const unparsed = inputParseFailure(result.stderr, diagnostics?.errors);
-          if (unparsed) return unparsed;
+          const failure = evalFailure('opa bench', result, evalInput);
           // opa bench refuses a query with no value, and says only
           // "undefined result".
-          const undefinedQuery = (diagnostics?.errors ?? []).some(
-            (e) => e?.message === 'undefined result',
-          );
-          if (undefinedQuery) {
+          const errors = (failure.error?.details as { errors?: unknown } | undefined)?.errors;
+          if (
+            Array.isArray(errors) &&
+            errors.some((e: { message?: unknown } | null) => e?.message === 'undefined result')
+          ) {
             return err(
               'EVAL_ERROR',
               'The query is undefined, and opa bench times only a query that has a value.',
               {
-                hint: 'Check that `paths` or `source` load the policy and that the input makes the query defined; rego_explain_undefined says why it is not.',
+                hint:
+                  nothingLoadedHint(evalInput) ??
+                  (await noSuchRule(opa, evalInput.query, evalInput, signal)) ??
+                  'Check that `paths` load the policy and that the input makes the query defined; rego_explain_undefined says why it is not.',
               },
             );
           }
-          const compile = compileErrors(diagnostics?.errors);
-          const preV1 =
-            !v0Compatible &&
-            mentionsPreV1(...(diagnostics?.errors ?? []).map((e) => e?.message), result.stderr);
-          return err(
-            compile ? 'INVALID_REGO' : 'EVAL_ERROR',
-            compile ? 'The policy or query does not compile.' : 'opa bench exited with an error.',
-            {
-              ...(preV1 ? { hint: PRE_V1_HINT } : {}),
-              details: {
-                ...(diagnostics?.errors !== undefined
-                  ? { errors: diagnostics.errors }
-                  : { stdout: result.stdout.trim() }),
-                stderr: result.stderr.trim(),
-              },
-            },
-          );
+          return withDataPrefixHint(opa, failure, evalInput, signal);
         }
 
         // With `--count N` OPA prints one JSON document per repetition, back to
@@ -203,14 +177,24 @@ export function registerRegoBench(server: McpServer, config: Config): void {
           });
         }
 
-        if (runs.length === 1) return ok<RegoBenchOutput>(summarize(runs[0]!));
+        const hint = await unreadDocumentsHint(evalInput.inputPath);
+        const head = hint === undefined ? {} : { hint };
+        const rounded = roundedInputWarning(args.input, 'input');
+        const warnings = rounded === undefined ? [] : [rounded];
+
+        if (runs.length === 1) {
+          return ok<RegoBenchOutput>({ ...head, ...summarize(runs[0]!) }, warnings);
+        }
 
         let fastest = 0;
         for (let i = 1; i < runs.length; i++) {
           if (nsPerOp(runs[i]!) < nsPerOp(runs[fastest]!)) fastest = i;
         }
         const { raw: _raw, ...figures } = summarize(runs[fastest]!);
-        return ok<RegoBenchOutput>({ ...figures, runs, repetitions: runs.length, fastest });
+        return ok<RegoBenchOutput>(
+          { ...head, ...figures, runs, repetitions: runs.length, fastest },
+          warnings,
+        );
       });
     },
   );

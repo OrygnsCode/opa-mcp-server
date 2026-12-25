@@ -18,13 +18,22 @@
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 import type { Config } from '../config.js';
 import { loadedBundleType } from './bundle-archive.js';
-import { coerceJsonArg } from './json-coerce.js';
-import { rewriteLoadPaths, spellRelativeToCommonDirectory } from './opa-paths.js';
+import { err, Refusal } from './errors.js';
+import { isolatedCapabilitiesFile, notIsolated } from './isolation.js';
+import { jsonArgText } from './json-coerce.js';
+import {
+  DRIVE_PATHS_SINCE,
+  rewriteLoadPaths,
+  spellRelativeToCommonDirectory,
+} from './opa-paths.js';
+import { checkSchemaRefs } from './schema-refs.js';
 import { runBinary, type SpawnResult } from './subprocess.js';
+import { mapSubprocessFailure } from './tool-helpers.js';
+import { compareVersions } from './versions.js';
 
 /** Input for the formatter. */
 export interface FmtInput {
@@ -34,6 +43,8 @@ export interface FmtInput {
   regoV1?: boolean;
   /** Read and write the source as Rego v0 (`--v0-compatible`). */
   v0Compatible?: boolean;
+  /** With `regoV1`: the source is v1, to be made loadable as v0 too. */
+  v1Compatible?: boolean;
   /**
    * Set false to print the formatted text even when it does not parse
    * (`--check-result=false`), to see the lines a failed check names.
@@ -109,9 +120,17 @@ export interface CapabilitiesInput {
 /** Input for `opa deps`. */
 export interface DepsInput {
   /** Policy/data paths to load before computing dependencies. */
-  paths: string[];
+  paths?: string[];
+  /** Inline Rego source, loaded together with `paths`. */
+  source?: string;
   /** Reference to compute dependencies for, e.g. "data.example.allow". */
   ref: string;
+  /** Read the policy as Rego v0. */
+  v0Compatible?: boolean;
+  /** Load `paths` as bundles (`--bundle`) instead of `--data`. */
+  bundle?: boolean;
+  /** File and folder names to leave out of `paths` (`--ignore`). */
+  ignore?: string[];
 }
 
 /** Input for `opa eval`. */
@@ -122,12 +141,26 @@ export interface EvalInput {
   source?: string;
   /** Policy / data file or directory paths. */
   paths?: string[];
-  /** Inline input document. JSON-stringified and piped via `--stdin-input`. */
+  /** Load `paths` as bundles (`--bundle`) instead of `--data`. */
+  bundle?: boolean;
+  /** File and folder names to leave out of `paths` (`--ignore`). */
+  ignore?: string[];
+  /** Inline input document, piped via `--stdin-input`; see `jsonArgText`. */
   input?: unknown;
   /** Path to an input JSON file. Mutually exclusive with `input`. */
   inputPath?: string;
+  /** Print a partial evaluation as Rego (`source`), or a trace as text (`pretty`), instead of JSON. */
+  format?: 'json' | 'source' | 'pretty';
   /** Add a trace at the requested level. */
   explain?: 'full' | 'notes' | 'fails' | 'debug';
+  /** Show variable values in a pretty trace (`--var-values`, OPA 0.66 and later). */
+  varValues?: boolean;
+  /** Evaluate every rule definition: no rule index, no stopping at the first value. */
+  exhaustive?: boolean;
+  /** Collect built-in errors in `errors` (`--show-builtin-errors`). */
+  showBuiltinErrors?: boolean;
+  /** Give up after this long, as a Go duration (`--timeout`). */
+  timeout?: string;
   /** Add per-rule timing data. */
   profile?: boolean;
   /** Add per-line coverage data. */
@@ -158,17 +191,26 @@ export interface EvalInput {
   schemaDir?: string;
   /** Read the policy as Rego v0 (`--v0-compatible`). */
   v0Compatible?: boolean;
+  /**
+   * Evaluate as if every module had `import rego.v2` (`--compatible=v2`).
+   * A binary without the flag exits with "unknown flag".
+   */
+  compatible?: 'v2';
 }
 
 /** Input for `opa test`. */
 export interface TestInput {
-  /** Test directories or files. Tests live in `*_test.rego` siblings. */
+  /** Directories or files to load: the policy as well as its tests. */
   paths: string[];
+  /** Inline policy, reported as `source.rego`. */
+  source?: string;
+  /** Inline test module, reported as `tests.rego`. */
+  tests?: string;
   /** Verbose output (per-test pass/fail details). */
   verbose?: boolean;
   /** Emit per-line coverage as a JSON object on stdout (overrides the test-record JSON array format). */
   coverage?: boolean;
-  /** Run only tests whose names match this regex. */
+  /** Run only tests whose full name (`data.pkg.test_x`) matches this regex. */
   runPattern?: string;
   /** Bench-style timing alongside test results. */
   bench?: boolean;
@@ -193,7 +235,7 @@ export interface TestInput {
   ignorePatterns?: string[];
   /**
    * Treat paths as bundle roots (`--bundle`). Required when testing policies
-   * structured as OPA bundles (with `manifest.json` / `data.json` at the root).
+   * structured as OPA bundles (a `.manifest` at the root).
    * Mutually exclusive with plain directory mode.
    */
   bundle?: boolean;
@@ -232,7 +274,11 @@ export interface BenchInput {
   query: string;
   /** Policy / data paths to load. */
   paths?: string[];
-  /** Inline input document. JSON-stringified and piped via `--stdin-input`. */
+  /** Load `paths` as bundles (`--bundle`) instead of `--data`. */
+  bundle?: boolean;
+  /** File and folder names to leave out of `paths` (`--ignore`). */
+  ignore?: string[];
+  /** Inline input document, piped via `--stdin-input`; see `jsonArgText`. */
   input?: unknown;
   /** Path to an input JSON file. */
   inputPath?: string;
@@ -278,6 +324,8 @@ export interface BuildInput {
   verificationKey?: string;
   /** Key ID for verification (`--verification-key-id`, OPA default `default`). */
   verificationKeyId?: string;
+  /** Scope the signature being verified must carry (`--scope`). */
+  scope?: string;
 }
 
 /** Input for `opa sign`. */
@@ -396,18 +444,82 @@ function driveConflict(drives: string[]): SpawnResult {
   };
 }
 
+/** What each `opa` binary last answered to `opa version`. */
+const versions = new Map<string, Promise<string | null>>();
+
+interface Loaded {
+  paths?: string[];
+  bundle?: boolean;
+  ignore?: string[];
+}
+
+/**
+ * What a command loads: `paths` as `--data` or `--bundle` with the names left
+ * out of them, and the temp file of an inline source, which is never a bundle.
+ */
+function loadArgs(input: Loaded, sourcePath: string | undefined): string[] {
+  const flag = input.bundle ? '--bundle' : '--data';
+  return [
+    ...(input.paths ?? []).flatMap((path) => [flag, path]),
+    ...(sourcePath === undefined ? [] : ['--data', sourcePath]),
+    ...ignoreArgs(input.ignore),
+  ];
+}
+
+/**
+ * One `--ignore` per pattern. The flag reads its value as a line of CSV, so a
+ * name holding a comma has to be quoted to stay one name.
+ */
+function ignoreArgs(patterns: readonly string[] | undefined): string[] {
+  return (patterns ?? []).flatMap((p) => [
+    '--ignore',
+    /[",\r\n]/.test(p) ? `"${p.replace(/"/g, '""')}"` : p,
+  ]);
+}
+
 export class OpaCli {
-  constructor(private readonly config: Config) {}
+  /** `offline`: a policy this evaluates or tests reaches no host and no file, whatever the configuration. */
+  constructor(
+    private readonly config: Config,
+    private readonly options: { offline?: boolean } = {},
+  ) {}
+
+  /** Does what this evaluates have to be kept in? */
+  private get confined(): boolean {
+    return this.config.isolatePolicies === true || this.options.offline === true;
+  }
 
   /**
    * Verify the binary is present and report its version.
    * Returns null if the binary is unreachable or output is malformed.
    */
   async version(signal?: AbortSignal): Promise<string | null> {
-    const result = await this.run(['version'], undefined, signal);
-    if (result.exitCode !== 0) return null;
-    const match = /Version:\s*(\S+)/i.exec(result.stdout);
-    return match?.[1] ?? null;
+    const asked = this.run(['version'], undefined, signal).then((result) => {
+      if (result.exitCode !== 0) return null;
+      const match = /Version:\s*(\S+)/i.exec(result.stdout);
+      return match?.[1] ?? null;
+    });
+    // A later run that fails, or is cancelled, does not unlearn the answer.
+    const known = versions.get(this.config.opaBinary);
+    versions.set(
+      this.config.opaBinary,
+      asked.then(
+        (version) => version ?? known ?? null,
+        () => known ?? null,
+      ),
+    );
+    return asked;
+  }
+
+  /**
+   * Whether this binary takes an absolute Windows load path as it is. Answered
+   * from the version the server asked for at startup, waiting for one still on
+   * its way and never asking again: unknown is no, since the rewritten
+   * spelling loads the same documents on every version.
+   */
+  private async takesDrivePaths(): Promise<boolean> {
+    const version = await versions.get(this.config.opaBinary);
+    return typeof version === 'string' && (compareVersions(version, DRIVE_PATHS_SINCE) ?? -1) >= 0;
   }
 
   // ─── Authoring ───────────────────────────────────────────────────────
@@ -421,6 +533,7 @@ export class OpaCli {
     const args = ['fmt'];
     if (input.regoV1) args.push('--rego-v1');
     if (input.v0Compatible) args.push('--v0-compatible');
+    if (input.v1Compatible) args.push('--v1-compatible');
     if (input.checkResult === false) args.push('--check-result=false');
     return this.withTempSource(input.source, (path) =>
       this.run([...args, path], undefined, signal),
@@ -540,15 +653,26 @@ export class OpaCli {
    * `base` and `virtual` document references the ref depends on.
    */
   async deps(input: DepsInput, signal?: AbortSignal): Promise<SpawnResult> {
-    if (input.paths.length === 0) {
+    const { source } = input;
+    if (source !== undefined) {
+      return this.withTempSource(source, (path) => this.depsOf(input, path, signal));
+    }
+    return this.depsOf(input, undefined, signal);
+  }
+
+  private async depsOf(
+    input: DepsInput,
+    sourcePath: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<SpawnResult> {
+    const loadPaths = [...(input.paths ?? []), ...(sourcePath === undefined ? [] : [sourcePath])];
+    if (loadPaths.length === 0) {
       throw new Error('opa deps requires at least one path');
     }
     const args = ['deps', '--format=json'];
-    for (const path of input.paths) {
-      args.push('--data', path);
-    }
-    args.push(input.ref);
-    return this.run(args, undefined, signal, input.paths);
+    if (input.v0Compatible) args.push('--v0-compatible');
+    args.push(...loadArgs(input, sourcePath), input.ref);
+    return this.run(args, undefined, signal, loadPaths);
   }
 
   // ─── Evaluation ──────────────────────────────────────────────────────
@@ -560,25 +684,28 @@ export class OpaCli {
    */
   async eval(input: EvalInput, signal?: AbortSignal): Promise<SpawnResult> {
     // Inline source becomes a temp file added to --data.
-    if (input.source !== undefined) {
-      const { source, ...rest } = input;
-      void source;
-      return this.withTempSource(input.source, (sourcePath) =>
-        this.eval(
-          {
-            ...rest,
-            paths: [...(input.paths ?? []), sourcePath],
-          },
-          signal,
-        ),
-      );
+    const { source } = input;
+    await this.refuseSchemaRefs(input, [source], signal);
+    if (source !== undefined) {
+      return this.withTempSource(source, (path) => this.evalLoaded(input, path, signal));
     }
+    return this.evalLoaded(input, undefined, signal);
+  }
 
-    const args = ['eval', '--format=json'];
-    for (const path of input.paths ?? []) args.push('--data', path);
+  private async evalLoaded(
+    input: EvalInput,
+    sourcePath: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<SpawnResult> {
+    const args = ['eval', `--format=${input.format ?? 'json'}`, ...loadArgs(input, sourcePath)];
     if (input.inputPath) args.push('--input', input.inputPath);
     if (input.explain) args.push('--explain', input.explain);
-    if (input.profile) args.push('--profile');
+    if (input.varValues) args.push('--var-values');
+    if (input.exhaustive) args.push('--disable-indexing', '--disable-early-exit');
+    if (input.showBuiltinErrors) args.push('--show-builtin-errors');
+    if (input.timeout) args.push('--timeout', input.timeout);
+    // opa prints ten rows unless told otherwise, and not that there were more.
+    if (input.profile) args.push('--profile', '--profile-limit', '0');
     if (input.coverage) args.push('--coverage');
     if (input.metrics) args.push('--metrics');
     if (input.instrument) args.push('--instrument');
@@ -592,23 +719,60 @@ export class OpaCli {
     // --v0-compatible reads the query as v0 as well, where `in` and `every`
     // are keywords only once imported.
     if (input.v0Compatible) args.push('--v0-compatible', '--import', 'future.keywords');
+    if (input.compatible) args.push(`--compatible=${input.compatible}`);
 
     let stdin: string | undefined;
     if (input.input !== undefined) {
       args.push('--stdin-input');
-      // A structured input may arrive as a JSON string from the MCP client;
-      // re-hydrate it so OPA receives the object/array, not a quoted string.
-      stdin = JSON.stringify(coerceJsonArg(input.input));
+      stdin = jsonArgText(input.input);
     }
 
-    args.push(input.query);
-    return this.run(args, stdin, signal, input.paths ?? []);
+    // After `--`, since a query such as `-1 < 0` would be read as a flag.
+    args.push('--', input.query);
+    const loadPaths = [...(input.paths ?? []), ...(sourcePath === undefined ? [] : [sourcePath])];
+    return this.run(args, stdin, signal, loadPaths);
   }
 
   /**
    * Run Rego unit tests. Stdout is JSON with per-test pass/fail.
    */
   async test(input: TestInput, signal?: AbortSignal): Promise<SpawnResult> {
+    const { source, tests } = input;
+    await this.refuseSchemaRefs(
+      { ...input, ignore: input.ignorePatterns },
+      [source, tests],
+      signal,
+    );
+    const inline = [
+      { name: 'source.rego', text: source },
+      { name: 'tests.rego', text: tests },
+    ].filter((module) => module.text?.trim());
+    if (inline.length === 0) return this.testLoaded(input, signal);
+
+    const dir = await mkdtemp(join(tmpdir(), 'orygn-opa-mcp-'));
+    try {
+      const files: string[] = [];
+      for (const { name, text } of inline) {
+        await writeFile(join(dir, name), text!, 'utf8');
+        files.push(join(dir, name));
+      }
+      const result = await this.testLoaded({ ...input, paths: [...input.paths, ...files] }, signal);
+      // The modules are named by argument, not by where they were written. An
+      // opa before 1.20 leaves the drive out of a path it prints.
+      const folder = dir + sep;
+      const spellings = [folder, folder.replace(/^[A-Za-z]:/, '')].flatMap((path) => [
+        JSON.stringify(path).slice(1, -1),
+        path,
+      ]);
+      const named = (text: string): string =>
+        spellings.reduce((out, path) => out.replaceAll(path, ''), text);
+      return { ...result, stdout: named(result.stdout), stderr: named(result.stderr) };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  private async testLoaded(input: TestInput, signal?: AbortSignal): Promise<SpawnResult> {
     if (input.paths.length === 0) {
       throw new Error('opa test requires at least one path');
     }
@@ -620,7 +784,7 @@ export class OpaCli {
     if (input.runPattern) args.push('--run', input.runPattern);
     if (input.varValues) args.push('--var-values');
     if (input.threshold !== undefined) args.push('--threshold', String(input.threshold));
-    for (const pat of input.ignorePatterns ?? []) args.push('--ignore', pat);
+    args.push(...ignoreArgs(input.ignorePatterns));
     if (input.count !== undefined) args.push('--count', String(input.count));
     if (input.timeout) args.push('--timeout', input.timeout);
     if (input.explain) args.push('--explain', input.explain);
@@ -635,8 +799,7 @@ export class OpaCli {
    * Benchmark a query. Stdout is JSON with iteration timing statistics.
    */
   async bench(input: BenchInput, signal?: AbortSignal): Promise<SpawnResult> {
-    const args = ['bench', '--format=json'];
-    for (const path of input.paths ?? []) args.push('--data', path);
+    const args = ['bench', '--format=json', ...loadArgs(input, undefined)];
     if (input.inputPath) args.push('--input', input.inputPath);
     if (input.count !== undefined) args.push('--count', String(input.count));
     if (input.v0Compatible) args.push('--v0-compatible', '--import', 'future.keywords');
@@ -644,12 +807,10 @@ export class OpaCli {
     let stdin: string | undefined;
     if (input.input !== undefined) {
       args.push('--stdin-input');
-      // A structured input may arrive as a JSON string from the MCP client;
-      // re-hydrate it so OPA receives the object/array, not a quoted string.
-      stdin = JSON.stringify(coerceJsonArg(input.input));
+      stdin = jsonArgText(input.input);
     }
 
-    args.push(input.query);
+    args.push('--', input.query);
     return this.run(args, stdin, signal, input.paths ?? []);
   }
 
@@ -673,9 +834,10 @@ export class OpaCli {
     if (input.pruneUnused) args.push('--prune-unused');
     if (input.v1Compatible) args.push('--v1-compatible');
     if (input.v0Compatible) args.push('--v0-compatible');
-    for (const pat of input.ignore ?? []) args.push('--ignore', pat);
+    args.push(...ignoreArgs(input.ignore));
     if (input.verificationKey) args.push('--verification-key', input.verificationKey);
     if (input.verificationKeyId) args.push('--verification-key-id', input.verificationKeyId);
+    if (input.scope) args.push('--scope', input.scope);
     // opa build names each module in the archive by the path it was loaded
     // through, so the paths go relative to their common directory; absolute,
     // they put the builder's home directory into the bundle. See
@@ -750,9 +912,73 @@ export class OpaCli {
     if (input.v0Compatible) args.push('--v0-compatible');
     // The --bundle roots are mounted. The positional input files are read as
     // the input document for each evaluation, not mounted, so they are left
-    // exactly as given.
+    // exactly as given. `opa exec` drops the drive from a bundle path on every
+    // version, so the rewrite is not left to `run`, which skips it for a
+    // recent opa.
     args.push(...input.inputPaths);
-    return this.run(args, undefined, signal, input.bundles);
+    const rewritten = rewriteLoadPaths(args, input.bundles);
+    if (rewritten.conflict) return driveConflict(rewritten.conflict.drives);
+    return this.run(rewritten.args, undefined, signal, [], rewritten.cwd);
+  }
+
+  /**
+   * When confined, refuse a policy whose `schemas:` annotation refers to a host
+   * or out of the allowed folders: opa opens what it names while it compiles,
+   * and the errors quote it. Capabilities do not cover a `file:` ref.
+   */
+  private async refuseSchemaRefs(
+    input: { paths?: string[]; v0Compatible?: boolean; bundle?: boolean; ignore?: string[] },
+    modules: ReadonlyArray<string | undefined>,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    if (!this.confined) return;
+    const refs = await checkSchemaRefs(
+      this,
+      this.config,
+      {
+        paths: input.paths ?? [],
+        modules: modules.flatMap((source) =>
+          source === undefined ? [] : [{ source, name: 'the policy' }],
+        ),
+        bundle: input.bundle === true,
+        archives: true,
+        ignore: input.ignore,
+        ...(input.v0Compatible ? { v0Compatible: true } : {}),
+      },
+      signal,
+    );
+    if ('ok' in refs) throw new Refusal(refs);
+    if (refs.remote.length > 0) {
+      const why = `a \`schemas:\` annotation refers to ${refs.remote[0]}`;
+      if (this.config.isolatePolicies) throw notIsolated(why);
+      throw new Refusal(
+        err('INVALID_INPUT', `Not run: ${why}, and this tool makes no requests.`, {
+          hint: 'Copy the schema under `definitions` and refer to it as `#/definitions/...`.',
+        }),
+      );
+    }
+  }
+
+  /**
+   * The same command unable to reach the network or files, or a refusal. Only
+   * the commands that evaluate a policy are concerned.
+   */
+  private async isolate(args: string[], signal?: AbortSignal): Promise<string[]> {
+    const [command, ...rest] = args;
+    if (this.config.isolatePolicies && (command === 'bench' || command === 'exec')) {
+      throw notIsolated(
+        `\`opa ${command}\` has no way to restrict a policy`,
+        command === 'exec' ? 'Use rego_eval with `inputs`.' : undefined,
+      );
+    }
+    if (command !== 'eval' && command !== 'test') return args;
+    const file = await isolatedCapabilitiesFile(this.config.opaBinary, async () => {
+      const printed = await this.capabilities({ current: true }, signal);
+      const failure = mapSubprocessFailure(printed, 'opa');
+      if (failure) throw new Refusal(failure);
+      return printed.stdout;
+    });
+    return [command, '--capabilities', file, ...rest];
   }
 
   // ─── Low-level escape hatch ──────────────────────────────────────────
@@ -770,11 +996,12 @@ export class OpaCli {
     stdin?: string,
     signal?: AbortSignal,
     /**
-     * The arguments OPA will mount as documents. On Windows an absolute one
-     * mounts under its drive letter, so these are rewritten relative to a
-     * working directory the child then runs in. Files OPA merely opens
-     * (`--input`, `--signing-key`, `--capabilities`, `-o`) must NOT be listed:
-     * they work absolute, and rewriting them risks a spurious drive conflict.
+     * The arguments OPA will mount as documents. On Windows, OPA before 1.20
+     * mounts an absolute one under its drive letter, so for it these are
+     * rewritten relative to a working directory the child then runs in. Files
+     * OPA merely opens (`--input`, `--signing-key`, `--capabilities`, `-o`)
+     * must NOT be listed: they work absolute, and rewriting them risks a
+     * spurious drive conflict.
      * See lib/opa-paths.ts.
      */
     loadPaths: readonly string[] = [],
@@ -786,7 +1013,11 @@ export class OpaCli {
      */
     cwd?: string,
   ): Promise<SpawnResult> {
-    const rewritten = rewriteLoadPaths(args, loadPaths);
+    if (this.confined) args = await this.isolate(args, signal);
+    const rewritten =
+      loadPaths.length === 0 || process.platform !== 'win32' || (await this.takesDrivePaths())
+        ? { args }
+        : rewriteLoadPaths(args, loadPaths);
     if (rewritten.conflict) return driveConflict(rewritten.conflict.drives);
 
     const opts: Parameters<typeof runBinary>[1] = {
@@ -813,7 +1044,26 @@ export class OpaCli {
       }
       opts.cwd = runCwd;
     }
-    return runBinary(this.config.opaBinary, opts);
+    const result = await runBinary(this.config.opaBinary, opts);
+    // Without these two the policy does not compile, which is not its fault.
+    // As the replacement in a `with`, opa takes the name for a variable.
+    if (
+      this.options.offline &&
+      !this.config.isolatePolicies &&
+      result.exitCode !== 0 &&
+      /undefined function json\.(?:match|verify)_schema|var json is unsafe/.test(
+        result.stdout + result.stderr,
+      )
+    ) {
+      throw new Refusal(
+        err(
+          'INVALID_INPUT',
+          'Not run: the policy uses json.match_schema or json.verify_schema, which can open files, and this tool keeps a policy from them.',
+          { hint: 'Use rego_eval with `inputs` of your own.' },
+        ),
+      );
+    }
+    return result;
   }
 
   // ─── Internal: temp file management ──────────────────────────────────

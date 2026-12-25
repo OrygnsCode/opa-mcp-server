@@ -1,3 +1,5 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -236,6 +238,24 @@ describe('rego_coverage_gaps', () => {
     expect(env.error?.code).toBe('NO_TESTS_FOUND');
   });
 
+  it('returns NO_TESTS_FOUND when the report covers nothing at all', async () => {
+    // What OPA prints for a folder without tests: every line uncovered, 0%.
+    const nothing = {
+      files: { 'policy.rego': { not_covered: [{ start: { row: 3 }, end: { row: 9 } }] } },
+      covered_lines: 0,
+      not_covered_lines: 7,
+    };
+    mockRun.mockResolvedValueOnce(spawnSuccess(JSON.stringify(nothing)));
+    const server = makeServer();
+    registerRegoCoverageGaps(server, baseConfig);
+    const env = await callTool(server, 'rego_coverage_gaps', {
+      paths: [fixturePath('policies', 'valid')],
+      runPattern: 'test_nothing',
+    });
+    expect(env.error?.code).toBe('NO_TESTS_FOUND');
+    expect(env.error?.hint).toContain('test_nothing');
+  });
+
   it('returns EVAL_ERROR when tests fail and there is no coverage report', async () => {
     mockRun.mockResolvedValueOnce(spawnFailure(2, 'data.authz_test.test_x: FAIL (1ms)'));
     const server = makeServer();
@@ -369,7 +389,7 @@ describe('rego_coverage_gaps', () => {
     const coverage = {
       files: {
         'policy.rego': {
-          covered: [],
+          covered: [{ start: { row: 30 }, end: { row: 30 } }],
           not_covered: [
             { start: { row: 1 }, end: { row: 3 } }, // 3 lines
             { start: { row: 10 }, end: { row: 10 } }, // 1 line
@@ -471,17 +491,24 @@ describe('rego_security_audit', () => {
 
     const finding = env.data?.findings[0];
     expect(finding?.title).toBe('constant-condition');
-    expect(finding?.remediation).toMatch(/always true or always false/);
+    expect(finding?.remediation).toMatch(/does not depend on the input/);
     expect(finding?.severity).toBe('high');
   });
 
   it('attaches specific hints for real regal bugs-category rule names', async () => {
     const cases: Array<{ title: string; match: RegExp }> = [
       { title: 'duplicate-rule', match: /identical/ },
-      { title: 'rule-shadows-builtin', match: /rule is named after an OPA builtin/ },
-      { title: 'var-shadows-builtin', match: /variable is named after an OPA builtin/ },
+      { title: 'rule-shadows-builtin', match: /rule is named after an OPA built-in/ },
+      { title: 'var-shadows-builtin', match: /variable is named after an OPA built-in/ },
       // `not deny` never holds: the old text said the opposite.
       { title: 'impossible-not', match: /never holds.*count\(deny\) == 0/ },
+      // On its own that edit opens the policy when a field is missing.
+      { title: 'impossible-not', match: /field it reads is missing.*add a rule for each/ },
+      { title: 'not-equals-in-loop', match: /also require `is_array\(xs\)`/ },
+      { title: 'unconditional-with-conditions', match: /the value that refuses the `default`/ },
+      // The rule is about names, and the call still returns text.
+      { title: 'inconsistent-args', match: /name their arguments differently/ },
+      { title: 'sprintf-arguments-mismatch', match: /still returns text/ },
       // New in Regal 0.45.
       { title: 'impossible-default', match: /no conditions.*default is never used/ },
       { title: 'sprintf-arguments-mismatch', match: /sprintf/i },
@@ -525,7 +552,7 @@ describe('rego_security_audit', () => {
     const env = await callTool<RegoSecurityAuditOutput>(server, 'rego_security_audit', {
       paths: [fixturePath('policies', 'valid')],
     });
-    expect(env.warnings?.join(' ')).toMatch(/does not show the policy cannot be bypassed/);
+    expect(env.warnings?.join(' ')).toMatch(/not evidence that nothing gets past.*rego_eval/);
   });
 
   it('leaves out a module that does not parse and audits the rest', async () => {
@@ -533,7 +560,8 @@ describe('rego_security_audit', () => {
     const broken = join(dir, 'rbac.rego');
     mockRun
       .mockResolvedValueOnce(spawnFailure(1, regalParseStderr(broken)))
-      .mockResolvedValueOnce(spawnFailure(3, '', mockLintResult([mediumViolation])));
+      .mockResolvedValueOnce(spawnFailure(3, '', mockLintResult([mediumViolation])))
+      .mockResolvedValue(spawnUnreachable());
     const server = makeServer();
     registerRegoSecurityAudit(server, baseConfig);
     const env = await callTool<RegoSecurityAuditOutput>(server, 'rego_security_audit', {
@@ -546,7 +574,9 @@ describe('rego_security_audit', () => {
     ]);
     expect(env.warnings?.[0]).toMatch(/1 module\(s\) do not parse and were not audited/);
     const args = mockRun.mock.calls[1]![1].args;
-    expect(args[args.indexOf('--ignore-files') + 1]).toBe('**/valid/rbac.rego');
+    expect(args[args.indexOf('--ignore-files') + 1]).toMatch(
+      /^\*\*\/.+\/policies\/valid\/rbac\.rego$/,
+    );
   });
 
   it('returns INVALID_REGO when nothing it was given parses', async () => {
@@ -577,7 +607,7 @@ describe('rego_security_audit', () => {
       paths: [fixturePath('policies', 'valid')],
     });
 
-    expect(env.data?.findings[0]?.remediation).toMatch(/Regal documentation/);
+    expect(env.data?.findings[0]?.remediation).toMatch(/documentation/);
   });
 
   it('sorts high severity findings before medium', async () => {
@@ -637,58 +667,129 @@ describe('rego_security_audit', () => {
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
   });
 
-  // regal ships no security category, so that flag enables nothing unless a
-  // project adds custom rules under it; the bugs category is what the sweep
-  // actually runs. The flags are pinned as they are passed.
-  it('passes --disable-all and --enable-category security/bugs to regal', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess(mockLintResult([])));
-    const server = makeServer();
-    registerRegoSecurityAudit(server, baseConfig);
-    await callTool(server, 'rego_security_audit', {
-      paths: [fixturePath('policies', 'valid')],
+  describe('in a project with a Regal configuration', () => {
+    let root: string;
+    beforeEach(async () => {
+      root = await mkdtemp(join(tmpdir(), 'orygn-audit-unit-'));
+      await mkdir(join(root, '.regal', 'rules'), { recursive: true });
+      await writeFile(join(root, '.regal', 'config.yaml'), 'rules: {}\n');
+      await writeFile(join(root, 'p.rego'), 'package p\n\ndefault allow := true\n');
+    });
+    afterEach(async () => {
+      await rm(root, { recursive: true, force: true });
+    });
+    const run = () => {
+      const server = makeServer();
+      registerRegoSecurityAudit(server, { ...baseConfig, allowedPaths: [root] });
+      return callTool<RegoSecurityAuditOutput>(server, 'rego_security_audit', { paths: [root] });
+    };
+    /** Answer each binary by what it was asked to do. */
+    const answer = (replies: {
+      plain: unknown[];
+      forced?: unknown[] | ((categories: string[]) => ReturnType<typeof spawnFailure>);
+      parse?: ReturnType<typeof spawnFailure>;
+    }) =>
+      mockRun.mockImplementation((_bin, { args }) => {
+        if (args[0] === 'eval') {
+          const value = { readable: true, project: [], ignored: [] };
+          return Promise.resolve(
+            spawnSuccess(JSON.stringify({ result: [{ expressions: [{ value }] }] })),
+          );
+        }
+        if (args[0] === 'parse') return Promise.resolve(replies.parse ?? spawnFailure(1, 'killed'));
+        if (!args.includes('--disable-all')) {
+          return Promise.resolve(spawnFailure(3, '', mockLintResult(replies.plain)));
+        }
+        const categories = args.filter((_, i) => args[i - 1] === '--enable-category');
+        return Promise.resolve(
+          typeof replies.forced === 'function'
+            ? replies.forced(categories)
+            : spawnFailure(3, '', mockLintResult(replies.forced ?? replies.plain)),
+        );
+      });
+    const bug = (title: string, level = 'error', row = 1) => ({
+      title,
+      description: 'd',
+      category: 'bugs',
+      level,
+      location: { file: 'p.rego', row, col: 1 },
     });
 
-    const args = mockRun.mock.calls[0]![1].args;
-    expect(args).toContain('--disable-all');
-    expect(args).toContain('--enable-category');
-    const catArgs: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-      if (args[i] === '--enable-category' && args[i + 1]) {
-        catArgs.push(args[i + 1] as string);
-      }
-    }
-    expect(catArgs).toContain('security');
-    expect(catArgs).toContain('bugs');
+    it('rates a finding by what the rule can do and by the level the project gives it', async () => {
+      answer({
+        plain: [
+          bug('constant-condition'),
+          bug('impossible-not', 'warning', 2),
+          bug('duplicate-rule', 'error', 3),
+          { ...bug('no-acme', 'error', 4), category: 'security' },
+          { ...bug('opa-fmt', 'error', 5), category: 'style' },
+        ],
+      });
+      const env = await run();
+      expect(env.data?.findings.map((f) => [f.title, f.severity])).toEqual([
+        ['constant-condition', 'high'],
+        ['no-acme', 'high'],
+        ['impossible-not', 'medium'],
+        ['duplicate-rule', 'medium'],
+      ]);
+      expect(env.data?.findings[0]?.file).toBe(join(root, 'p.rego'));
+    });
+
+    it('counts what the project turns off, not what Regal leaves off', async () => {
+      const off = [bug('not-equals-in-loop'), bug('not-equals-in-loop', 'error', 9)];
+      answer({
+        plain: [bug('constant-condition')],
+        forced: [bug('constant-condition'), ...off, bug('zero-arity-function')],
+      });
+      const env = await run();
+      expect(env.data?.totalFindings).toBe(1);
+      expect(env.data?.disabledByProject).toEqual({ 'not-equals-in-loop': 2 });
+    });
+
+    it('counts without the security category when no rule defines it', async () => {
+      answer({
+        plain: [],
+        forced: (categories) =>
+          categories.includes('security')
+            ? spawnFailure(1, 'validation failed: unknown category: security')
+            : spawnFailure(3, '', mockLintResult([bug('duplicate-rule')])),
+      });
+      expect((await run()).data?.disabledByProject).toEqual({ 'duplicate-rule': 1 });
+    });
+
+    it('says how many modules its own checks could not read', async () => {
+      answer({ plain: [] });
+      const env = await run();
+      expect(env.warnings?.[0]).toMatch(/^1 module\(s\) were not read for the opa-mcp checks/);
+    });
+
+    it('drops the least severe findings from a result over the size limit', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => bug('duplicate-rule', 'error', i + 1));
+      answer({ plain: [...many, bug('constant-condition', 'error', 99)] });
+      const server = makeServer();
+      registerRegoSecurityAudit(server, {
+        ...baseConfig,
+        allowedPaths: [root],
+        maxResponseBytes: 6000,
+      });
+      const env = await callTool<RegoSecurityAuditOutput>(server, 'rego_security_audit', {
+        paths: [root],
+      });
+      expect(env.data?.totalFindings).toBe(61);
+      expect(env.data?.findings[0]?.title).toBe('constant-condition');
+      expect(env.data!.findings.length + env.data!.findingsOmitted!).toBe(61);
+      expect(env.warnings?.at(-1)).toMatch(/not evidence/);
+    });
   });
 
-  // Regal 0.31 and later refuse a category no rule defines. The sweep then
-  // runs once more with bugs alone, so a project without custom security rules still
-  // gets its report.
-  it('runs again with only the bugs category when regal rejects security', async () => {
-    mockRun
-      .mockResolvedValueOnce(
-        spawnFailure(
-          1,
-          'failed to prepare for linting: validation failed: unknown categories: [security]',
-          '',
-        ),
-      )
-      .mockResolvedValueOnce(spawnFailure(3, '', mockLintResult([highViolation])));
+  it('does not run Regal a second time where no configuration can turn a rule off', async () => {
+    mockRun.mockResolvedValue(spawnSuccess(mockLintResult([])));
     const server = makeServer();
     registerRegoSecurityAudit(server, baseConfig);
-    const env = await callTool<RegoSecurityAuditOutput>(server, 'rego_security_audit', {
-      paths: [fixturePath('policies', 'valid')],
-    });
-
-    expect(env.ok).toBe(true);
-    expect(env.data?.totalFindings).toBe(1);
-    expect(mockRun).toHaveBeenCalledTimes(2);
-    const second = mockRun.mock.calls[1]![1].args;
-    const cats: string[] = [];
-    for (let i = 0; i < second.length; i++) {
-      if (second[i] === '--enable-category' && second[i + 1]) cats.push(second[i + 1] as string);
-    }
-    expect(cats).toEqual(['bugs']);
+    await callTool(server, 'rego_security_audit', { paths: [fixturePath('policies', 'valid')] });
+    const lints = mockRun.mock.calls.filter(([, { args }]) => args[0] === 'lint');
+    expect(lints).toHaveLength(1);
+    expect(lints[0]![1].args).not.toContain('--disable-all');
   });
 
   it('includes file, row, and col in each finding', async () => {

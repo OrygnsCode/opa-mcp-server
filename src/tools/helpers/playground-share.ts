@@ -5,8 +5,8 @@
  * Why Gist and not the OPA playground? Every endpoint on
  * play.openpolicyagent.org requires a GitHub OAuth session cookie -- there is
  * no public API key path. Gists are a natural substitute: they render Rego
- * with syntax highlighting, are forkable, and the raw URL is directly loadable
- * by OPA or Conftest.
+ * with syntax highlighting, are forkable, and `conftest pull` fetches the raw
+ * URL. OPA loads no policy from a URL (`unsupported URL scheme`).
  *
  * Requires a GitHub personal access token with the `gist` scope, supplied via
  * the GITHUB_TOKEN environment variable.
@@ -22,36 +22,18 @@ import { withToolEnvelope } from '../../lib/tool-helpers.js';
 // ─── Input schema ─────────────────────────────────────────────────────────────
 
 const RegoPlaygroundShareInput = {
-  policy: z.string().min(1).describe('Rego source code to share (the contents of a .rego file).'),
+  policy: z.string().min(1).describe('Rego source to share.'),
   query: z
     .string()
     .optional()
-    .describe(
-      'Default query to evaluate against the policy, e.g. "data.authz.allow". ' +
-        'Stored in metadata.json alongside the policy file.',
-    ),
-  input: z
-    .string()
-    .optional()
-    .describe(
-      'Input document as a JSON string. Stored in metadata.json alongside the policy file.',
-    ),
-  data: z
-    .string()
-    .optional()
-    .describe('Data document as a JSON string. Stored in metadata.json alongside the policy file.'),
-  description: z
-    .string()
-    .optional()
-    .describe('Short description for the Gist (shown on github.com/gists).'),
+    .describe('Query to evaluate against the policy, e.g. "data.authz.allow".'),
+  input: z.string().optional().describe('Input document as a JSON string.'),
+  data: z.string().optional().describe('Data document as a JSON string.'),
+  description: z.string().optional().describe('Title of the Gist.'),
   public: z
     .boolean()
     .optional()
-    .describe(
-      'Make the Gist public: listed on the account and searchable. Off by default, ' +
-        'which creates a secret Gist that anyone holding the link can read but that is ' +
-        'not listed anywhere.',
-    ),
+    .describe('List the Gist on the account and let it be found by search. Off by default.'),
 };
 
 // ─── Output types ─────────────────────────────────────────────────────────────
@@ -93,16 +75,12 @@ export function registerRegoPlaygroundShare(server: McpServer, _config: Config):
     {
       title: 'Share Rego policy as a GitHub Gist',
       description:
-        'Share a Rego policy with teammates or create a reproducible example by publishing it ' +
-        'as a GitHub Gist, secret unless `public: true` is passed, so only people holding the ' +
-        'link can read it. Returns { gistUrl, rawPolicyUrl, id, public }: the gistUrl renders ' +
-        'the policy with syntax highlighting on github.com; the rawPolicyUrl can be passed ' +
-        'directly to OPA (`opa eval -d <rawPolicyUrl> <query>`) or used as a data source in ' +
-        'Conftest. When query, input, or data are supplied, a metadata.json file is bundled ' +
-        'into the Gist so recipients have the full evaluation context to reproduce results. ' +
-        'Each call creates a new Gist -- use the returned id to reference it later. ' +
-        'Requires GITHUB_TOKEN in the environment (GitHub personal access token with the ' +
-        '"gist" scope); returns GITHUB_TOKEN_MISSING with setup instructions if unset.',
+        'Publish a Rego policy as a GitHub Gist to share it or to report a problem that can be ' +
+        'reproduced: secret, so readable by anyone who has the link, or listed with ' +
+        '`public: true`. Returns `gistUrl` (the page) and `rawPolicyUrl` (the file, for ' +
+        '`conftest pull <rawPolicyUrl>`; opa does not load a URL, so download it first). ' +
+        '`query`, `input` and `data` go along in metadata.json. Every call creates a new Gist. ' +
+        'Needs GITHUB_TOKEN with the "gist" scope in the environment of the server.',
       inputSchema: z.strictObject(RegoPlaygroundShareInput),
       annotations: {
         readOnlyHint: false,

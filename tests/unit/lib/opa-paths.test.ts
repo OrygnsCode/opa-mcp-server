@@ -13,6 +13,7 @@ import { basename, dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
+  isUnder,
   rewriteLoadPaths,
   spellRelativeToCommonDirectory,
   usableCwd,
@@ -109,6 +110,20 @@ describe('rewriteLoadPaths', () => {
     expect(out.args).toEqual(['test', basename(workDir)]);
     expect(join(out.cwd!, out.args[1]!)).toBe(workDir);
   });
+
+  it.runIf(WINDOWS)(
+    'spells a module inside a listed directory as that directory is spelled',
+    () => {
+      // Left absolute, the module differs from the path OPA's own walk of the
+      // directory gives it, and is loaded a second time.
+      const out = rewriteLoadPaths(
+        ['eval', '--data', workDir, '--data', policyFile],
+        [workDir, policyFile],
+      );
+      const dir = basename(workDir);
+      expect(out.args).toEqual(['eval', '--data', dir, '--data', join(dir, basename(policyFile))]);
+    },
+  );
 
   it.runIf(WINDOWS)(
     'keeps a rewritten path that starts with a dash from reading as a flag',
@@ -239,5 +254,16 @@ describe('usableCwd', () => {
   it.runIf(!WINDOWS)('never changes a folder elsewhere', () => {
     const deep = '/work/' + 'segment_xxxxxxxxxxxx/'.repeat(20);
     expect(usableCwd(deep)).toBe(deep);
+  });
+});
+
+describe('isUnder', () => {
+  it('takes only what lies below the folder', () => {
+    const dir = join(tmpdir(), 'root');
+    expect(isUnder(join(dir, 'a', 'b.rego'), dir)).toBe(true);
+    expect(isUnder(join(dir, '..b'), dir)).toBe(true);
+    expect(isUnder(dir, dir)).toBe(false);
+    expect(isUnder(join(tmpdir(), 'root2', 'a'), dir)).toBe(false);
+    expect(isUnder(tmpdir(), dir)).toBe(false);
   });
 });

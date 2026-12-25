@@ -2,7 +2,7 @@
  * Deterministic unit tests for runBinary.
  *
  * The integration suite under tests/integration/subprocess-timeout
- * exercises the timeout flow with real child processes — slow but
+ * exercises the timeout flow with real child processes - slow but
  * authentic. These tests use vi.useFakeTimers() and a mocked spawn
  * to drive the timer logic step by step, so the SIGTERM-then-SIGKILL
  * escalation is verified branch-by-branch.
@@ -92,7 +92,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('runBinary — happy path', () => {
+describe('runBinary - happy path', () => {
   it('captures stdout, stderr, exitCode for a normal exit', async () => {
     const child = makeChild();
     mockSpawn.mockReturnValueOnce(child as unknown as ReturnType<typeof spawn>);
@@ -167,7 +167,7 @@ describe('runBinary — happy path', () => {
   });
 });
 
-describe('runBinary — error handling', () => {
+describe('runBinary - error handling', () => {
   it('reports exitCode null and the error message when spawn emits "error"', async () => {
     const child = makeChild();
     mockSpawn.mockReturnValueOnce(child as unknown as ReturnType<typeof spawn>);
@@ -213,7 +213,7 @@ describe('runBinary — error handling', () => {
   });
 });
 
-describe('runBinary — timeout escalation (deterministic)', () => {
+describe('runBinary - timeout escalation (deterministic)', () => {
   it('does not fire SIGTERM before the timeout elapses', () => {
     const child = makeChild();
     mockSpawn.mockReturnValueOnce(child as unknown as ReturnType<typeof spawn>);
@@ -223,7 +223,7 @@ describe('runBinary — timeout escalation (deterministic)', () => {
     // timers since it will never resolve before the test ends.
     void runBinary('opa', { args: ['hang'], timeoutMs: 1_000 });
 
-    // 999 ms — still under the boundary.
+    // 999 ms - still under the boundary.
     vi.advanceTimersByTime(999);
     expect(child.kill).not.toHaveBeenCalled();
   });
@@ -383,7 +383,7 @@ describe('runBinary — timeout escalation (deterministic)', () => {
   });
 });
 
-describe('runBinary — pipes held open after exit', () => {
+describe('runBinary - pipes held open after exit', () => {
   it('settles from exit after the drain grace when close never arrives', async () => {
     const child = makeChild();
     mockSpawn.mockReturnValueOnce(child as unknown as ReturnType<typeof spawn>);
@@ -522,7 +522,7 @@ describe('terminateChildren', () => {
   });
 });
 
-describe('runBinary — AbortSignal cancellation', () => {
+describe('runBinary - AbortSignal cancellation', () => {
   it('returns aborted=true immediately if the signal is already aborted before spawn', async () => {
     const controller = new AbortController();
     controller.abort();
@@ -565,7 +565,7 @@ describe('runBinary — AbortSignal cancellation', () => {
   });
 });
 
-describe('runBinary — output cap', () => {
+describe('runBinary - output cap', () => {
   it('captures normally and reports no truncation when under the limit', async () => {
     const child = makeChild();
     mockSpawn.mockReturnValueOnce(child as unknown as ReturnType<typeof spawn>);
@@ -688,7 +688,7 @@ describe('runBinary — output cap', () => {
   });
 });
 
-describe('runBinary — the close handler cannot take the process down', () => {
+describe('runBinary - the close handler cannot take the process down', () => {
   it('resolves once even when both error and close fire', async () => {
     // Killing a child mid-write is the ordinary route to both events. A second
     // resolve would silently discard a result rather than crash, but the guard

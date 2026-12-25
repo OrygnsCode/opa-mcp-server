@@ -464,3 +464,95 @@ describe('rego_migrate_v1 with inputs', () => {
     expect(callsTo('eval')).toHaveLength(0);
   });
 });
+
+describe('rego_migrate_v1 and code it was not given', () => {
+  const undefinedFunction = JSON.stringify({
+    errors: [
+      {
+        code: 'rego_type_error',
+        message: 'undefined function data.lib.names.ok',
+        location: { file: 'after/m0.rego', row: 4, col: 3 },
+      },
+    ],
+  });
+  /** `data.lib.names.ok(input.x)` at line 4, column 3. */
+  const callingAst = JSON.stringify({
+    ...(JSON.parse(plainAst) as object),
+    rules: [
+      {
+        head: { name: 'allow', ref: [{ type: 'var', value: 'allow' }] },
+        body: [
+          {
+            index: 0,
+            terms: [
+              { type: 'ref', value: [], location: { row: 4, col: 3 } },
+              { type: 'ref', value: [], location: { row: 4, col: 21 } },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  it('does not hold a call into another package against the migration', async () => {
+    let checks = 0;
+    opaAnswers({
+      parse: spawnSuccess(callingAst),
+      fmt: spawnSuccess(v1Source),
+      // The result, the original, and the result again with a stand-in.
+      check: () => (++checks < 3 ? spawnFailure(1, undefinedFunction) : spawnSuccess('')),
+    });
+    const env = await run({ source: v0Source, inputs: [{}] });
+
+    expect(env.data).toMatchObject({
+      valid: true,
+      errors: [],
+      definedElsewhere: ['data.lib.names.ok'],
+    });
+    expect(env.data?.notes.join(' ')).toMatch(/Pass the modules that define it in `dataPaths`/);
+    // Nothing was evaluated, so nothing may read as compared.
+    expect(env.data?.equivalence).toBeUndefined();
+    expect(callsTo('eval')).toHaveLength(0);
+    const [after, before] = callsTo('check');
+    expect(after).toContain('--v1-compatible');
+    expect(before).toContain('--v0-compatible');
+  });
+
+  it('keeps the verdict of a source too long to send back', async () => {
+    opaAnswers({
+      parse: spawnSuccess(plainAst),
+      fmt: spawnSuccess(v1Source + '# x\n'.repeat(600)),
+      check: spawnSuccess(''),
+    });
+    const server = makeServer();
+    registerAuthoringTools(server, { ...baseConfig, maxResponseBytes: 4_000 });
+    const long = { source: v0Source + '# x\n'.repeat(600) };
+    const env = await callTool<RegoMigrateV1Output>(server, 'rego_migrate_v1', long);
+    // The caller has the original, so that goes first.
+    expect(env.data).toMatchObject({ valid: true, changed: true });
+    expect(env.data?.original).toMatch(/left out/);
+    expect(env.data?.migrated).toContain('allow if {');
+  });
+
+  it('does when only the result has the error', async () => {
+    let checks = 0;
+    opaAnswers({
+      parse: spawnSuccess(callingAst),
+      fmt: spawnSuccess(v1Source),
+      check: () => (++checks === 1 ? spawnFailure(1, undefinedFunction) : spawnSuccess('')),
+    });
+    const env = await run({ source: v0Source });
+    expect(env.data?.valid).toBe(false);
+    expect(env.data).not.toHaveProperty('definedElsewhere');
+    expect(env.data?.errors[0]).toMatchObject({ location: { file: '<inline>' } });
+    expect(env.data?.errors[0]).not.toHaveProperty('inOriginal');
+  });
+
+  it('stops at the first failure of a project and leaves no temp folder', async () => {
+    opaAnswers({ parse: spawnSuccess(plainAst), fmt: spawnTimedOut() });
+    const env = await run({ paths: [fixturePath('migrate', 'gatekeeper')] });
+    expect(env.error?.code).toBe('TIMEOUT');
+    // Not every one of the seven modules was started.
+    expect(callsTo('fmt').length).toBeLessThan(7);
+  });
+});

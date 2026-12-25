@@ -32,11 +32,21 @@ import {
   spawnUnreachable,
 } from './_helpers.js';
 
+// The runs that ask conftest and opa what they are get their answers apart,
+// so that a test queues only what conftest says of the policies.
+const { mockRun, mockAsk } = vi.hoisted(() => ({
+  mockRun: vi.fn<typeof runBinary>(),
+  mockAsk: vi.fn<typeof runBinary>(),
+}));
 vi.mock('../../../src/lib/subprocess.js', () => ({
-  runBinary: vi.fn(),
+  runBinary: (binary: string, opts: SpawnOptions) =>
+    ['--version', 'capabilities'].includes(opts.args[0]!)
+      ? mockAsk(binary, opts)
+      : mockRun(binary, opts),
 }));
 
-import { runBinary } from '../../../src/lib/subprocess.js';
+import type { runBinary, SpawnOptions } from '../../../src/lib/subprocess.js';
+import { resetCapabilitiesCache } from '../../../src/lib/conftest-capabilities.js';
 
 import { registerConftestTools } from '../../../src/tools/conftest/index.js';
 import type { ConftestTestOutput } from '../../../src/tools/conftest/test.js';
@@ -44,8 +54,6 @@ import type { ConftestVerifyOutput } from '../../../src/tools/conftest/verify.js
 import type { ConftestPullOutput } from '../../../src/tools/conftest/pull.js';
 import type { ConftestPushOutput } from '../../../src/tools/conftest/push.js';
 import type { ConftestFileResult } from '../../../src/lib/conftest-cli.js';
-
-const mockRun = vi.mocked(runBinary);
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -91,8 +99,17 @@ const spawnAborted = () => ({
   stderr: '',
 });
 
+const CAPABILITIES = JSON.stringify({ builtins: [{ name: 'count' }], features: ['rego_v1'] });
+
 beforeEach(() => {
   mockRun.mockReset();
+  mockAsk.mockReset();
+  resetCapabilitiesCache();
+  mockAsk.mockImplementation((_binary, { args }) =>
+    Promise.resolve(
+      spawnSuccess(args[0] === '--version' ? 'Conftest: 0.71.1\nOPA: 1.21.1\n' : CAPABILITIES),
+    ),
+  );
 });
 
 afterEach(() => {
@@ -419,9 +436,11 @@ describe('conftest_test', () => {
     expect(env.data?.namespacesWithRules).toEqual(['k8s']);
     expect(env.data?.summary.passed).toBe(0);
     expect(env.data?.summary.unchecked).toBe(1);
-    expect(env.warnings?.[0]).toMatch(
-      /No rule was evaluated in namespace `main`.*Namespaces with rules: k8s/,
-    );
+    expect(env.data?.notChecked).toEqual([
+      expect.stringMatching(
+        /No rule was evaluated in namespace `main`.*Namespaces with rules: k8s/,
+      ),
+    ]);
     expect(mockRun.mock.calls[1]![1].args).toContain('--all-namespaces');
   });
 
@@ -438,7 +457,7 @@ describe('conftest_test', () => {
     });
     expect(env.data?.passed).toBe(false);
     expect(env.data?.nothingEvaluated).toBe(true);
-    expect(env.warnings?.[0]).toMatch(/in any namespace/);
+    expect(env.data?.notChecked).toEqual([expect.stringMatching(/in any namespace/)]);
     expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
@@ -1071,14 +1090,14 @@ describe('conftest_verify', () => {
 
   // conftest's default is `policy` in the directory it runs in. Left to
   // conftest, that folder was loaded without being checked against the roots.
-  it('refuses the default policy folder when it is outside the allowed roots', async () => {
+  it('looks for the default policy folder in the allowed roots only', async () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     for (const tool of ['conftest_verify', 'conftest_test'] as const) {
       const args = tool === 'conftest_test' ? { files: [passingConfig] } : {};
       const env = await callTool(server, tool, args);
-      expect(env.error?.code, tool).toBe('PATH_NOT_ALLOWED');
-      expect(env.error?.message, tool).toMatch(/default policy directory/);
+      expect(env.error?.code, tool).toBe('PATH_NOT_FOUND');
+      expect(env.error?.message, tool).toMatch(/hold no `policy` folder/);
     }
     expect(mockRun).not.toHaveBeenCalled();
   });
@@ -1108,25 +1127,160 @@ describe('conftest parse_config_file guard', () => {
     delete process.env['OPA_MCP_CONFTEST_FILE_READS'];
   });
 
-  it('refuses an inline policy that calls a file-reading built-in, without running conftest', async () => {
+  /** What conftest prints when its compiler does not know the built-in. */
+  const undefinedFunction = (file: string, name: string) =>
+    spawnFailure(
+      1,
+      `Error: running test: load: loading policies: get compiler: 1 error occurred: ${file}:4: rego_type_error: undefined function ${name}`,
+    );
+
+  /** No `opa` that knows the OPA inside conftest, so nothing to compile with. */
+  const withoutCapabilities = () =>
+    mockAsk.mockImplementation((_binary, { args }) =>
+      Promise.resolve(
+        args[0] === '--version'
+          ? spawnSuccess('Conftest: 0.99.0\nOPA: 1.99.0\n')
+          : spawnFailure(1, 'Error: no capabilities version found v1.99.0'),
+      ),
+    );
+
+  it("compiles policies with the capabilities of conftest's own OPA", async () => {
+    let passed: unknown;
+    mockRun.mockImplementation(async (_binary, { args }) => {
+      passed = JSON.parse(await readFile(args[args.indexOf('--capabilities') + 1]!, 'utf8'));
+      return spawnSuccess(conftestJson([makeFileResult()]));
+    });
+    mockAsk.mockImplementation((_binary, { args }) =>
+      Promise.resolve(
+        spawnSuccess(
+          args[0] === '--version'
+            ? 'Conftest: 0.71.1\nOPA: 1.21.1\n'
+            : JSON.stringify({ builtins: [{ name: 'count' }, { name: 'parse_config' }], x: 1 }),
+        ),
+      ),
+    );
     const server = makeServer();
     registerConftestTools(server, baseConfig);
-    for (const builtin of ['parse_config_file', 'parse_combined_config_files']) {
+    const call = { files: [passingConfig], policy: policyDir };
+    await callTool(server, 'conftest_test', call);
+
+    expect(passed).toEqual({ builtins: [{ name: 'count' }], x: 1 });
+    expect(mockAsk.mock.calls.map(([binary, { args }]) => [binary, ...args])).toEqual([
+      ['conftest', '--version'],
+      ['opa', 'capabilities', '--version', 'v1.21.1'],
+    ]);
+    // Asked once for the two installed binaries, not for every call.
+    await callTool(server, 'conftest_verify', { policy: policyDir });
+    expect(mockAsk).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['parse_config_file', /joins the name/],
+    ['parse_combined_config_files', /joins the name/],
+    ['parse_config', /jsonnet and HOCON.*with input as/],
+  ])(
+    "reports the compiler's refusal of %s, with the setting that allows it",
+    async (name, hint) => {
+      mockRun.mockResolvedValue(undefinedFunction('policy/p.rego', name));
+      const server = makeServer();
+      registerConftestTools(server, baseConfig);
+      for (const tool of ['conftest_test', 'conftest_verify']) {
+        const env = await callTool(server, tool, {
+          policy: policyDir,
+          ...(tool === 'conftest_test' && { files: [passingConfig] }),
+        });
+        expect(env.error?.code).toBe('INVALID_INPUT');
+        expect(env.error?.message).toContain(`calls ${name},`);
+        expect(env.error?.hint).toMatch(hint);
+        expect(env.error?.hint).toMatch(/OPA_MCP_CONFTEST_FILE_READS=1/);
+        expect(env.error?.details).toEqual({ files: ['policy/p.rego'] });
+      }
+    },
+  );
+
+  it("does not let the caller's own capabilities bring the built-ins back", async () => {
+    const file = join(fixturesDir, `caps-${Math.random().toString(36).slice(2)}.json`);
+    await writeFile(
+      file,
+      JSON.stringify({ builtins: [{ name: 'parse_config_file' }, { name: 'sprintf' }] }),
+    );
+    const names: string[][] = [];
+    mockRun.mockImplementation(async (_binary, { args }) => {
+      const path = args[args.indexOf('--capabilities') + 1]!;
+      const doc = JSON.parse(await readFile(path, 'utf8')) as { builtins: { name: string }[] };
+      names.push(doc.builtins.map((b) => b.name));
+      return spawnSuccess(conftestJson([makeFileResult()]));
+    });
+    try {
+      const server = makeServer();
+      registerConftestTools(server, baseConfig);
+      const call = { files: [passingConfig], policy: policyDir };
+      await callTool(server, 'conftest_test', { ...call, capabilities: file });
+      await callTool(server, 'conftest_test', { ...call, capabilities: 'v1.20.0' });
+      expect(names).toEqual([['sprintf'], ['count']]);
+      expect(mockAsk.mock.calls.at(-1)![1].args).toEqual(['capabilities', '--version', 'v1.20.0']);
+
+      // Once the operator allows file reads, a version of OPA's has them too.
+      process.env['OPA_MCP_CONFTEST_FILE_READS'] = '1';
+      await callTool(server, 'conftest_test', { ...call, capabilities: 'v1.20.0' });
+      expect(names.at(-1)).toEqual([
+        'count',
+        'parse_config',
+        'parse_config_file',
+        'parse_combined_config_files',
+      ]);
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  it('refuses capabilities that are neither a version nor such a document', async () => {
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    const call = { files: [passingConfig], policy: policyDir };
+    const config = await callTool(server, 'conftest_test', {
+      ...call,
+      capabilities: passingConfig,
+    });
+    expect(config.error?.message).toMatch(/not a capabilities document/);
+    const outside = await callTool(server, 'conftest_test', { ...call, capabilities: tmpdir() });
+    expect(outside.error?.code).toBe('PATH_NOT_ALLOWED');
+    withoutCapabilities();
+    const unknown = await callTool(server, 'conftest_test', { ...call, capabilities: 'v1.99.0' });
+    expect(unknown.error?.message).toMatch(/no capabilities for version v1\.99\.0/);
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
+  it('scans the policies itself when it has no capabilities for that OPA', async () => {
+    withoutCapabilities();
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    const hidden = reader.replace('x :=', 'n := $"{count("#")}"; x :=');
+    for (const source of [
+      reader,
+      reader.replace('parse_config_file', 'parse_combined_config_files'),
+      reader.replace('parse_config_file', 'parse_config'),
+      hidden,
+    ]) {
       const env = await callTool(server, 'conftest_test', {
         inlineConfig: 'a: 1\n',
-        inlinePolicy: reader.replace('parse_config_file', builtin),
+        inlinePolicy: source,
       });
-      expect(env.error?.code, builtin).toBe('INVALID_INPUT');
-      expect(env.error?.hint, builtin).toMatch(/OPA_MCP_CONFTEST_FILE_READS/);
+      expect(env.error?.code, source).toBe('INVALID_INPUT');
+      expect(env.error?.hint, source).toMatch(/OPA_MCP_CONFTEST_FILE_READS/);
     }
     expect(mockRun).not.toHaveBeenCalled();
   });
 
-  it('refuses a policy folder holding such a call, naming the file', async () => {
+  it('names the file in a policy folder, one behind a link included', async () => {
+    withoutCapabilities();
     const dir = join(fixturesDir, `reads-${Math.random().toString(36).slice(2)}`);
-    await mkdir(join(dir, 'nested'), { recursive: true });
+    const other = `${dir}-linked`;
+    await mkdir(dir);
+    await mkdir(other);
     await writeFile(join(dir, 'ok.rego'), 'package main\n\ndeny contains "x" if false\n');
-    await writeFile(join(dir, 'nested', 'reader.rego'), reader);
+    await writeFile(join(other, 'reader.rego'), reader);
+    await symlink(other, join(dir, 'nested'), process.platform === 'win32' ? 'junction' : 'dir');
     try {
       const server = makeServer();
       registerConftestTools(server, baseConfig);
@@ -1138,10 +1292,12 @@ describe('conftest parse_config_file guard', () => {
       expect(mockRun).not.toHaveBeenCalled();
     } finally {
       await rm(dir, { recursive: true, force: true });
+      await rm(other, { recursive: true, force: true });
     }
   });
 
   it('ignores the names in a comment, and runs when the operator allows file reads', async () => {
+    withoutCapabilities();
     mockRun.mockResolvedValue(
       spawnSuccess(conftestJson([makeFileResult({ filename: '<inline>' })])),
     );
@@ -1160,6 +1316,7 @@ describe('conftest parse_config_file guard', () => {
       inlinePolicy: reader,
     });
     expect(allowed.ok, JSON.stringify(allowed.error)).toBe(true);
+    expect(mockRun.mock.calls.at(-1)![1].args).not.toContain('--capabilities');
   });
 });
 
@@ -1267,7 +1424,8 @@ describe('conftest_pull', () => {
     await pull({ url: testUrl, policy: target });
 
     const call = mockRun.mock.calls[0]![1];
-    expect(call.args.slice(0, 2)).toEqual(['pull', testUrl]);
+    expect(call.args[0]).toBe('pull');
+    expect(call.args.slice(-2)).toEqual(['--', testUrl]);
     const name = call.args[call.args.indexOf('--policy') + 1]!;
     // conftest resolves --policy against the working directory, so the
     // folder is named relatively and the run starts in its parent.
@@ -1314,7 +1472,9 @@ describe('conftest_pull', () => {
     expect(env.ok).toBe(true);
     // go-getter deletes the target before copying a subfolder in; the tool
     // takes the subfolder off and keeps it itself, from a staging folder.
-    expect(mockRun.mock.calls[0]![1].args[1]).toBe('git::https://github.com/org/repo.git?ref=v1');
+    expect(mockRun.mock.calls[0]![1].args.at(-1)).toBe(
+      'git::https://github.com/org/repo.git?ref=v1',
+    );
     expect(await readdir(target)).toEqual(['deny.rego']);
     expect(await onlyTargetLeft()).toEqual([]);
   });
@@ -1325,7 +1485,7 @@ describe('conftest_pull', () => {
     const env = await pull({ url: 'github.com/org/repo/a/b', policy: target });
 
     expect(env.ok).toBe(true);
-    expect(mockRun.mock.calls[0]![1].args[1]).toBe('git::https://github.com/org/repo.git');
+    expect(mockRun.mock.calls[0]![1].args.at(-1)).toBe('git::https://github.com/org/repo.git');
     expect(await readdir(target)).toEqual(['deny.rego']);
   });
 
@@ -1338,7 +1498,7 @@ describe('conftest_pull', () => {
     });
 
     expect(env.ok).toBe(true);
-    expect(mockRun.mock.calls[0]![1].args[1]).toBe('https://example.com/archive.tar.gz');
+    expect(mockRun.mock.calls[0]![1].args.at(-1)).toBe('https://example.com/archive.tar.gz');
     expect(await readdir(target)).toEqual(['deny.rego']);
   });
 
@@ -1612,10 +1772,11 @@ describe('conftest_pull', () => {
   });
 
   it('refuses the implicit default when it falls outside the allowed roots', async () => {
-    // Omitting `policy` meant conftest's own default, resolved against the
-    // working directory of the server, and the tool ran without checking it.
+    // A pull replaces the folder it lands in, so with no `policy` it never
+    // picks one in an allowed folder that conftest would not have used.
     const env = await pull({ url: testUrl }, baseConfig);
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.hint).toContain('What it holds is replaced');
     expect(mockRun).not.toHaveBeenCalled();
   });
 
@@ -1745,13 +1906,12 @@ describe('conftest_push', () => {
     expect(call.cwd).toBe(dirname(policyDir));
   });
 
-  it('refuses the implicit default when it falls outside the allowed roots', async () => {
-    // Omitting `policy` meant conftest's own default, resolved against the
-    // working directory of the server, and the tool ran without checking it.
+  it('publishes no policy folder from outside the allowed roots by default', async () => {
     const server = makeServer();
     registerConftestTools(server, baseConfig);
     const env = await callTool(server, 'conftest_push', { repository });
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
+    expect(env.error?.hint).toContain('the folder to publish');
     expect(mockRun).not.toHaveBeenCalled();
   });
 
@@ -1788,6 +1948,17 @@ describe('conftest_push', () => {
     const env = await callTool(server, 'conftest_push', { repository, policy: policyDir });
 
     expect(env.error?.code).toBe('CONFTEST_NOT_FOUND');
+  });
+
+  it('refuses a repository that reads as a flag', async () => {
+    const server = makeServer();
+    registerConftestTools(server, baseConfig);
+    const env = await callTool(server, 'conftest_push', {
+      repository: '--help',
+      policy: policyDir,
+    });
+    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(mockRun).not.toHaveBeenCalled();
   });
 
   it('calls a policy that does not load before pushing INVALID_REGO', async () => {

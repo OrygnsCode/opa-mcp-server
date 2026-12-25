@@ -46,6 +46,8 @@ jobs:
             for (const [name, m] of Object.entries(manifest.packages)) {
               const pkg = JSON.parse(fs.readFileSync(`${m.dir}/package.json`, "utf8"));
               if (pkg.opaVersion !== manifest.opaVersion) { console.log(`::error::${name} carries OPA ${pkg.opaVersion}; the manifest says ${manifest.opaVersion}`); bad++; }
+              const regal = m.regal ? manifest.regalVersion : undefined;
+              if (pkg.regalVersion !== regal) { console.log(`::error::${name} carries Regal ${pkg.regalVersion}; the manifest says ${regal}`); bad++; }
               const pin = (main.optionalDependencies || {})[name];
               if (pin !== pkg.version) { console.log(`::error::package.json pins ${name}@${pin}; the package is ${pkg.version}`); bad++; }
             }
@@ -96,7 +98,7 @@ jobs:
       # `npm run bundle:sync`. Only bumps a package when the binary changed.
       - name: Sync platform package versions to the main version
         run: node scripts/sync-versions.mjs
-      - name: Fetch and checksum-verify all 5 OPA binaries
+      - name: Fetch and checksum-verify the OPA and Regal binaries
         run: node scripts/fetch-opa-binaries.mjs
       - name: Publish each platform package via OIDC (skip versions already on npm)
         run: |

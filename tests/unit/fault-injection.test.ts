@@ -23,6 +23,7 @@ import {
   OpaAuthError,
   OpaClient,
   OpaHttpError,
+  OpaNotOpaError,
   OpaUnreachableError,
 } from '../../src/lib/opa-client.js';
 import { formatEnvelope } from '../../src/lib/output.js';
@@ -74,19 +75,17 @@ describe('OpaClient under fault: HTTP response shape lies', () => {
     await expect(promise).rejects.toThrow();
   });
 
-  it('returns text content verbatim when Content-Type is missing', async () => {
-    // No Content-Type header → defaults to '' → not JSON → text path.
+  it('refuses text where OPA answers with a document, whatever its type', async () => {
     fetchMock.mockResolvedValueOnce(new Response('hello world', { status: 200 }));
     const client = new OpaClient(baseConfig);
-    // With no Content-Type, fetch's Response defaults to text/plain.
-    // Our isJson check is "contains application/json", so we go to text.
-    const data = await client.request<string>({ method: 'GET', path: '/x' });
-    expect(typeof data).toBe('string');
+    await expect(client.request({ method: 'GET', path: '/x' })).rejects.toBeInstanceOf(
+      OpaNotOpaError,
+    );
   });
 
   it('handles a non-JSON error body on a 5xx response', async () => {
     fetchMock.mockResolvedValueOnce(
-      new Response('upstream is down — try again later', {
+      new Response('upstream is down - try again later', {
         status: 503,
         headers: { 'Content-Type': 'text/plain' },
       }),
@@ -99,7 +98,7 @@ describe('OpaClient under fault: HTTP response shape lies', () => {
       expect(e).toBeInstanceOf(OpaHttpError);
       const err = e as OpaHttpError;
       expect(err.status).toBe(503);
-      expect(err.body).toBe('upstream is down — try again later');
+      expect(err.body).toBe('upstream is down - try again later');
     }
   });
 
@@ -125,15 +124,13 @@ describe('OpaClient under fault: HTTP response shape lies', () => {
 
 describe('OpaClient under fault: network/body failures', () => {
   it('surfaces a body-stream read error as itself, not as an unreachable server', async () => {
-    // Simulate fetch returning a Response whose .json() rejects mid-read
-    // (proxy hangup after headers were sent).
-    const failingResponse = new Response('partial', {
+    // A proxy that hangs up after the headers and part of the body were sent.
+    const cutOff = new ReadableStream({
+      pull: (controller) => controller.error(new TypeError('terminated')),
+    });
+    const failingResponse = new Response(cutOff, {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-    });
-    // Override .json to reject as if the body stream was cut off.
-    Object.defineProperty(failingResponse, 'json', {
-      value: () => Promise.reject(new TypeError('Unexpected end of JSON input')),
     });
     fetchMock.mockResolvedValueOnce(failingResponse);
     const client = new OpaClient(baseConfig);
@@ -173,7 +170,7 @@ describe('formatEnvelope under fault: unserializable data', () => {
     // contract we care about: even if the formatter throws, the
     // server's withToolEnvelope wrapper catches it and emits a
     // structured error envelope. Here we verify the throw is a
-    // TypeError with a useful message — the wrapper handles the rest.
+    // TypeError with a useful message - the wrapper handles the rest.
     expect(() => formatEnvelope(ok(obj), 100_000)).toThrow(TypeError);
   });
 
@@ -267,7 +264,7 @@ describe('Path validation under fault: legal-but-weird inputs', () => {
 
   it('handles a path that resolves to a different absolute path under unicode normalization', async () => {
     const { validatePath } = await import('../../src/lib/security.js');
-    // Composed vs decomposed unicode forms — both should be treated
+    // Composed vs decomposed unicode forms - both should be treated
     // as the same path on POSIX, distinct on macOS HFS+.
     const composed = 'é'; // é (single codepoint)
     const decomposed = 'é'; // e + combining acute accent

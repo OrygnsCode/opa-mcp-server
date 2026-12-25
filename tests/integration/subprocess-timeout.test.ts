@@ -3,7 +3,7 @@
  *
  * Verifies that runBinary actually kills a hung child process when
  * timeoutMs elapses. Uses Node itself (`node -e 'setTimeout(() => {},
- * 60000)'`) as a portable hung-child stand-in — no shelling out to
+ * 60000)'`) as a portable hung-child stand-in - no shelling out to
  * `sleep` which is not always available cross-platform.
  */
 import { spawn } from 'node:child_process';
@@ -76,7 +76,7 @@ describe('runBinary timeout enforcement', () => {
     expect(result.stdout).toBe('hello from stdin');
   });
 
-  it('does not leak child processes — verifiable via process.pid count', async () => {
+  it('does not leak child processes - verifiable via process.pid count', async () => {
     // Smoke test: spawn 10 children sequentially and confirm none of
     // them are still running afterwards. We do this by attempting to
     // spawn the same node-with-loop and ensuring system resource
@@ -99,7 +99,7 @@ describe('runBinary signal handling', () => {
   it('kills a hung child via SIGTERM within the timeout window', async () => {
     // The deterministic SIGKILL escalation (SIGTERM ignored → SIGKILL
     // fires after 2 s) is verified branch-by-branch in
-    // tests/unit/lib/subprocess.test.ts with fake timers — that's the
+    // tests/unit/lib/subprocess.test.ts with fake timers - that's the
     // authoritative coverage of the escalation logic. This integration
     // test confirms the high-level contract end-to-end against a real
     // child: when a hung child is sent SIGTERM, runBinary actually

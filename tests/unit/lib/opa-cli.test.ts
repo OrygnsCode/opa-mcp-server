@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Config } from '../../../src/config.js';
@@ -314,7 +314,57 @@ describe('OpaCli', () => {
     it('emits the basic argv form for a simple query against paths', async () => {
       await opa.eval({ query: 'data.x.allow', paths: ['/abs/p'] });
       const [, opts] = mockRun.mock.calls[0]!;
-      expect(opts.args).toEqual(['eval', '--format=json', '--data', '/abs/p', 'data.x.allow']);
+      expect(opts.args).toEqual([
+        'eval',
+        '--format=json',
+        '--data',
+        '/abs/p',
+        '--',
+        'data.x.allow',
+      ]);
+    });
+
+    it('puts the query where a leading dash cannot make it a flag', async () => {
+      await opa.eval({ query: '-1 < 0' });
+      await opa.bench({ query: '-1 < 0' });
+      for (const [, { args }] of mockRun.mock.calls) {
+        expect(args.slice(-2)).toEqual(['--', '-1 < 0']);
+      }
+    });
+
+    it('loads paths as bundles and leaves names out, but an inline source as data', async () => {
+      const load = { paths: ['/abs/p'], bundle: true, ignore: ['testdata', 'a,b', '*.x'] };
+      await opa.eval({ query: 'data.x', source: 'package x', ...load });
+      await opa.deps({ ref: 'data', source: 'package x', ...load });
+      for (const [, { args }] of mockRun.mock.calls) {
+        const loading = args.slice(args.indexOf('--bundle'));
+        expect(loading.slice(0, 3)).toEqual(['--bundle', '/abs/p', '--data']);
+        expect(loading[3]).toMatch(/input\.rego$/);
+        // The flag reads its value as CSV, so a comma needs quotes.
+        expect(loading.slice(4, 10)).toEqual([
+          '--ignore',
+          'testdata',
+          '--ignore',
+          '"a,b"',
+          '--ignore',
+          '*.x',
+        ]);
+      }
+      await opa.bench({ query: 'data.x', ...load });
+      expect(mockRun.mock.calls[2]![1].args).toContain('--bundle');
+    });
+
+    it('asks for every row of a profile, since opa does not say when it cuts', async () => {
+      await opa.eval({ query: 'data.x', profile: true });
+      const { args } = mockRun.mock.calls[0]![1];
+      expect(args[args.indexOf('--profile-limit') + 1]).toBe('0');
+    });
+
+    it('pipes an input that arrived as text without touching its numbers', async () => {
+      const input = '{"id": 9007199254740993}';
+      await opa.eval({ query: 'input.id', input });
+      await opa.bench({ query: 'input.id', input });
+      for (const [, { stdin }] of mockRun.mock.calls) expect(stdin).toBe(input);
     });
 
     it('writes inline source to a temp file and adds it to --data', async () => {
@@ -357,6 +407,28 @@ describe('OpaCli', () => {
       expect(args).toContain('--coverage');
       expect(args).toContain('--metrics');
       expect(args).toContain('--instrument');
+    });
+
+    it('emits the flags of a trace printed as text', async () => {
+      await opa.eval({
+        query: 'data.x',
+        format: 'pretty',
+        explain: 'full',
+        varValues: true,
+        exhaustive: true,
+      });
+      const args = mockRun.mock.calls[0]![1].args;
+      expect(args).toEqual([
+        'eval',
+        '--format=pretty',
+        '--explain',
+        'full',
+        '--var-values',
+        '--disable-indexing',
+        '--disable-early-exit',
+        '--',
+        'data.x',
+      ]);
     });
 
     it('emits --partial and per-ref --unknowns', async () => {
@@ -448,6 +520,27 @@ describe('OpaCli', () => {
     });
   });
 
+  describe('test() with inline modules', () => {
+    it('writes them out, and names them by argument in what opa says', async () => {
+      let dir = '';
+      mockRun.mockImplementationOnce((_binary, { args }) => {
+        const files = args.slice(-2);
+        dir = dirname(files[0]!);
+        expect(files.map((f) => readFileSync(f, 'utf8'))).toEqual(['package a', 'package a_test']);
+        return Promise.resolve({
+          ...okSpawn,
+          stdout: JSON.stringify([{ location: { file: files[1] } }]),
+          // The drive is left out, as an older opa does on Windows.
+          stderr: `1 error occurred: ${files[0]!.replace(/^[A-Z]:/i, '')}:2: rego_parse_error`,
+        });
+      });
+      const result = await opa.test({ paths: [], source: 'package a', tests: 'package a_test' });
+      expect(result.stdout).toBe('[{"location":{"file":"tests.rego"}}]');
+      expect(result.stderr).toBe('1 error occurred: source.rego:2: rego_parse_error');
+      expect(existsSync(dir)).toBe(false);
+    });
+  });
+
   describe('bench()', () => {
     it('emits the basic bench argv form', async () => {
       await opa.bench({ query: 'data.x', paths: ['/abs/p'], count: 10 });
@@ -459,6 +552,7 @@ describe('OpaCli', () => {
         '/abs/p',
         '--count',
         '10',
+        '--',
         'data.x',
       ]);
     });
@@ -654,6 +748,50 @@ describe('OpaCli', () => {
     it('reports unreadable, not snapshot, when opa exits 0 and writes nothing', async () => {
       const result = await opa.bundleVerify({ bundle: '/abs/s', verificationKey: '/abs/k' });
       expect(result.loaded).toBe('unreadable');
+    });
+  });
+
+  describe.runIf(WINDOWS)('load paths by opa version', () => {
+    let dir: string;
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'orygn-versions-'));
+    });
+    afterEach(() => rm(dir, { recursive: true, force: true }));
+
+    /** How `dir` reaches a binary that answered `opa version` with this. */
+    const spelledFor = async (version: string | undefined) => {
+      const cli = new OpaCli({ ...baseConfig, opaBinary: `opa-${version ?? 'unasked'}` });
+      if (version !== undefined) {
+        mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: `Version: ${version}\n` });
+        await cli.version();
+      }
+      await cli.test({ paths: [dir] });
+      return mockRun.mock.lastCall![1].args.at(-1);
+    };
+
+    it('passes them as they are to an opa that reads a drive letter', async () => {
+      expect(await spelledFor('1.20.0')).toBe(dir);
+      expect(await spelledFor('1.23.3')).toBe(dir);
+    });
+
+    it('spells them relative for an older one, and for one that was not asked', async () => {
+      expect(await spelledFor('1.19.4')).toBe(basename(dir));
+      expect(await spelledFor('0.69.0')).toBe(basename(dir));
+      expect(await spelledFor(undefined)).toBe(basename(dir));
+    });
+
+    it('keeps the answer when a later question fails, and still respells for opa exec', async () => {
+      const cli = new OpaCli({ ...baseConfig, opaBinary: 'opa-again' });
+      mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'Version: 1.23.3\n' });
+      await cli.version();
+      mockRun.mockResolvedValueOnce({ ...okSpawn, exitCode: null, aborted: true });
+      expect(await cli.version()).toBeNull();
+      await cli.test({ paths: [dir] });
+      expect(mockRun.mock.lastCall![1].args.at(-1)).toBe(dir);
+      // opa exec drops the drive of a bundle path on every version.
+      await cli.exec({ inputPaths: ['i.json'], decision: 'a/b', bundles: [dir] });
+      const { args } = mockRun.mock.lastCall![1];
+      expect(args[args.indexOf('--bundle') + 1]).toBe(basename(dir));
     });
   });
 

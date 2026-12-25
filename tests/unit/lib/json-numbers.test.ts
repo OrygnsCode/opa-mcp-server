@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   decimalKey,
   impreciseNumberLiterals,
+  isExactNumber,
+  parseExactJson,
   parseForComparison,
 } from '../../../src/lib/json-numbers.js';
 
@@ -42,5 +44,46 @@ describe('parseForComparison', () => {
     expect(key('{"r": 9007199254740993}')).not.toBe(key('{"r": 9007199254740992}'));
     expect(key('{"r": 1.0}')).toBe(key('{"r": 1}'));
     expect(key('{"s": "1"}')).not.toBe(key('{"s": 1}'));
+  });
+});
+
+describe('parseExactJson', () => {
+  const again = (json: string) => JSON.stringify(parseExactJson(json));
+
+  it.each([
+    '9007199254740993',
+    '1704067200123456789',
+    '12345678901234567891',
+    '0.10000000000000000001',
+    '1e400',
+    '-9007199254740993',
+    '{"a":[1,{"b":9007199254740993}],"c":"9007199254740993"}',
+  ])('gives back %s as it was written', (json) => {
+    expect(again(json)).toBe(json);
+  });
+
+  it('leaves a number a double holds a plain number', () => {
+    expect(parseExactJson('[1, 1.0, 0.1, 1e3, 9007199254740992, 0.30000000000000004]')).toEqual([
+      1, 1, 0.1, 1000, 9007199254740992, 0.30000000000000004,
+    ]);
+  });
+
+  it('gives the rest as an object that reads as its digits', () => {
+    const value = parseExactJson('9007199254740993');
+    expect(isExactNumber(value)).toBe(true);
+    expect(`${value as string}`).toBe('9007199254740993');
+    expect(isExactNumber(9007199254740992)).toBe(false);
+  });
+
+  it('keeps a __proto__ key', () => {
+    expect(again('{"__proto__":{"n":9007199254740993}}')).toBe(
+      '{"__proto__":{"n":9007199254740993}}',
+    );
+  });
+
+  it('is undefined for text that is blank or not JSON', () => {
+    expect(parseExactJson(' \n')).toBeUndefined();
+    expect(parseExactJson('[1')).toBeUndefined();
+    expect(parseExactJson('[9007199254740993')).toBeUndefined();
   });
 });

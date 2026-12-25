@@ -12,12 +12,16 @@ import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../config.js';
 
-const policyAuthoringAssistantPrompt = (args: {
-  description?: string;
-  package_name?: string;
-}): string => {
-  const description = args.description ?? '<not provided>';
-  const packageName = args.package_name ?? '<choose a package, e.g. authz>';
+/**
+ * Some clients split what follows a slash command at each space and hand one
+ * word to each declared argument, so a sentence arrives as its first word and
+ * a second argument swallows the next one. Free text is therefore the only
+ * argument of its prompt, and the prompt says it may have been cut.
+ */
+const MAY_BE_CUT = '(If this is a single word, the client cut it: ask the user for the rest.)';
+
+const policyAuthoringAssistantPrompt = (args: { description?: string }): string => {
+  const description = args.description?.trim() || '<not provided: ask the user>';
   return `You are writing an Open Policy Agent (OPA) Rego policy.
 
 Goal: a policy that allows what it should and denies everything else,
@@ -25,8 +29,7 @@ including input its author did not expect.
 
 User's description:
 ${description}
-
-Suggested package: ${packageName}
+${MAY_BE_CUT}
 
 Workflow:
 1. Pin down the input and the decision.
@@ -49,28 +52,35 @@ Workflow:
    same data can live, \`{}\`, one good input and one bad one. Anything
    that should be denied and is not is a fail-open: fix it, probe again.
 6. Keep the probes as tests: a must-deny table and a must-allow table.
-   \`rego_generate_test_skeleton\` gives a starting point whose stubs stay
-   skipped until filled in. Run \`rego_test\` until \`allPassed\` is true.
+   \`rego_generate_test_skeleton\` writes a first version from the policy;
+   its tests are skipped until you have read them and renamed them from
+   \`todo_test_\` to \`test_\`. Run \`rego_test\` until \`allPassed\` is true.
 7. Return the policy and the tests, and say which probes you ran.`;
 };
 
 const policyReviewChecklistPrompt = (args: { source?: string }): string => {
-  // Collapse any run of 3+ backticks to 2 so user-supplied source cannot
-  // close the enclosing ```rego fence and inject arbitrary prompt content.
-  const safeSource = (args.source ?? '<paste the policy via the next user message>').replace(
-    /`{3,}/g,
-    '``',
-  );
-  return `You are reviewing the following Rego policy:
+  const given = args.source?.trim() ?? '';
+  let subject: string;
+  if (given === '' || given === 'package') {
+    subject = 'You are reviewing a Rego policy: the one the user points to or pastes next.';
+  } else if (/\s/.test(given)) {
+    // Collapse any run of 3+ backticks to 2 so user-supplied source cannot
+    // close the enclosing ```rego fence and inject arbitrary prompt content.
+    subject = `You are reviewing the following Rego policy:
 
 \`\`\`rego
-${safeSource}
-\`\`\`
+${given.replace(/`{3,}/g, '``')}
+\`\`\``;
+  } else {
+    subject = `You are reviewing the Rego policy at ${given.replace(/`/g, '')}.`;
+  }
+  return `${subject}
 
 Apply this checklist, calling tools as needed:
 
 1. **Compiles.** \`rego_check\` with \`strict: true\`.
-2. **Lints.** \`rego_lint\`. Address error and warning findings.
+2. **Lints.** \`rego_lint\`, and \`rego_security_audit\` for likely bugs.
+   Address error and warning findings.
 3. **Defaults.** The main decision has \`default allow := false\` or is a
    deny set, and there is no \`default allow := true\`.
 4. **Fail-open probe, the decisive step.** One \`rego_eval\` call with an
@@ -82,8 +92,8 @@ Apply this checklist, calling tools as needed:
    should be denied, with the input itself.
 5. **Negation.** A \`not\` applied to an expression on a raw input field,
    such as \`not startswith(input.image, "registry/")\`, is true when the
-   field is a number or null, so the rule matches input it never checked.
-   Flag it and rewrite it to negate a helper rule over a bound value.
+   field is a number or null, and undefined when it is missing (true with
+   \`import rego.v2\`). Flag it and rewrite it to negate a helper rule.
 6. **Tests.** Tests exist, include must-deny cases for the probes above
    and not only the happy path, and \`rego_test\` reports
    \`allPassed: true\`.
@@ -102,6 +112,7 @@ const decisionDebuggingWorkflowPrompt = (args: {
 
 Query: ${args.query ?? '<not provided -- ask the user>'}
 User's expectation: ${args.expectation ?? '<ask the user what they expected>'}
+${MAY_BE_CUT}
 
 Workflow:
 1. Gather inputs.
@@ -110,11 +121,10 @@ Workflow:
    - The actual returned decision (vs. the expected one).
 2. Reproduce the decision with \`rego_eval\` (no flags). Confirm it
    matches the reported outcome.
-3. Re-run with \`rego_explain_decision\` for the trace. Its \`Fail\`
-   lines name the condition that stopped each rule, with the values
-   involved. For an \`allow\` that is false or undefined, or a deny set
-   that is empty, \`rego_explain_undefined\` names the blocking condition
-   of every rule definition.
+3. \`rego_explain_undefined\` with the same query and input. For every
+   definition of the rule it says whether it fired, and if not, which
+   condition stopped it and with what values. \`rego_explain_decision\`
+   gives the whole evaluation as a trace when that is not enough.
 4. The cause is one of:
    a. **Input mismatch** -- the policy expected a different input shape.
       Use \`rego_infer_input_schema\` to list the refs the policy reads
@@ -138,10 +148,9 @@ export function registerPrompts(server: McpServer, _config: Config): void {
     {
       title: 'Policy authoring assistant',
       description:
-        'Guides an agent through writing a new Rego policy: clarify decision shape, draft, format, check, lint, test, iterate.',
+        'Write a new Rego policy: settle the input and the decision, draft, check, lint, probe for ways past it, keep the probes as tests.',
       argsSchema: z.object({
         description: z.string().optional().describe('What the policy needs to enforce.'),
-        package_name: z.string().optional().describe('Suggested package path (e.g. "authz").'),
       }),
     },
     (args) => ({
@@ -159,12 +168,9 @@ export function registerPrompts(server: McpServer, _config: Config): void {
     {
       title: 'Policy review checklist',
       description:
-        'Review checklist for an existing Rego policy: compile, lint, tests, default-deny, http.send, annotations, input shape.',
+        'Review a Rego policy: compile, lint, default deny, a probe for inputs that get past it, negation, tests, http.send.',
       argsSchema: z.object({
-        source: z
-          .string()
-          .optional()
-          .describe('Rego source to review. Optional -- agent can ask for it.'),
+        source: z.string().optional().describe('Path of the policy to review, or its text.'),
       }),
     },
     (args) => ({
@@ -182,12 +188,9 @@ export function registerPrompts(server: McpServer, _config: Config): void {
     {
       title: 'Decision debugging workflow',
       description:
-        'Diagnostic flow for an unexpected Rego decision: reproduce, explain trace, identify input vs logic vs default cause, propose minimal fix.',
+        'Find out why a Rego decision came out as it did: reproduce it, name the condition that decided it, propose the smallest fix.',
       argsSchema: z.object({
-        query: z
-          .string()
-          .optional()
-          .describe('The Rego query that produced the unexpected result.'),
+        query: z.string().optional().describe('The query, such as data.authz.allow.'),
         expectation: z.string().optional().describe('What the user expected to happen.'),
       }),
     },

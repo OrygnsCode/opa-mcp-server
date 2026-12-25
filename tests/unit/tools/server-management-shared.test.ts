@@ -14,9 +14,9 @@ import {
   OpaUnreachableError,
   OpaUrlCredentialsError,
 } from '../../../src/lib/opa-client.js';
+import { parseOpaDataPath } from '../../../src/tools/server-management/_paths.js';
 import {
   mapOpaClientError,
-  parseOpaDataPath,
   unreachableHint,
 } from '../../../src/tools/server-management/_shared.js';
 
@@ -82,6 +82,80 @@ describe('parseOpaDataPath', () => {
       expect(result.ok, key).toBe(true);
       if (result.ok) expect(result.apiPath, key).toBe(expected);
     }
+  });
+
+  it.each<[string, string[]]>([
+    ['a/b', ['a', 'b']],
+    ['a.b', ['a', 'b']],
+    ['data.a.b', ['a', 'b']],
+    ['data/a/b/', ['a', 'b']],
+    ['a["b.c"][0]', ['a', 'b.c', '0']],
+    ['data["a"]["b"]', ['a', 'b']],
+    ['data.labels["app.kubernetes.io/name"].x', ['labels', 'app.kubernetes.io/name', 'x']],
+    ['a[`b"c`]', ['a', 'b"c']],
+    ['a["q\\"uote"]', ['a', 'q"uote']],
+    ['arr[ 1 ].x', ['arr', '1', 'x']],
+    ['/v1/data/a/b', ['a', 'b']],
+    ['v1/data/a', ['a']],
+    // From the REST API, so a slash separates and escapes stand for characters.
+    ['/v1/data/hosts.d', ['hosts.d']],
+    ['/v1/data/a/b%2Fc%20d', ['a', 'b/c d']],
+    // Everywhere else a percent sign is part of the key.
+    ['hosts/a%20b', ['hosts', 'a%20b']],
+    ['my-pkg.allow', ['my-pkg', 'allow']],
+    ['data/data/x', ['data', 'x']],
+    ['v1.data.x', ['v1', 'data', 'x']],
+  ])('reads %s', (path, segments) => {
+    const result = parseOpaDataPath(path);
+    expect(result.ok && result.segments).toEqual(segments);
+  });
+
+  it.each([
+    ['arr[0', /bracket or a quote/],
+    ['a"b"', /bracket or a quote/],
+    ['a/b[0]', /bracket or a quote/],
+    ['a[-1]', /bracket or a quote/],
+    ['a["b"]c', /bracket or a quote/],
+    ['a["\\x"]', /bracket or a quote/],
+    ['"a.b"', /bracket or a quote/],
+    ['data.rbac.deny[msg]', /variable in brackets, \[msg\]/],
+    ['/v1/data/a?pretty=true', /query string/],
+    ['http://localhost:8181/v1/data/a', /is a URL/],
+    ['a["b"][""]', /empty segment/],
+    ['a..b', /empty segment/],
+    ['/v1/data/a/%2e%2e/b', /traversal/],
+  ])('refuses %s instead of guessing a document', (path, message) => {
+    const result = parseOpaDataPath(path);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error?.code).toBe('INVALID_INPUT');
+      expect(result.error.error?.message).toMatch(message);
+      expect(result.error.error?.message).toContain(path);
+    }
+  });
+
+  it('refuses keys that repeat the data root, which would name data.data', () => {
+    const result = parseOpaDataPath(['data', 'rbac', 'allow']);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.error?.hint).toMatch(/Leave the first "data" out/);
+  });
+
+  it('gives the root only to a caller that can use it', () => {
+    for (const path of ['data', '/', '/v1/data', 'data.']) {
+      expect(parseOpaDataPath(path).ok, path).toBe(false);
+      expect(parseOpaDataPath(path, { root: true }), path).toMatchObject({
+        ok: true,
+        apiPath: '/v1/data',
+        segments: [],
+      });
+    }
+  });
+
+  it('reads a long run of slashes and brackets in good time', () => {
+    const started = Date.now();
+    parseOpaDataPath(`a${'/'.repeat(100_000)}b`);
+    parseOpaDataPath(`a${'["b"]'.repeat(20_000)}[`);
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 
   it('rejects a literal .. segment', () => {
@@ -167,6 +241,128 @@ describe('mapOpaClientError', () => {
     expect(unreachableHint('not a url', 'docker')).toMatch(/curl/);
   });
 
+  it.each([
+    ['ENOTFOUND', 'http://opa:8181', /does not resolve/],
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', 'https://opa', /NODE_EXTRA_CA_CERTS/],
+    ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'https://opa', /NODE_EXTRA_CA_CERTS/],
+    ['CERT_HAS_EXPIRED', 'https://opa', /renewed/],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', 'https://opa', /another host name/],
+    ['ERR_SSL_PACKET_LENGTH_TOO_LONG', 'https://opa', /set OPA_URL to http:/],
+    ['ERR_SSL_WRONG_VERSION_NUMBER', 'https://opa', /set OPA_URL to http:/],
+    ['UND_ERR_SOCKET', 'http://opa', /set OPA_URL to https:/],
+    // OPA with --authentication=tls ends a TLS 1.3 connection like this.
+    ['UND_ERR_SOCKET', 'https://opa', /client certificate/],
+    ['ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE', 'https://opa', /client certificate/],
+    ['ECONNREFUSED', 'http://opa', /opa run --server/],
+  ])('says what to do about %s at %s', (code, url, hint) => {
+    const cause = Object.assign(new Error('the reason'), { code });
+    const env = mapOpaClientError(
+      new OpaUnreachableError(url, new TypeError('fetch failed', { cause })),
+    );
+    expect(env.error?.code).toBe('OPA_UNREACHABLE');
+    expect(env.error?.message).toBe(`OPA server unreachable at ${url} (the reason, ${code})`);
+    expect(env.error?.hint).toMatch(hint);
+    expect(env.error?.details).toEqual({ url, cause: code });
+  });
+
+  it("gives a 401's reason, and tells a refused token from a missing one", () => {
+    const refused = mapOpaClientError(new OpaAuthError('reader may not write', true));
+    expect(refused.error?.message).toContain('401 Unauthorized: reader may not write.');
+    expect(refused.error?.hint).toMatch(/was sent and refused/);
+    expect(mapOpaClientError(new OpaAuthError()).error?.hint).toMatch(/Set OPA_TOKEN/);
+    for (const env of [refused, mapOpaClientError(new OpaAuthError())]) {
+      expect(env.error?.hint).not.toMatch(/remove the auth/i);
+    }
+  });
+
+  it('tells an API that is turned off from a request that is refused', () => {
+    // What `opa serve` answers for the policy API.
+    const off = mapOpaClientError(
+      new OpaHttpError(403, { code: 'invalid_operation', message: 'Policy API is disabled' }),
+    );
+    expect(off.error?.code).toBe('OPA_AUTH_FAILED');
+    expect(off.error?.message).toBe(
+      'The server does not offer this API (HTTP 403): Policy API is disabled.',
+    );
+    expect(off.error?.hint).toMatch(/opa serve/);
+    const refused = mapOpaClientError(new OpaHttpError(403, '<h1>Forbidden</h1>'));
+    expect(refused.error?.message).toBe('The request was refused with HTTP 403 Forbidden.');
+    expect(refused.error?.hint).toMatch(/proxy in front/);
+  });
+
+  it.each<[string, number, Record<string, unknown>, string, RegExp]>([
+    [
+      'conflicting rule values',
+      500,
+      {
+        code: 'internal_error',
+        message: 'error(s) occurred while evaluating query',
+        errors: [
+          {
+            code: 'eval_conflict_error',
+            message: 'rule data.a.b produced conflicting values:\n  1 at a.rego:8\n  2 at a.rego:9',
+            location: { file: 'a.rego', row: 9, col: 1 },
+          },
+        ],
+      },
+      'EVAL_ERROR',
+      /conflicting values: 1 at a\.rego:8; 2 at a\.rego:9 \(a\.rego:9\)/,
+    ],
+    [
+      'a path into the value of a rule',
+      500,
+      {
+        code: 'internal_error',
+        message:
+          '1 error occurred: 1:1: rego_type_error: undefined ref: data.a.b.c\n\tdata.a.b.c\n\t^^^^^^^^^^\n\thave: boolean',
+      },
+      'EVAL_ERROR',
+      /^rego_type_error: undefined ref: data\.a\.b\.c; have: boolean\.$/,
+    ],
+    [
+      'a query that does not parse',
+      400,
+      {
+        code: 'invalid_parameter',
+        message: 'error(s) occurred while parsing query',
+        errors: [
+          {
+            code: 'rego_parse_error',
+            message: 'unexpected eq token',
+            location: { row: 1, col: 10 },
+          },
+        ],
+      },
+      'INVALID_REGO',
+      /unexpected eq token \(line 1\)/,
+    ],
+    [
+      'a path a bundle owns',
+      400,
+      { code: 'invalid_parameter', message: 'path app is owned by bundle "good"' },
+      'INVALID_INPUT',
+      /owned by bundle "good"/,
+    ],
+    [
+      'a write through a scalar',
+      404,
+      { code: 'resource_conflict', message: 'storage_write_conflict_error: /flag' },
+      'INVALID_INPUT',
+      /cannot write there: storage_write_conflict_error: \/flag/,
+    ],
+    [
+      'a debug option `opa serve` refuses',
+      400,
+      { code: 'invalid_parameter', message: 'explain parameter is disabled' },
+      'INVALID_INPUT',
+      /explain parameter is disabled/,
+    ],
+  ])("leads with OPA's own message: %s", (_name, status, body, code, message) => {
+    const env = mapOpaClientError(new OpaHttpError(status, body));
+    expect(env.error?.code).toBe(code);
+    expect(env.error?.message).toMatch(message);
+  });
+
   it('maps OpaAuthError to OPA_AUTH_FAILED with a token-related hint', () => {
     const env = mapOpaClientError(new OpaAuthError());
     expect(env.error?.code).toBe('OPA_AUTH_FAILED');
@@ -175,17 +371,18 @@ describe('mapOpaClientError', () => {
 
   it('maps OpaHttpError 404 to the caller-supplied notFoundCode', () => {
     const env = mapOpaClientError(
-      new OpaHttpError(404, { message: 'not found' }),
+      new OpaHttpError(404, { code: 'resource_not_found', message: 'policy id "x"' }),
       'POLICY_NOT_FOUND',
     );
     expect(env.error?.code).toBe('POLICY_NOT_FOUND');
     const details = env.error?.details as { status?: number; body?: unknown };
     expect(details.status).toBe(404);
-    expect(details.body).toEqual({ message: 'not found' });
+    expect(details.body).toEqual({ code: 'resource_not_found', message: 'policy id "x"' });
+    expect(env.error?.message).toContain('policy id "x"');
   });
 
   it('maps OpaHttpError 404 to UNKNOWN_ERROR when no notFoundCode is provided', () => {
-    const env = mapOpaClientError(new OpaHttpError(404, {}));
+    const env = mapOpaClientError(new OpaHttpError(404, { code: 'resource_not_found' }));
     expect(env.error?.code).toBe('UNKNOWN_ERROR');
   });
 

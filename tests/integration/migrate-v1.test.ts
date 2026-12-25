@@ -369,6 +369,43 @@ describe('rego_migrate_v1 edge cases', () => {
     expect(env.data?.equivalence?.identical).toBe(true);
   });
 
+  // `opa fmt --v0-v1` takes the second body for the head, exits 0, and the rule
+  // then reports `[true]`. Or it fails, with two conditions in that body.
+  it('keeps the head of a rule whose second body has a comment', async () => {
+    const env = await migrate({
+      source: `package a
+
+violation[{"msg": msg}] {
+	input.a[msg]
+} {
+	# why
+	input.b[msg]
+}
+
+contains[x] {
+	x := input.a
+} { # as a key
+	x := input.c
+	x != 1
+}
+
+spec(obj) = s {
+	s := obj.x
+} {
+	# or below it
+	s := obj.y.x
+}
+
+out := spec(input.o)
+`,
+      inputs: [{ b: { k: true } }, { a: { j: true } }, { c: 2 }, { o: { y: { x: 1 } } }],
+    });
+    expect(env.data?.valid, JSON.stringify(env.data?.errors)).toBe(true);
+    expect(env.data?.equivalence).toMatchObject({ identical: true });
+    expect(env.data?.migrated?.match(/violation contains \{"msg": msg\} if/g)).toHaveLength(2);
+    expect(env.data?.migrated).toContain('# or below it');
+  });
+
   it('keeps a backtick-quoted key a string when the rule it names is renamed', async () => {
     const source = lines('package r', '', 'in = 1', '', 'p = data.r[`in`]');
     const env = await migrate({ source, inputs: [{}] });

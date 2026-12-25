@@ -147,6 +147,25 @@ function lookup(source: NodeJS.ProcessEnv, name: string): string | undefined {
 const WINDOWS_IDENTITY_TO_BLANK = ['USERNAME', 'USERDOMAIN', 'LOGONSERVER'];
 
 /**
+ * The rest of what libuv copies in when it is missing. Leaving out a name an
+ * operator blocked therefore hands down the real value, so these are blanked
+ * too when blocked. `SystemRoot`, the last of libuv's list, is left alone:
+ * it names the Windows folder, and without it no socket can be opened.
+ */
+const WINDOWS_ALWAYS_PRESENT = new Set(
+  [
+    ...WINDOWS_IDENTITY_TO_BLANK,
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'PATH',
+    'SYSTEMDRIVE',
+    'TEMP',
+    'USERPROFILE',
+    'WINDIR',
+  ].map((name) => name.toLowerCase()),
+);
+
+/**
  * Build the child environment: the allow-list, plus any opted-in passthrough,
  * plus `extra` from the caller (which wins, since it is explicit intent).
  *
@@ -185,6 +204,7 @@ export function buildChildEnv(
       for (const key of Object.keys(result)) {
         if (key.toLowerCase() === wanted) delete result[key];
       }
+      if (WINDOWS_ALWAYS_PRESENT.has(wanted)) result[name.toUpperCase()] = '';
     }
   }
 

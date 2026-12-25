@@ -3,7 +3,7 @@
  *
  * MCP runs single-client over stdio in production, so true
  * multi-client concurrency is moot. But within a single client,
- * agents fire many tool calls in parallel — `Promise.all([format,
+ * agents fire many tool calls in parallel - `Promise.all([format,
  * check, lint])` is a common pattern. These tests verify the server
  * handles that fan-out correctly:
  *
@@ -19,6 +19,8 @@
  * concurrency to expose real bugs without spawning hundreds of real
  * processes.
  */
+import { readFile } from 'node:fs/promises';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
@@ -94,15 +96,13 @@ function readEnvelope<T>(result: CallToolResult): ToolEnvelope<T> {
 
 describe('Concurrent tool dispatch through one MCP server', () => {
   it('completes 100 parallel rego_format calls with correct per-call results', async () => {
-    // Each call gets a deterministic mocked output that includes the
-    // call index, so we can assert on cross-talk.
-    let callIndex = 0;
-    mockRun.mockImplementation(() => {
-      const idx = callIndex++;
-      return Promise.resolve({
-        ...okSpawn,
-        stdout: `package call_${idx}\n\nallow := true\n`,
-      });
+    // `opa fmt` answers with the package it was given, so that an answer that
+    // reached the wrong call shows. The policy is parsed before and after.
+    mockRun.mockImplementation(async (_, opts) => {
+      if (opts.args[0] === 'parse') return { ...okSpawn, stdout: '{"package":{},"rules":[]}' };
+      const text = opts.stdin ?? (await readFile(opts.args.at(-1) ?? '', 'utf8'));
+      const name = /package (\w+)/.exec(String(text))?.[1];
+      return { ...okSpawn, stdout: `package ${name}\n\nallow := true\n` };
     });
 
     const client = await buildClient();
@@ -117,14 +117,14 @@ describe('Concurrent tool dispatch through one MCP server', () => {
     expect(results).toHaveLength(100);
 
     // Every call returned something parseable and ok.
-    for (const r of results) {
+    for (const [i, r] of results.entries()) {
       const env = readEnvelope<{ formatted: string; changed: boolean }>(r);
       expect(env.ok).toBe(true);
-      expect(env.data?.formatted).toMatch(/^package call_\d+/);
+      expect(env.data?.formatted).toMatch(new RegExp(`^package call_${i}\\n`));
     }
 
-    // The mocked subprocess was invoked exactly 100 times.
-    expect(mockRun).toHaveBeenCalledTimes(100);
+    const formats = mockRun.mock.calls.filter(([, opts]) => opts.args[0] === 'fmt');
+    expect(formats).toHaveLength(100);
     await client.close();
   }, 30_000);
 
@@ -274,7 +274,7 @@ describe('OpaCli temp-file collision under high parallelism', () => {
   });
 });
 
-// ─── Concurrent OpaClient HTTP — no shared state ──────────────────────────
+// ─── Concurrent OpaClient HTTP - no shared state ──────────────────────────
 
 describe('OpaClient HTTP concurrency', () => {
   it('100 concurrent requests preserve per-call body / response pairing', async () => {
@@ -304,7 +304,7 @@ describe('OpaClient HTTP concurrency', () => {
       ),
     );
 
-    // Every response must carry back its specific id — no cross-talk.
+    // Every response must carry back its specific id - no cross-talk.
     for (let i = 0; i < 100; i++) {
       expect(results[i]?.result.id).toBe(i);
     }
@@ -380,7 +380,7 @@ describe('Throughput sanity', () => {
 
     expect(results).toHaveLength(200);
     expect(results.every((r) => r.exitCode === 0)).toBe(true);
-    // Mocked subprocess returns instantly — temp file write/read is the
+    // Mocked subprocess returns instantly - temp file write/read is the
     // only real I/O. 200 calls should finish in under 5s on any machine.
     expect(elapsed).toBeLessThan(5_000);
   }, 15_000);

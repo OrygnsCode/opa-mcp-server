@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      - name: Fetch and checksum-verify all 5 OPA binaries
+      - name: Fetch and checksum-verify the OPA and Regal binaries
         run: node scripts/fetch-opa-binaries.mjs
 
   # Execute the bundle on every platform we can run for free. Each runner fetches
@@ -63,7 +63,7 @@ jobs:
         run: npm install --omit=optional --no-audit --no-fund --loglevel=error
       - name: Build (produces dist/lib/resolve-binary.js)
         run: npm run build
-      - name: Fetch this platform's OPA binary
+      - name: Fetch this platform's OPA and Regal binaries
         run: node scripts/fetch-opa-binaries.mjs --current
-      - name: Pack, install, resolve, and run the bundled OPA
+      - name: Pack, install, resolve, and run the bundled OPA and Regal
         run: node scripts/test-bundle.mjs

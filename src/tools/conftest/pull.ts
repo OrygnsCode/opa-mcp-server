@@ -55,27 +55,13 @@ const ConftestPullInput = {
     .string()
     .min(1)
     .describe(
-      'Policy URL to pull. Supported schemes: ' +
-        '`oci://registry/repo:tag` (OCI registry), ' +
-        '`github.com/org/repo//path` (GitHub subdirectory), ' +
-        '`git::https://example.com/repo//path` (generic Git), ' +
-        '`https://example.com/policies.tar.gz//dir` (an archive). ' +
-        'The part after // names the folder to keep, and may use * and [...]: a ? would start the query. ' +
-        'Sources on this machine (a path, file://, git:: to a local repository) are refused, ' +
-        'and so is an http(s) URL ending in /. ' +
-        'See https://www.conftest.dev/sharing/ for the full URL syntax.',
+      'Source: `oci://registry/repo:tag`, `github.com/org/repo//path`, `git::https://example.com/repo//path`, or `https://example.com/policies.tar.gz//dir`. The part after `//` is the folder to keep; it may use * and [...], not ?. Sources on this machine and http(s) URLs ending in / are refused.',
     ),
   policy: z
     .string()
     .optional()
     .describe(
-      'Local directory where the pulled policies will be written. ' +
-        'Must be inside an allowed root (OPA_MCP_ALLOWED_PATHS). ' +
-        'Omitted, it falls back to `policy` in the working directory of the server process, the conftest convention, which must itself sit inside an allowed root. ' +
-        'Its contents are replaced by the pulled policies, so do not point it at a folder holding anything ' +
-        'you want to keep. It may not be an allowed root or hold one, hold the server working folder, ' +
-        'a repository, a folder git or an agent runs (.git, .claude, .vscode and similar), a link, ' +
-        'or anything but files and folders.',
+      'Folder to pull into, inside an allowed root. What it holds is replaced. Not an allowed root itself, a repository, a link, or a folder git or an agent runs. Default: `policy` in the folder the server was started in, when that is allowed.',
     ),
 };
 
@@ -99,14 +85,7 @@ export function registerConftestPull(server: McpServer, config: Config): void {
     {
       title: 'Conftest pull',
       description:
-        'Download Rego policies from an OCI registry or Git repository into a local directory ' +
-        'using `conftest pull`. Use this to hydrate a local `policy/` directory before running ' +
-        '`conftest_test`. Requires `conftest` on PATH or `CONFTEST_BINARY` set. ' +
-        'The `policy` directory must be inside OPA_MCP_ALLOWED_PATHS, or a folder the client shares when that is unset. ' +
-        'SECURITY: pulled policies are arbitrary Rego source that will be executed by ' +
-        '`conftest_test`. Only pull from registries or repositories you own or explicitly ' +
-        'trust -- malicious policy code can use OPA built-ins (http.send, opa.runtime) to ' +
-        'exfiltrate data or make outbound network requests when the tests run.',
+        'Download Rego policies from an OCI registry or Git repository into a folder with `conftest pull`, replacing what the folder holds. Pulled policies are code that conftest_test then runs, with network built-ins: pull only from sources the user trusts.',
       inputSchema: z.strictObject(ConftestPullInput),
       annotations: {
         readOnlyHint: false,
@@ -135,7 +114,7 @@ export function registerConftestPull(server: McpServer, config: Config): void {
           if (!v.ok) return v.error;
           policyDir = v.resolved[0]!;
         } else {
-          const d = defaultPolicyDir(config, { write: true });
+          const d = defaultPolicyDir(config, { write: true, exact: true });
           if (!d.ok) return d.error;
           policyDir = d.path;
         }
@@ -217,6 +196,16 @@ export function registerConftestPull(server: McpServer, config: Config): void {
               {
                 hint: 'A link in a pulled source can lead to any file on this machine. Pull from a source without links, or name a subfolder without them.',
                 details: { url: input.url, links: odd },
+              },
+            );
+          }
+          if (scan.protectedParts.includes('.')) {
+            return err(
+              'PATH_NOT_ALLOWED',
+              "The pulled folder is a git repository's own folder (HEAD, objects, refs), which conftest_pull does not keep.",
+              {
+                hint: 'Git would run what its configuration names. Name the folder that holds the policies.',
+                details: { url: input.url },
               },
             );
           }

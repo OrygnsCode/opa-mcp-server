@@ -1,17 +1,12 @@
-import { join } from 'node:path';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-// Hoist mock declarations before imports so Vitest can reorder them.
-vi.mock('node:fs/promises', () => ({
-  readdir: vi.fn(),
-  realpath: vi.fn(),
-}));
 
 vi.mock('../../../src/lib/subprocess.js', () => ({
   runBinary: vi.fn(),
 }));
 
-import { readdir, realpath } from 'node:fs/promises';
 import { runBinary } from '../../../src/lib/subprocess.js';
 
 import { registerRegoTestMultiroot } from '../../../src/tools/evaluation/test-multiroot.js';
@@ -31,8 +26,6 @@ import {
 } from './_helpers.js';
 
 const mockRun = vi.mocked(runBinary);
-const mockReaddir = vi.mocked(readdir);
-const mockRealpath = vi.mocked(realpath);
 
 // ─── Fixture helpers ─────────────────────────────────────────────────────────
 
@@ -50,26 +43,11 @@ const testRecordsFail = (pkg = 'data.example') =>
 const coverageJson = (pct = 85) =>
   JSON.stringify({ coverage: pct, covered_lines: 17, not_covered_lines: 3 });
 
-// Minimal Dirent-like object. walk() uses name, isFile(), isDirectory().
-const makeDirent = (name: string, type: 'file' | 'dir') =>
-  ({
-    name,
-    isFile: () => type === 'file',
-    isDirectory: () => type === 'dir',
-    isSymbolicLink: () => false,
-  }) as unknown as Awaited<ReturnType<typeof readdir>>[number];
-
-// Wire readdir to return different entries per path.
-const setupReaddir = (structure: Record<string, ReturnType<typeof makeDirent>[]>) => {
-  mockReaddir.mockImplementation((p) => Promise.resolve(structure[p as string] ?? []));
-};
-
 beforeEach(() => {
   mockRun.mockReset();
-  mockReaddir.mockReset();
-  mockRealpath.mockReset();
-  // Default: realpath returns the path unchanged (no symlinks).
-  mockRealpath.mockImplementation((p) => Promise.resolve(p as string));
+  // A run beyond the ones a test sets up, such as the look for a mistyped rule
+  // name or for the traces of failing tests, finds nothing.
+  mockRun.mockResolvedValue(spawnFailure(1));
 });
 
 afterEach(() => {
@@ -168,44 +146,110 @@ describe('rego_test_multiroot (explicit mode)', () => {
     expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
-  it('aborts all roots and returns TIMEOUT on subprocess timeout', async () => {
-    mockRun.mockResolvedValueOnce(spawnTimedOut());
-
-    const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
-
-    const env = await callTool(server, 'rego_test_multiroot', {
-      roots: [{ path: root1() }, { path: root2() }],
-    });
-
-    expect(env.ok).toBe(false);
-    expect(env.error?.code).toBe('TIMEOUT');
-    expect(mockRun).toHaveBeenCalledTimes(1);
-  });
-
-  it('aborts all roots and returns OUTPUT_TOO_LARGE when a root floods stdout', async () => {
+  it.each([
+    ['TIMEOUT', spawnTimedOut()],
     // A killed child reports a null exit code whichever reason killed it, so
     // this used to surface as OPA_BINARY_NOT_FOUND and send the user hunting
     // for an install problem that did not exist.
-    mockRun.mockResolvedValueOnce({
-      exitCode: null,
-      stdout: 'x'.repeat(64),
-      stderr: '',
-      timedOut: false,
-      aborted: false,
-      durationMs: 4_200,
-      outputTruncated: true,
-    });
+    ['OUTPUT_TOO_LARGE', { ...spawnTimedOut(), timedOut: false, outputTruncated: true }],
+  ])('puts %s on the root it happened to and runs the others', async (code, killed) => {
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess(testRecordsPass()))
+      .mockResolvedValueOnce(killed)
+      .mockResolvedValueOnce(spawnSuccess(testRecordsPass()));
 
     const server = makeServer();
     registerRegoTestMultiroot(server, baseConfig);
 
-    const env = await callTool(server, 'rego_test_multiroot', {
-      roots: [{ path: root1() }, { path: root2() }],
+    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+      roots: [{ path: root1() }, { path: root2() }, { path: sharedLib() }],
     });
 
-    expect(env.ok).toBe(false);
-    expect(env.error?.code).toBe('OUTPUT_TOO_LARGE');
+    expect(env.ok).toBe(true);
+    expect(env.data).toMatchObject({ allPassed: false, rootsRun: 3, rootsWithErrors: 1 });
+    expect(env.data?.roots.map((r) => r.error?.code)).toEqual([undefined, code, undefined]);
+    expect(env.data?.totalPassed).toBe(2);
+  });
+
+  it('keeps the results of a root whose coverage run timed out', async () => {
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess(testRecordsPass()))
+      .mockResolvedValueOnce(spawnTimedOut());
+    const server = makeServer();
+    registerRegoTestMultiroot(server, baseConfig);
+    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+      roots: [{ path: root1() }],
+      threshold: 50,
+    });
+    expect(env.data).toMatchObject({ allPassed: true, totalPassed: 1 });
+    expect(env.data?.roots[0]!.thresholdMet).toBeUndefined();
+    expect(env.data?.roots[0]!.note).toMatch(/`threshold` was not checked/);
+  });
+
+  it('counts a test of a shared library once, however many roots load it', async () => {
+    const shared = (fail: boolean) => ({
+      location: { file: '/w/lib/lib_test.rego', row: 3 },
+      package: 'data.lib_test',
+      name: 'test_shared',
+      ...(fail ? { fail: true } : {}),
+    });
+    const own = (root: string) => ({
+      location: { file: `/w/${root}/x_test.rego`, row: 3 },
+      package: 'data.x_test',
+      name: 'test_x',
+    });
+    mockRun
+      .mockResolvedValueOnce(spawnSuccess(JSON.stringify([own('a'), shared(false)])))
+      .mockResolvedValueOnce(spawnFailure(2, '', JSON.stringify([own('b'), shared(true)])));
+    const server = makeServer();
+    registerRegoTestMultiroot(server, baseConfig);
+    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+      roots: [
+        { path: root1(), include: [sharedLib()] },
+        { path: root2(), include: [sharedLib()] },
+      ],
+    });
+    // Three tests, and the shared one failed somewhere.
+    expect(env.data).toMatchObject({ totalTests: 3, totalPassed: 2, totalFailed: 1 });
+    expect(env.data?.rootsWithFailures).toBe(1);
+    expect(env.data?.roots.map((r) => r.total)).toEqual([2, 2]);
+  });
+
+  it('does not hold it against a root that runPattern picks none of its tests', async () => {
+    const empty = spawnSuccess('[]');
+    mockRun
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce(spawnSuccess(testRecordsPass()))
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce(empty);
+    const server = makeServer();
+    registerRegoTestMultiroot(server, baseConfig);
+    const run = () =>
+      callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
+        roots: [{ path: root1() }, { path: root2() }],
+        runPattern: 'test_allow',
+      });
+    const env = await run();
+    expect(env.data).toMatchObject({ allPassed: true, rootsWithErrors: 0, totalTests: 1 });
+    expect(env.data?.roots[0]!.note).toMatch(/runPattern/);
+    // None anywhere is no pass.
+    expect((await run()).error?.code).toBe('NO_TESTS_FOUND');
+  });
+
+  it('fails the call once for a pattern opa cannot read', async () => {
+    mockRun.mockResolvedValueOnce(
+      spawnFailure(1, 'error parsing regexp: missing closing ): `(`\nUsage: ...'),
+    );
+    const server = makeServer();
+    registerRegoTestMultiroot(server, baseConfig);
+    const env = await callTool(server, 'rego_test_multiroot', {
+      roots: [{ path: root1() }, { path: root2() }],
+      runPattern: '(',
+    });
+    expect(env.error).toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringContaining('runPattern'),
+    });
     expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
@@ -349,7 +393,7 @@ describe('rego_test_multiroot (explicit mode)', () => {
     expect(env.data?.roots[1]).toMatchObject({ failed: 1, total: 1 });
     expect(env.data?.roots[1]!.note).toMatch(/Coverage was not measured/);
     expect(env.data?.rootsWithFailures).toBe(1);
-    expect(mockRun).toHaveBeenCalledTimes(2);
+    for (const [, { args }] of mockRun.mock.calls) expect(args).not.toContain('--coverage');
   });
 
   it('keeps the results of a root and notes it when its coverage run fails after the results run passed', async () => {
@@ -435,234 +479,266 @@ describe('rego_test_multiroot (explicit mode)', () => {
 // ─── Scan mode ────────────────────────────────────────────────────────────────
 
 describe('rego_test_multiroot (scan mode)', () => {
-  it('discovers two leaf roots and runs opa test once per root', async () => {
-    const subA = join(fixturesDir, 'subA');
-    const subB = join(fixturesDir, 'subB');
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'orygn-scan-'));
+    // Each folder given to opa passes one test of its own.
+    mockRun.mockImplementation((_binary, { args, cwd }) =>
+      Promise.resolve(
+        spawnSuccess(
+          JSON.stringify([
+            {
+              location: { file: `${cwd ?? ''}/${args.at(-1)}/x_test.rego` },
+              package: 'data.x',
+              name: 'test_x',
+            },
+          ]),
+        ),
+      ),
+    );
+  });
+  afterEach(() => rm(dir, { recursive: true, force: true }));
 
-    setupReaddir({
-      [fixturesDir]: [makeDirent('subA', 'dir'), makeDirent('subB', 'dir')],
-      [subA]: [makeDirent('auth_test.rego', 'file')],
-      [subB]: [makeDirent('billing_test.rego', 'file')],
-    });
+  /** Write files below the scanned folder: path to content. */
+  const write = async (files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) {
+      await mkdir(dirname(join(dir, name)), { recursive: true });
+      await writeFile(join(dir, name), text);
+    }
+  };
+  const test = (pkg: string, ...refs: string[]) =>
+    [`package ${pkg}_test`, ...refs.map((r) => `import data.${r}`), 'test_a if true', ''].join(
+      '\n',
+    );
+  const policy = (pkg: string, ...refs: string[]) =>
+    [`package ${pkg}`, ...refs.map((r) => `import data.${r}`), 'allow := true', ''].join('\n');
 
-    mockRun
-      .mockResolvedValueOnce(spawnSuccess(testRecordsPass('data.auth')))
-      .mockResolvedValueOnce(spawnSuccess(testRecordsPass('data.billing')));
-
+  const scan = async (args: Record<string, unknown> = {}) => {
     const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
+    registerRegoTestMultiroot(server, { ...baseConfig, allowedPaths: [dir] });
+    return callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', { scanDir: dir, ...args });
+  };
+  const short = (path: string) => relative(dir, path).split(sep).join('/') || '.';
+  /** The roots as `path +include -ignored`. */
+  const rootsOf = (env: Awaited<ReturnType<typeof scan>>) =>
+    env.data?.roots.map((r) =>
+      [
+        short(r.path),
+        ...(r.include ?? []).map((i) => `+${short(i)}`),
+        ...(r.ignore ?? []).map((i) => `-${i}`),
+      ].join(' '),
+    );
 
-    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
-      scanDir: fixturesDir,
+  it('runs each folder that holds tests on its own', async () => {
+    await write({
+      'a/a.rego': policy('main'),
+      'a/a_test.rego': test('main', 'main'),
+      'b/b.rego': policy('main'),
+      'b/b_test.rego': test('main', 'main'),
+      'c/no-tests.rego': policy('c'),
     });
-
-    expect(env.ok).toBe(true);
-    expect(env.data?.mode).toBe('scan');
-    expect(env.data?.rootsRun).toBe(2);
-    expect(env.data?.totalPassed).toBe(2);
-    expect(mockRun).toHaveBeenCalledTimes(2);
-
-    const firstCallPaths = mockRun.mock.calls[0]![1].args;
-    const secondCallPaths = mockRun.mock.calls[1]![1].args;
-    expect(firstCallPaths).toContain(subA);
-    expect(secondCallPaths).toContain(subB);
+    const env = await scan();
+    expect(rootsOf(env)).toEqual(['a', 'b']);
+    expect(env.data).toMatchObject({ mode: 'scan', allPassed: true, rootsRun: 2, totalPassed: 2 });
+    expect(env.warnings).toBeUndefined();
+    const given = mockRun.mock.calls.map(([, call]) => resolvedArgs(call).at(-1));
+    expect(given).toEqual([join(dir, 'a'), join(dir, 'b')]);
   });
 
-  it('excludes sharedPaths from discovery and adds them to every root invocation', async () => {
-    const subA = join(fixturesDir, 'subA');
-    const shared = join(fixturesDir, 'shared');
-
-    setupReaddir({
-      [fixturesDir]: [makeDirent('subA', 'dir'), makeDirent('shared', 'dir')],
-      [subA]: [makeDirent('auth_test.rego', 'file')],
-      // shared dir is excluded from discovery -- readdir should never be called for it.
-      [shared]: [makeDirent('lib.rego', 'file')],
+  it('finds tests by the name of the rule, not of the file', async () => {
+    await write({
+      'named/checks.rego': 'package n\ntest_x if true\n',
+      'misnamed/helpers_test.rego': 'package m\nhelper := 1\n',
     });
-
-    // Override shared path to a real fixture path that passes validation.
-    const realShared = fixturePath('policies');
-
-    mockRun.mockResolvedValueOnce(spawnSuccess(testRecordsPass()));
-
-    const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
-
-    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
-      scanDir: fixturesDir,
-      sharedPaths: [realShared],
-    });
-
-    expect(env.ok).toBe(true);
-    // Only subA is a discovered root (realShared is excluded from discovery).
-    expect(env.data?.rootsRun).toBe(1);
-    // realShared is included in the opa test invocation for subA.
-    const resolvedShared = resolvedArgs(mockRun.mock.calls[0]![1]);
-    expect(resolvedShared).toContain(subA);
-    expect(resolvedShared).toContain(realShared);
+    expect(rootsOf(await scan())).toEqual(['named']);
   });
 
-  it('skips directories that resolve outside scanDir via symlink', async () => {
-    const escapedDir = join(fixturesDir, 'escaped');
-    const validRoot = join(fixturesDir, 'valid_root');
-
-    setupReaddir({
-      [fixturesDir]: [makeDirent('escaped', 'dir'), makeDirent('valid_root', 'dir')],
-      [validRoot]: [makeDirent('policy_test.rego', 'file')],
-      // `escaped` will be skipped by the symlink check before readdir is called.
+  it('runs a folder above another one with tests, leaving that one out by name', async () => {
+    await write({
+      'b/b_test.rego': test('b'),
+      'b/sub/s_test.rego': test('s'),
     });
-
-    mockRealpath.mockImplementation((p) => {
-      if (p === escapedDir) return Promise.resolve('/completely/outside');
-      return Promise.resolve(p as string);
-    });
-
-    mockRun.mockResolvedValueOnce(spawnSuccess(testRecordsPass()));
-
-    const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
-
-    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
-      scanDir: fixturesDir,
-    });
-
-    expect(env.ok).toBe(true);
-    // Only valid_root was discovered; escaped was skipped.
-    expect(env.data?.rootsRun).toBe(1);
-    expect(env.data?.roots[0]!.path).toBe(validRoot);
+    const env = await scan();
+    expect(rootsOf(env)).toEqual(['b -sub', 'b/sub']);
+    expect(env.data?.allPassed).toBe(true);
+    const { args } = mockRun.mock.calls[0]![1];
+    expect(args[args.indexOf('--ignore') + 1]).toBe('sub');
   });
 
-  it('returns INVALID_INPUT when scan finds more roots than maxRoots', async () => {
-    const subA = join(fixturesDir, 'subA');
-    const subB = join(fixturesDir, 'subB');
-    const subC = join(fixturesDir, 'subC');
-
-    setupReaddir({
-      [fixturesDir]: [
-        makeDirent('subA', 'dir'),
-        makeDirent('subB', 'dir'),
-        makeDirent('subC', 'dir'),
-      ],
-      [subA]: [makeDirent('a_test.rego', 'file')],
-      [subB]: [makeDirent('b_test.rego', 'file')],
-      [subC]: [makeDirent('c_test.rego', 'file')],
+  it('runs both together when the one above refers to the one below', async () => {
+    await write({
+      'policy/main.rego': policy('main', 'lib.util'),
+      'policy/main_test.rego': test('main', 'main'),
+      'policy/lib/util.rego': policy('lib.util'),
+      'policy/lib/util_test.rego': test('lib.util', 'lib.util'),
     });
+    expect(rootsOf(await scan())).toEqual(['policy']);
+  });
 
-    const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
-
-    const env = await callTool(server, 'rego_test_multiroot', {
-      scanDir: fixturesDir,
-      maxRoots: 2,
+  it('moves the root up to the folder that holds the policy', async () => {
+    await write({
+      'd/d.rego': policy('d'),
+      'd/tests/d_test.rego': test('d', 'd'),
+      'd/other/o_test.rego': test('o'),
+      // The rest of the same package, named by none of its rules.
+      'e/e.rego': policy('e'),
+      'e/tests/e_test.rego': 'package e\ntest_a if allow\n',
     });
+    expect(rootsOf(await scan())).toEqual(['d/other', 'd -other', 'e']);
+  });
 
-    expect(env.ok).toBe(false);
+  it('says what failing tests refer to that nothing in the tree declares', async () => {
+    await write({
+      'a/a.rego': policy('a', 'settings.limits'),
+      'a/a_test.rego': test('a', 'a'),
+      'b/b.rego': policy('b', 'settings.limits'),
+      'b/b_test.rego': test('b', 'b'),
+      'b/data.json': '{}',
+    });
+    const failing = [{ name: 'test_a', fail: true, duration: 1 }];
+    mockRun.mockResolvedValue(spawnFailure(2, '', JSON.stringify(failing)));
+    const env = await scan();
+    expect(env.data?.roots[0]!.note).toMatch(/data\.settings\.limits.*`include`/);
+    // b loads a data file, which may hold it.
+    expect(env.data?.roots[1]!.note).toBeUndefined();
+  });
+
+  it('takes in a policy that lies beside the tests, the nearest one', async () => {
+    await write({
+      'svc-a/policy/p.rego': policy('authz', 'lib.jwt'),
+      'svc-a/tests/p_test.rego': test('authz', 'authz'),
+      'svc-b/policy/p.rego': policy('authz'),
+      'svc-b/tests/p_test.rego': test('authz', 'authz'),
+      'lib/jwt.rego': policy('lib.jwt'),
+      'lib/jwt_test.rego': test('lib.jwt', 'lib.jwt'),
+    });
+    expect(rootsOf(await scan())).toEqual([
+      'lib',
+      'svc-a/tests +svc-a/policy +lib',
+      'svc-b/tests +svc-b/policy',
+    ]);
+  });
+
+  it('keeps a folder in when leaving it out by name would take another with it', async () => {
+    await write({
+      'r/r_test.rego': test('r', 'r.checks'),
+      'r/x/sub/s_test.rego': test('s'),
+      'r/sub/checks.rego': policy('r.checks'),
+    });
+    // `--ignore sub` would drop r/sub too, which the tests of r need.
+    expect(rootsOf(await scan())).toEqual(['r']);
+  });
+
+  it('quotes what a name means to a shell pattern', async () => {
+    await write({ 'b/b_test.rego': test('b'), 'b/x[1]/s_test.rego': test('s') });
+    expect(rootsOf(await scan())![0]).toBe('b -x[[]1]');
+  });
+
+  it('runs build, dist and vendor folders like any other', async () => {
+    await write(
+      Object.fromEntries(
+        ['build', 'dist', 'vendor'].map((name) => [`${name}/x_test.rego`, test(name)]),
+      ),
+    );
+    expect(rootsOf(await scan())).toEqual(['build', 'dist', 'vendor']);
+  });
+
+  it('is no pass while a folder it skips holds tests, and names the folder', async () => {
+    await write({
+      'a_test.rego': test('a'),
+      'node_modules/pkg/deep/p_test.rego': test('p'),
+      'node_modules/pkg/package.json': '{}',
+      '.git/config': '',
+      '.cache/plain.rego': policy('plain'),
+    });
+    const env = await scan();
+    expect(env.data?.notRun).toEqual([join(dir, 'node_modules')]);
+    expect(env.data).toMatchObject({ allPassed: false, totalFailed: 0 });
+    expect(env.warnings?.[0]).toMatch(/ignorePatterns/);
+    // opa is told to stay out of them as well: package.json is data to it.
+    expect(rootsOf(env)).toEqual(['. -.cache -.git -node_modules']);
+
+    const asked = await scan({ ignorePatterns: ['node_modules'] });
+    expect(asked.data?.notRun).toBeUndefined();
+    expect(asked.data?.allPassed).toBe(true);
+    const { args } = mockRun.mock.lastCall![1];
+    expect(args.filter((_, i) => args[i - 1] === '--ignore')).toContain('node_modules');
+  });
+
+  it('names a folder too deep to look into, unless a root around it runs it', async () => {
+    await write({
+      'a/b/c/deep_test.rego': test('deep'),
+      'r/r_test.rego': test('r'),
+      'r/b/c/deep_test.rego': test('deep'),
+    });
+    const env = await scan({ maxDepth: 2 });
+    expect(rootsOf(env)).toEqual(['r']);
+    expect(env.data?.notRun).toEqual([join(dir, 'a', 'b', 'c')]);
+    expect(env.data?.allPassed).toBe(false);
+  });
+
+  it('leaves out folders matching ignorePatterns', async () => {
+    await write({ 'api.generated/g_test.rego': test('g'), 'auth/a_test.rego': test('a') });
+    const env = await scan({ ignorePatterns: ['*.generated'] });
+    expect(rootsOf(env)).toEqual(['auth']);
+    expect(env.data?.allPassed).toBe(true);
+  });
+
+  it('loads sharedPaths with every root and makes none of them', async () => {
+    await write({
+      'a/a_test.rego': test('a', 'lib'),
+      'shared/lib.rego': policy('lib'),
+      'shared/lib_test.rego': test('lib', 'lib'),
+    });
+    expect(rootsOf(await scan({ sharedPaths: [join(dir, 'shared')] }))).toEqual(['a +shared']);
+  });
+
+  it('does not follow a link back into the scanned folder', async (ctx) => {
+    await write({ 'a/a_test.rego': test('a') });
+    try {
+      await symlink(join(dir, 'a'), join(dir, 'again'), 'junction');
+    } catch {
+      ctx.skip('links cannot be made here');
+    }
+    expect(rootsOf(await scan())).toEqual(['a']);
+  });
+
+  it('does not look behind a link it was told to leave out', async (ctx) => {
+    const outside = await mkdtemp(join(tmpdir(), 'orygn-outside-'));
+    try {
+      await writeFile(join(outside, 'o_test.rego'), test('o'));
+      await write({ 'a/a_test.rego': test('a') });
+      try {
+        await symlink(outside, join(dir, 'vendor'), 'junction');
+      } catch {
+        ctx.skip('links cannot be made here');
+      }
+      expect((await scan()).error?.code).toBe('PATH_NOT_ALLOWED');
+      const env = await scan({ ignorePatterns: ['vendor'] });
+      expect(rootsOf(env)).toEqual(['a']);
+      expect(env.data).toMatchObject({ allPassed: true });
+      expect(env.data?.notRun).toBeUndefined();
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('returns INVALID_INPUT when it finds more roots than maxRoots', async () => {
+    await write({ 'a/a_test.rego': test('a'), 'b/b_test.rego': test('b') });
+    const env = await scan({ maxRoots: 1 });
     expect(env.error?.code).toBe('INVALID_INPUT');
-    expect(env.error?.message).toContain('more than 2');
+    expect(env.error?.message).toContain('more than 1');
     expect(mockRun).not.toHaveBeenCalled();
   });
 
-  it('returns NO_TESTS_FOUND when scan finds no *_test.rego files', async () => {
-    setupReaddir({
-      [fixturesDir]: [makeDirent('lib', 'dir')],
-      [join(fixturesDir, 'lib')]: [makeDirent('lib.rego', 'file')],
-    });
-
-    const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
-
-    const env = await callTool(server, 'rego_test_multiroot', {
-      scanDir: fixturesDir,
-    });
-
-    expect(env.ok).toBe(false);
+  it('returns NO_TESTS_FOUND when there are none, and says where it did not look', async () => {
+    await write({ 'lib/lib.rego': policy('lib') });
+    expect((await scan()).error?.code).toBe('NO_TESTS_FOUND');
+    await write({ '.hidden/h_test.rego': test('h') });
+    const env = await scan();
     expect(env.error?.code).toBe('NO_TESTS_FOUND');
+    expect(env.error?.message).toContain(basename(join(dir, '.hidden')));
     expect(mockRun).not.toHaveBeenCalled();
-  });
-
-  it('records ancestorSkipped and emits a warning when a dir has tests alongside descendant test dirs', async () => {
-    // ancestor/ has a direct test file AND subchild/ also has test files.
-    // ancestor/ should be skipped; subchild/ is the leaf root.
-    const ancestor = join(fixturesDir, 'ancestor');
-    const subchild = join(ancestor, 'subchild');
-
-    setupReaddir({
-      [fixturesDir]: [makeDirent('ancestor', 'dir')],
-      [ancestor]: [
-        makeDirent('ancestor_test.rego', 'file'), // direct test file
-        makeDirent('subchild', 'dir'),
-      ],
-      [subchild]: [makeDirent('child_test.rego', 'file')],
-    });
-
-    mockRun.mockResolvedValueOnce(spawnSuccess(testRecordsPass()));
-
-    const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
-
-    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
-      scanDir: fixturesDir,
-    });
-
-    expect(env.ok).toBe(true);
-    // Only subchild is a root; ancestor is skipped.
-    expect(env.data?.rootsRun).toBe(1);
-    expect(env.data?.roots[0]!.path).toBe(subchild);
-    expect(env.data?.ancestorSkipped).toContain(ancestor);
-    // Warning message should mention the skipped ancestor.
-    expect(env.warnings?.some((w) => w.includes(ancestor))).toBe(true);
-  });
-
-  it('applies ignorePatterns to skip matching directory names during scan', async () => {
-    const generated = join(fixturesDir, 'api.generated');
-    const normalRoot = join(fixturesDir, 'auth');
-
-    setupReaddir({
-      [fixturesDir]: [makeDirent('api.generated', 'dir'), makeDirent('auth', 'dir')],
-      [generated]: [makeDirent('gen_test.rego', 'file')],
-      [normalRoot]: [makeDirent('auth_test.rego', 'file')],
-    });
-
-    mockRun.mockResolvedValueOnce(spawnSuccess(testRecordsPass()));
-
-    const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
-
-    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
-      scanDir: fixturesDir,
-      ignorePatterns: ['*.generated'],
-    });
-
-    expect(env.ok).toBe(true);
-    // Only auth was discovered; api.generated was ignored.
-    expect(env.data?.rootsRun).toBe(1);
-    expect(env.data?.roots[0]!.path).toBe(normalRoot);
-  });
-
-  it('never descends into ALWAYS_IGNORE directories', async () => {
-    const nodeModules = join(fixturesDir, 'node_modules');
-    const realRoot = join(fixturesDir, 'src');
-
-    setupReaddir({
-      [fixturesDir]: [makeDirent('node_modules', 'dir'), makeDirent('src', 'dir')],
-      [nodeModules]: [makeDirent('pkg_test.rego', 'file')],
-      [realRoot]: [makeDirent('src_test.rego', 'file')],
-    });
-
-    mockRun.mockResolvedValueOnce(spawnSuccess(testRecordsPass()));
-
-    const server = makeServer();
-    registerRegoTestMultiroot(server, baseConfig);
-
-    const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
-      scanDir: fixturesDir,
-    });
-
-    expect(env.ok).toBe(true);
-    expect(env.data?.rootsRun).toBe(1);
-    expect(env.data?.roots[0]!.path).toBe(realRoot);
-    // node_modules should never have been read.
-    const readdirPaths = mockReaddir.mock.calls.map((c) => c[0] as string);
-    expect(readdirPaths).not.toContain(nodeModules);
   });
 });
 
@@ -749,37 +825,36 @@ describe('rego_test_multiroot summary', () => {
 describe('rego_test_multiroot traces', () => {
   const trace = (n: number) =>
     Array.from({ length: n }, (_, i) => ({
-      op: 'Eval',
-      query_id: i,
-      node: { text: 'x'.repeat(40) },
+      Op: 'Fail',
+      Node: { index: 0, terms: { type: 'var', value: 'x'.repeat(40) } },
+      Location: { file: '/w/p_test.rego', row: i, col: 1 },
+      QueryID: 1,
+      ParentID: 0,
     }));
 
-  it('drops the traces of passing tests and keeps those of failing ones', async () => {
-    mockRun.mockResolvedValueOnce(
-      spawnFailure(
-        2,
-        '',
-        JSON.stringify([
-          { name: 'test_ok', duration: 1, trace: trace(3) },
-          { name: 'test_bad', fail: true, duration: 1, trace: trace(3) },
-        ]),
-      ),
-    );
+  it('traces the failing tests of a root', async () => {
+    const records = (n: number) =>
+      JSON.stringify([
+        { name: 'test_ok', duration: 1 },
+        { name: 'test_bad', fail: true, duration: 1, ...(n > 0 ? { trace: trace(n) } : {}) },
+      ]);
+    mockRun
+      .mockResolvedValueOnce(spawnFailure(2, '', records(0)))
+      .mockResolvedValueOnce(spawnFailure(2, '', records(3)));
     const server = makeServer();
     registerRegoTestMultiroot(server, baseConfig);
     const env = await callTool<MultiRootTestOutput>(server, 'rego_test_multiroot', {
       roots: [{ path: root1() }],
-      verbose: true,
     });
-    const [ok, bad] = env.data!.roots[0]!.results;
+    const [bad, ok] = env.data!.roots[0]!.results;
     expect(ok!.trace).toBeUndefined();
     expect(bad!.trace).toHaveLength(3);
     expect(env.data?.tracesOmitted).toBeUndefined();
   });
 
   it('over the response cap gives up traces, not the results', async () => {
-    // Each failing trace is about 4 KB; the cap holds the records and one.
-    mockRun.mockResolvedValueOnce(
+    // Each failing trace is about 4 KB; the cap holds the records and one or two.
+    mockRun.mockResolvedValue(
       spawnFailure(
         2,
         '',

@@ -29,12 +29,17 @@
  * only the non-module ones are respelled.
  *
  * OPA 1.20 stopped splitting a drive-rooted or UNC path on its colon, so a
- * current binary loads the absolute spelling correctly. The rewrite stays for
- * an older binary reached through `OPA_BINARY` or `PATH`, and is harmless on
- * a newer one: the relative spelling loads the same document either way.
+ * current binary loads the absolute spelling correctly and `OpaCli` leaves it
+ * alone; its output then names files absolutely, and load paths may be on
+ * several drives. The rewrite stays for an older binary reached through
+ * `OPA_BINARY` or `PATH`, for one whose version is not known, and for
+ * `opa exec --bundle`, which still drops the drive in 1.23.
  */
 import { existsSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, parse, relative, sep } from 'node:path';
+
+/** The first OPA whose loader takes an absolute Windows path as it is. */
+export const DRIVE_PATHS_SINCE = '1.20.0';
 
 /** A path OPA would split: a drive letter followed by a separator. */
 const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
@@ -48,10 +53,17 @@ const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
  * absolute `d.json` lands at `data.C`. Modules are therefore not respelled,
  * which also keeps the rewrite away from the temp file this server writes for
  * inline source, whose absolute path is matched afterwards to redact it from
- * output. They still count toward the working directory: see `rewriteLoadPaths`.
+ * output, unless they lie in a directory that is. They still count toward the
+ * working directory: see `rewriteLoadPaths`.
  */
 function needsRewrite(path: string): boolean {
   return extname(path).toLowerCase() !== '.rego';
+}
+
+/** Whether `path` lies below the folder `dir`; both absolute. */
+export function isUnder(path: string, dir: string): boolean {
+  const rel = relative(dir, path);
+  return rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
 }
 
 export interface RewrittenArgs {
@@ -127,7 +139,10 @@ export function rewriteLoadPaths(
 
   if (options.respell === false) return { args, cwd };
 
-  const targets = anchors.filter(needsRewrite);
+  // A module listed beside the folder holding it must be spelled as the
+  // folder's own walk spells it, or OPA loads the file twice.
+  const respelled = anchors.filter(needsRewrite);
+  const targets = anchors.filter((p) => needsRewrite(p) || respelled.some((d) => isUnder(p, d)));
 
   const rewritten = args.map((a) => {
     if (!targets.includes(a)) return a;

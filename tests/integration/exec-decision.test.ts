@@ -105,7 +105,7 @@ describe('opa_exec decision path', () => {
     expect(env.ok, JSON.stringify(env.error)).toBe(true);
     expect(env.data?.errorCount).toBe(2);
     expect(env.data?.results.every((r) => r.error?.code === 'opa_undefined_error')).toBe(true);
-    expect(env.data?.hint).toContain('authz/nosuchrule');
+    expect(env.data?.hint).toContain('Nothing is defined at data.authz.nosuchrule');
   }, 60_000);
 
   it('rejects a reference with nothing left to name', async () => {

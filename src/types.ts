@@ -10,7 +10,7 @@
  * minimum-version check exists), DEPENDENCY_CONFLICT, VERIFY_INCONCLUSIVE
  * (rego_verify reports an inconclusive result as a verdict, not an error) and
  * Z3_INIT_ERROR. They are kept so the union stays stable for consumers, and
- * are no longer listed in the README as codes a caller can expect.
+ * are not listed in docs/configuration.md as codes a caller can expect.
  */
 export const TOOL_ERROR_CODES = [
   'INVALID_INPUT',
@@ -64,4 +64,6 @@ export interface ToolEnvelope<T = unknown> {
   error?: ToolError;
   warnings?: string[];
   truncated?: boolean;
+  /** Where relative paths led, when more than one folder is allowed. */
+  resolvedPaths?: Record<string, string>;
 }

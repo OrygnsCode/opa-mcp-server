@@ -23,41 +23,32 @@ import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib
 import { opaWarnings, rerootedAt } from './_warnings.js';
 
 const OpaBundleVerifyInput = {
-  bundle: z
-    .string()
-    .min(1)
-    .describe(
-      'Path to the signed bundle directory or `.tar.gz` archive. Must be inside an allowed root.',
-    ),
+  bundle: z.string().min(1).describe('Signed bundle folder or archive. Inside an allowed root.'),
   verificationKey: z
     .string()
     .min(1)
     .describe(
-      'Path to the PEM file containing the RSA or ECDSA public key, or for HMAC algorithms a file holding the secret. Must be inside an allowed root.',
+      'PEM public key (RSA or ECDSA), or a file holding the HMAC secret. Inside an allowed root.',
     ),
   verificationKeyId: z
     .string()
     .optional()
     .describe(
-      'Name the key is registered under for OPA (`--verification-key-id`, default `default`). With a single key OPA verifies against it regardless of the signature keyid claim, so this rarely needs setting.',
+      "Name to register the key under. Rarely needed: with one key OPA does not compare it with the signature's keyid.",
     ),
   signingAlg: z
     .string()
     .optional()
-    .describe(
-      'Signing algorithm used when the bundle was signed (e.g. `RS256`, `PS256`, `ES256`, `HS256`). Defaults to `RS256`.',
-    ),
+    .describe('Algorithm the bundle was signed with, e.g. ES256. Default RS256.'),
   scope: z
     .string()
     .optional()
-    .describe(
-      'Expected `scope` claim in the signature. Pass exactly the value the bundle was signed with, and nothing if it was signed without one; the failure reason is scope_mismatch otherwise.',
-    ),
+    .describe('The `scope` claim it was signed with, exactly; leave out if it had none.'),
   v0Compatible: z
     .boolean()
     .optional()
     .describe(
-      'Load the bundle as Rego v0 (`--v0-compatible`). A policy written before Rego v1 otherwise fails to load, after the signature and digests have already been checked.',
+      'Load the bundle as Rego v0; pre-1.0 policies otherwise fail after the signature was checked.',
     ),
 };
 
@@ -74,15 +65,7 @@ export function registerOpaBundleVerify(server: McpServer, config: Config): void
     {
       title: 'Verify OPA bundle signature',
       description:
-        'Verify the signature of a signed bundle directory or `.tar.gz` archive with the public key. ' +
-        'OPA has no standalone verify command, so this runs `opa build --verification-key` into a private temp file that is discarded. ' +
-        'A directory is verified by name from its parent, matching how `opa_bundle_sign` signs it. ' +
-        'OPA reads the key, checks the JWT in `.signatures.json`, compares the scope claim, then checks every file: Rego files by digest before parsing, data files and `.manifest` by parsed value, so an unparseable data file fails before its digest is compared. ' +
-        'Failures return `INVALID_BUNDLE` with `details.reason` set to one of signature_invalid, scope_mismatch, file_modified, file_added, file_missing, file_unparseable, unsigned, signatures_malformed, delta_bundle, not_a_bundle, bundle_load_error, or unknown when the message is not recognised; the raw output is in `details`. ' +
-        'A delta bundle (one with a `patch.json`) is never reported as verified: it cannot be signed, and OPA before 1.21.3 loaded one without checking anything. ' +
-        'A key or algorithm OPA cannot use returns `INVALID_INPUT`. ' +
-        'Pass `scope` exactly as the bundle was signed with. With a single key OPA does not check `verificationKeyId` against the signature keyid claim. ' +
-        '`verified: true` is returned only when OPA loaded the bundle with its signature intact.',
+        'Check the signature of a signed bundle folder or `.tar.gz` with the public key. `verified: true` only when OPA loaded the bundle with its signature intact. A failure is INVALID_BUNDLE with `details.reason`: signature_invalid, scope_mismatch, file_modified, file_added, file_missing, file_unparseable, unsigned, signatures_malformed, delta_bundle (cannot be signed, so never verified), not_a_bundle, bundle_load_error or unknown. A key or algorithm OPA cannot use is INVALID_INPUT.',
       inputSchema: z.strictObject(OpaBundleVerifyInput),
       annotations: {
         readOnlyHint: true,

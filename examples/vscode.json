@@ -3,10 +3,7 @@
     "opa": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@orygn/opa-mcp"],
-      "env": {
-        "OPA_MCP_ALLOWED_PATHS": "/path/to/your/policies"
-      }
+      "args": ["-y", "@orygn/opa-mcp"]
     }
   }
 }

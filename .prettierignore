@@ -8,7 +8,7 @@ package-lock.json
 .vitest
 CHANGELOG.md
 
-# Fixtures are fixed test data — formatting changes break tests
+# Fixtures are fixed test data - formatting changes break tests
 tests/fixtures/
 *.rego
 SECURITY_AUDIT.md

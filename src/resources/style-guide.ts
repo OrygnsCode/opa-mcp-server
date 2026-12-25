@@ -13,7 +13,7 @@ OPA 1.0 (released 2024-12-20) made v1 the default: \`if\` before every
 rule body, \`contains\` for multi-value rules, and the \`in\`, \`every\`
 and \`some ... in\` keywords without an import. \`import rego.v1\` is
 accepted and changes nothing on OPA 1.x; it is only needed to write v1
-syntax for OPA 0.59 to 0.69.
+syntax for OPA 0.59 to 0.70.
 
 Two places are not v1 by default. Policies written for OPA before 1.0 are
 v0: convert them with \`opa fmt --v0-v1\` (or \`rego_migrate_v1\`). And
@@ -33,7 +33,21 @@ v1 under \`code[].source\` with \`version: "v1"\` instead.
 - Negate a rule, or a function of an already-bound value
   (\`not trusted(c)\`), never an expression on a raw input field:
   \`not startswith(input.x, "y")\` is true when \`input.x\` is a number
-  or null, so the rule matches input it never checked.
+  or null, so the rule matches input it never checked, and undefined when
+  \`input.x\` is missing, so the rule does not match at all.
+- \`null == null\` and \`"" == ""\` hold. Before comparing two identifiers,
+  check that one of them is a string with something in it.
+- A message built with \`sprintf\` from a missing value is undefined, and
+  the whole rule with it. Give such values a default.
+
+## Rego v2
+
+\`import rego.v2\` (OPA 1.22 and later) adds the \`and\` and \`or\`
+keywords and changes \`not\`. When a value inside the negated expression is
+missing, as in \`not f(input.x)\` or \`not input.n > 5\`, the \`not\` holds,
+where in v1 it is undefined, so the rule can start to match. Negating a rule
+or a plain field, or comparing with \`==\`, gives the same answer in both.
+\`rego_migrate_v2\` shows which decisions of a policy the import changes.
 
 ## Package layout mirrors directory layout
 
@@ -79,7 +93,7 @@ returns a value even when no rule matches.
 default allow := false
 
 allow if {
-    input.user.role == "admin"
+	input.user.role == "admin"
 }
 \`\`\`
 
@@ -87,8 +101,8 @@ The same applies to set-valued reasons:
 
 \`\`\`rego
 deny contains reason if {
-    not allow
-    reason := "not authorized"
+	not allow
+	reason := "not authorized"
 }
 \`\`\`
 
@@ -105,14 +119,16 @@ When you need to assert that a property holds for every element, use
 
 \`\`\`rego
 allow if {
-    every claim in input.token.claims {
-        claim.verified == true
-    }
+	count(input.token.claims) > 0
+	every claim in input.token.claims {
+		claim.verified == true
+	}
 }
 \`\`\`
 
-\`every\` is clearer than the older \`not <comprehension>\` idiom and
-short-circuits on the first failure.
+\`every\` holds for an empty collection, so ask for at least one element
+where none should not pass. It reads better than the older idiom, a helper
+rule that finds an element failing the test and \`not\` in front of it.
 
 ## Annotations
 
@@ -127,8 +143,8 @@ Public rules deserve a metadata block so consumers know what they do.
 #   resource. Anonymous requests always deny.
 # entrypoint: true
 allow if {
-    some role in input.principal.roles
-    permission_grants[role][input.action]
+	some role in input.principal.roles
+	permission_grants[role][input.action]
 }
 \`\`\`
 
@@ -144,7 +160,7 @@ For policies that are sensitive to input shape, attach a JSON Schema:
 # schemas:
 #   - input: schema.input
 allow if {
-    input.user.id != ""
+	input.user.id != ""
 }
 \`\`\`
 
@@ -171,21 +187,21 @@ common shape:
 \`\`\`rego
 package authz_test
 
-import rego.v1
 import data.authz
+import rego.v1
 
 test_admin_can_delete if {
-    authz.allow with input as {
-        "user": {"role": "admin"},
-        "action": "delete",
-    }
+	authz.allow with input as {
+		"user": {"role": "admin"},
+		"action": "delete",
+	}
 }
 
 test_viewer_cannot_delete if {
-    not authz.allow with input as {
-        "user": {"role": "viewer"},
-        "action": "delete",
-    }
+	not authz.allow with input as {
+		"user": {"role": "viewer"},
+		"action": "delete",
+	}
 }
 \`\`\`
 

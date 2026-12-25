@@ -31,7 +31,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-import { replaceFolder, ReplaceError } from '../../../src/tools/conftest/_pull-stage.js';
+import { replaceFolder, ReplaceError, scanTree } from '../../../src/tools/conftest/_pull-stage.js';
 
 let work: string;
 let from: string;
@@ -52,6 +52,25 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(work, { recursive: true, force: true });
+});
+
+describe('scanTree', () => {
+  // `git status` in such a folder runs what core.fsmonitor in its config names.
+  it('counts a git folder of any name as one to leave out', async () => {
+    const git = async (folder: string) => {
+      await mkdir(join(folder, 'objects'), { recursive: true });
+      await mkdir(join(folder, 'refs'));
+      await writeFile(join(folder, 'HEAD'), 'ref: refs/heads/main\n');
+      await writeFile(join(folder, 'config'), '[core]\n\tfsmonitor = ./run\n');
+    };
+    await git(join(from, 'lib', 'r.git'));
+    expect(await scanTree(from)).toMatchObject({ files: 1, protectedParts: ['lib/r.git'] });
+    expect(await scanTree(join(from, 'lib', 'r.git'))).toMatchObject({ protectedParts: ['.'] });
+    // A policy folder may well have a file or folder of one of those names.
+    await mkdir(join(from, 'refs'));
+    await writeFile(join(from, 'refs', 'a.rego'), 'package refs\n');
+    expect(await scanTree(from)).toMatchObject({ files: 2, protectedParts: ['lib/r.git'] });
+  });
 });
 
 describe('replaceFolder', () => {

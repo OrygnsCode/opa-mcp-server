@@ -5,8 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   classifyVerificationFailure,
-  isKeyOrAlgorithmError,
   readSignaturesSummary,
+  signingKeyHint,
 } from '../../../src/lib/bundle-signatures.js';
 
 const b64url = (s: string) =>
@@ -108,11 +108,29 @@ describe('readSignaturesSummary', () => {
   });
 });
 
-describe('isKeyOrAlgorithmError', () => {
-  it('recognises the two messages opa prints for a bad key or algorithm', () => {
-    expect(isKeyOrAlgorithmError('error: failed to parse PEM block containing the key')).toBe(true);
-    expect(isKeyOrAlgorithmError('error: unknown signature algorithm: FOO256')).toBe(true);
-    expect(isKeyOrAlgorithmError('error: load error: bundle x: digest mismatch')).toBe(false);
+describe('signingKeyHint', () => {
+  it.each([
+    ['error: failed to parse PEM block containing the key', /HS256/],
+    ['error: unknown signature algorithm: FOO256', /RS256, RS384/],
+    ['error: unsupported key type: PUBLIC KEY', /private key/],
+    [
+      'error: jwt.signFast: failed to sign payload with RS256: jwsbb.Sign: invalid key type *jwk.ecdsaPrivateKey. *rsa.PrivateKey is required',
+      /signingAlg says otherwise.*ES256/,
+    ],
+    [
+      'error: error parsing private key (x509: failed to parse private key (use ParseECPrivateKey instead for this key format))',
+      /ES256/,
+    ],
+    [
+      'error: failed to sign Payload: invalid key type *rsa.PrivateKey. *ecdsa.PrivateKey is required',
+      /RS256 or PS256/,
+    ],
+  ])('%s', (output, hint) => {
+    expect(signingKeyHint(output)).toMatch(hint);
+  });
+
+  it('is undefined for any other failure', () => {
+    expect(signingKeyHint('error: load error: bundle x: digest mismatch')).toBeUndefined();
   });
 });
 

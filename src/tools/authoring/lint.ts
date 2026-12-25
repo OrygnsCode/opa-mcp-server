@@ -4,14 +4,19 @@
  * The only authoring tool that requires Regal. Returns
  * `REGAL_NOT_FOUND` with an install hint if the binary is missing.
  */
+import { readFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+
 import { z } from 'zod';
 
 import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { RegalCli } from '../../lib/regal-cli.js';
-import { regalParseError, regalParseFailure } from '../../lib/regal-errors.js';
+import { absoluteFile, PROJECT_IGNORE_UNREAD, regalFailure } from '../../lib/regal-errors.js';
 import { err, ok } from '../../lib/errors.js';
+import { expandRegoPaths } from '../../lib/rego-files.js';
+import { isDirectory } from '../../lib/security.js';
 import {
   INLINE_TEMP_PATH_PATTERN,
   mapSubprocessFailure,
@@ -27,25 +32,26 @@ const RegoLintInput = {
   paths: z
     .array(z.string())
     .optional()
-    .describe(
-      'Filesystem paths to lint. Each path must be inside an allowed root (OPA_MCP_ALLOWED_PATHS).',
-    ),
+    .describe('Policy files or folders to lint, inside an allowed root (OPA_MCP_ALLOWED_PATHS).'),
   configFile: z
     .string()
     .optional()
-    .describe('Path to a Regal config file (defaults to .regal/config.yaml lookup).'),
-  disable: z.array(z.string()).optional().describe('Disable specific named rules.'),
-  enable: z.array(z.string()).optional().describe('Enable specific named rules.'),
+    .describe('Regal config file. Default: the one of the project `paths` are in.'),
+  disable: z.array(z.string()).optional().describe('Rules to turn off.'),
+  enable: z.array(z.string()).optional().describe('Rules to turn on.'),
   disableCategory: z
     .array(z.string())
     .optional()
-    .describe('Disable entire rule categories (e.g. style, idiomatic, bugs).'),
-  enableCategory: z.array(z.string()).optional().describe('Enable entire rule categories.'),
+    .describe('Categories to turn off, such as style or idiomatic.'),
+  enableCategory: z.array(z.string()).optional().describe('Categories to turn on.'),
   failLevel: z
     .enum(['error', 'warning'])
     .optional()
     .describe('Severity at which Regal returns a non-zero exit. Default: `error`.'),
-  ignoreFiles: z.array(z.string()).optional().describe('Glob patterns to skip.'),
+  ignoreFiles: z
+    .array(z.string())
+    .optional()
+    .describe("Glob patterns to skip, besides the project's own."),
 };
 
 interface LintViolation {
@@ -57,27 +63,67 @@ interface LintViolation {
   related_resources?: unknown;
 }
 
+interface RegalNotice {
+  severity?: string;
+}
+
+interface RegalLintJson {
+  violations?: LintViolation[];
+  notices?: RegalNotice[];
+  summary?: { files_scanned?: number };
+}
+
 export interface RegoLintOutput {
   violations: LintViolation[];
-  notices?: unknown[];
+  /** Rules Regal could not run, and why. Absent when there are none. */
+  regalNotices?: RegalNotice[];
+  /** The same list, under the name it had before `regalNotices`. */
+  notices?: RegalNotice[];
   summary?: unknown;
 }
 
 /**
- * Replace the leaking temp-file path in violation locations with
- * `<inline>` when the call used inline source, so users see "this came
- * from your inline source" instead of `/tmp/...orygn-opa-mcp-<uuid>.rego`.
- * Returns a new array; the input is not mutated.
+ * Give each location the file the caller knows it by: `<inline>` for inline
+ * source, which Regal saw as a temp file, and otherwise the absolute path.
  */
-function rewriteInlineLocations(violations: LintViolation[]): LintViolation[] {
+function nameFiles(violations: LintViolation[], base: string | undefined): LintViolation[] {
   return violations.map((violation) => {
     const loc = violation.location;
     if (!loc || typeof loc !== 'object') return violation;
-    const locObj = loc as Record<string, unknown>;
-    const file = locObj['file'];
-    if (typeof file !== 'string' || !INLINE_TEMP_PATH_PATTERN.test(file)) return violation;
-    return { ...violation, location: { ...locObj, file: sanitizeInlinePath(file) } };
+    const file = (loc as Record<string, unknown>)['file'];
+    if (typeof file !== 'string') return violation;
+    const known = INLINE_TEMP_PATH_PATTERN.test(file)
+      ? sanitizeInlinePath(file)
+      : absoluteFile(file, base);
+    return { ...violation, location: { ...loc, file: known } };
   });
+}
+
+/**
+ * The custom rules that belong to a `.regal/config.yaml`. Regal loads them for
+ * files in the project; inline source is in none, and got the configuration
+ * without them.
+ */
+function rulesBeside(configFile: string | undefined, config: Config): string | undefined {
+  if (configFile === undefined || basename(dirname(configFile)) !== '.regal') return undefined;
+  const rules = join(dirname(configFile), 'rules');
+  if (!isDirectory(rules)) return undefined;
+  const v = validatePaths([rules], config, { mustExist: true });
+  return v.ok ? v.resolved[0] : undefined;
+}
+
+/** What a run that saw too little of the project did not check. */
+async function lintedTooLittle(
+  scanned: number | undefined,
+  paths: string[] | undefined,
+): Promise<string | undefined> {
+  if (scanned === 0) return 'No file was linted: every one is ignored.';
+  const only = paths?.length === 1 && scanned === 1 ? paths[0]! : undefined;
+  if (only === undefined || isDirectory(only)) return undefined;
+  const text = await readFile(only, 'utf8').catch(() => '');
+  return /\bdata\.\w/.test(text)
+    ? 'Only one file was linted, so references to other modules were not checked. Lint the folder for that.'
+    : undefined;
 }
 
 export function registerRegoLint(server: McpServer, config: Config): void {
@@ -88,7 +134,7 @@ export function registerRegoLint(server: McpServer, config: Config): void {
     {
       title: 'Lint Rego',
       description:
-        'Lint Rego source with the Regal linter. Returns categorized violations (style, bugs, idiomatic, performance) with file/line locations. Requires `regal` on PATH or `REGAL_BINARY` set; returns REGAL_NOT_FOUND otherwise. When called with inline `source`, location-bound rules whose verdict depends on the on-disk path (`directory-package-mismatch`) are auto-disabled to avoid temp-file false positives, and `location.file` is reported as `<inline>` instead of the randomized temp path. Re-enable those rules via `enable` if your workflow actually needs them.',
+        'Lint Rego with Regal: likely bugs, style, idioms, imports, performance. Returns `violations` with rule, file, line and a link to the rule; rego_suggest_fix explains them and rego_fix corrects some. Files are linted with the configuration of their project (`.regal/`). Inline `source` gets the default rules, unless `configFile` names a configuration, and no rule about where the file is. Whether it compiles: rego_check. Requires regal.',
       inputSchema: z.strictObject(RegoLintInput),
       annotations: {
         readOnlyHint: false,
@@ -128,6 +174,7 @@ export function registerRegoLint(server: McpServer, config: Config): void {
             source,
             paths: resolvedPaths,
             configFile: resolvedConfigFile,
+            rulesDir: source ? rulesBeside(resolvedConfigFile, config) : undefined,
             disable: input.disable,
             enable: input.enable,
             disableCategory: input.disableCategory,
@@ -141,10 +188,10 @@ export function registerRegoLint(server: McpServer, config: Config): void {
         const subprocessFailure = mapSubprocessFailure(result, 'regal');
         if (subprocessFailure) return subprocessFailure;
 
-        const parsed = tryParseJson<RegoLintOutput>(result.stdout);
+        const parsed = tryParseJson<RegalLintJson>(result.stdout);
         if (!parsed) {
-          const parseFailure = regalParseFailure(result.stderr);
-          if (parseFailure) return regalParseError(parseFailure);
+          const failure = regalFailure(result);
+          if (failure) return failure;
           return err('UNKNOWN_ERROR', 'regal lint produced no parseable JSON output.', {
             details: sanitizeInlinePathsDeep({
               stderr: result.stderr.trim(),
@@ -153,15 +200,27 @@ export function registerRegoLint(server: McpServer, config: Config): void {
           });
         }
 
-        const rawViolations = parsed.violations ?? [];
-        const violations =
-          source !== undefined ? rewriteInlineLocations(rawViolations) : rawViolations;
+        if (parsed.summary?.files_scanned === 0 && resolvedPaths !== undefined) {
+          if ((await expandRegoPaths(resolvedPaths)).length === 0) {
+            return err('INVALID_INPUT', 'Nothing was linted: `paths` holds no .rego file.');
+          }
+        }
 
-        return ok<RegoLintOutput>({
-          violations,
-          notices: parsed.notices,
-          summary: parsed.summary,
-        });
+        // Regal lists every rule that does not apply to Rego v1 on each run,
+        // with severity "none".
+        const notices = (parsed.notices ?? []).filter((n) => n.severity !== 'none');
+        const warnings = [
+          ...(result.projectIgnoreUnread ? [PROJECT_IGNORE_UNREAD] : []),
+          (await lintedTooLittle(parsed.summary?.files_scanned, resolvedPaths)) ?? [],
+        ].flat();
+        return ok<RegoLintOutput>(
+          {
+            violations: nameFiles(parsed.violations ?? [], result.base),
+            ...(notices.length > 0 ? { regalNotices: notices, notices } : {}),
+            summary: parsed.summary,
+          },
+          warnings,
+        );
       });
     },
   );

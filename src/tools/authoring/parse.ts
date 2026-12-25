@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
+import { diagnosticsOf } from '../../lib/capabilities.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
 import {
@@ -18,10 +19,10 @@ import {
   tryParseJson,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
-import { v0CompatibleField } from '../_rego-version.js';
+import { preV1Hint, v0CompatibleField } from '../_rego-version.js';
 
 const RegoParseAstInput = {
-  source: z.string().min(1).describe('Rego source code to parse.'),
+  source: z.string().min(1).describe('Rego source.'),
   v0Compatible: v0CompatibleField,
 };
 
@@ -37,7 +38,7 @@ export function registerRegoParseAst(server: McpServer, config: Config): void {
     {
       title: 'Parse Rego to AST',
       description:
-        'Parse Rego source to a JSON AST using `opa parse`. Returns the AST as a tree of nodes (package, imports, rules, expressions, terms). Use this when you need to introspect policy structure programmatically.',
+        'Parse Rego text to its JSON AST with `opa parse`: package, imports, rules, expressions, terms. For reading the structure of a policy with a program; rego_describe_policy summarizes it.',
       inputSchema: z.strictObject(RegoParseAstInput),
       annotations: {
         readOnlyHint: true,
@@ -54,19 +55,26 @@ export function registerRegoParseAst(server: McpServer, config: Config): void {
         if (subprocessFailure) return subprocessFailure;
 
         if (result.exitCode !== 0) {
-          const parsed = tryParseJson<{ errors?: unknown[] }>(result.stdout);
-          return err('INVALID_REGO', 'opa parse rejected the source.', {
-            details: sanitizeInlinePathsDeep(parsed ?? { stderr: result.stderr.trim() }),
-          });
+          const errors = diagnosticsOf(result);
+          const first = errors?.[0];
+          return err(
+            'INVALID_REGO',
+            `opa could not parse the source${first?.location?.row ? ` at line ${first.location.row}` : ''}${first?.message ? `: ${first.message}` : ''}.`,
+            {
+              ...preV1Hint(v0Compatible, result.stderr),
+              details: errors ? { errors } : { stderr: result.stderr.trim() },
+            },
+          );
         }
 
         const ast = tryParseJson(result.stdout);
         if (ast === undefined) {
           return err('UNKNOWN_ERROR', 'opa parse produced no parseable JSON on stdout.', {
-            details: sanitizeInlinePathsDeep({ stdout: result.stdout.trim() }),
+            details: { stdout: result.stdout.trim() },
           });
         }
-        return ok<RegoParseAstOutput>({ ast });
+        // Comments carry the name of the file they are in, here a temp file.
+        return ok<RegoParseAstOutput>({ ast: sanitizeInlinePathsDeep(ast) });
       });
     },
   );

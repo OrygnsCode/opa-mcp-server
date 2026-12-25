@@ -10,6 +10,8 @@
  * Reporting that as "regal produced no parseable JSON" (UNKNOWN_ERROR) hid a
  * plain syntax error behind what read as a broken tool.
  */
+import { resolve } from 'node:path';
+
 import { err } from './errors.js';
 import { sanitizeInlinePath } from './tool-helpers.js';
 import type { ToolEnvelope } from '../types.js';
@@ -63,4 +65,35 @@ export function regalParseError(f: RegalParseFailure): ToolEnvelope<never> {
       details: { file, row: f.row, code: f.code, message: f.message, modulesFailed: f.modules },
     },
   );
+}
+
+/** A file name Regal printed, made absolute when the run used relative ones. */
+export function absoluteFile(file: string, base: string | undefined): string {
+  return base === undefined || file === '' ? file : resolve(base, file);
+}
+
+/** For a run whose `ignoreFiles` stood in for the project's own list. */
+export const PROJECT_IGNORE_UNREAD =
+  "The project's own Regal ignore list could not be read, so only `ignoreFiles` applied.";
+
+/**
+ * The envelope for a failure that is about what Regal was given: a module it
+ * could not parse, or a rule or category it does not have. Undefined for any
+ * other.
+ */
+export function regalFailure(result: {
+  stderr: string;
+  base?: string;
+}): ToolEnvelope<never> | undefined {
+  const parse = regalParseFailure(result.stderr);
+  if (parse) return regalParseError({ ...parse, file: absoluteFile(parse.file, result.base) });
+  const unknown = [
+    ...result.stderr.matchAll(/unknown (rule|categor)(?:s|y|ies)?: \[?([^\n"\]]+)/g),
+  ];
+  if (unknown.length === 0) return undefined;
+  const what = unknown[0]![1] === 'rule' ? 'rule' : 'category';
+  const names = unknown.map((m) => m[2]!.trim()).join(', ');
+  return err('INVALID_INPUT', `Regal has no such ${what}: ${names}.`, {
+    hint: 'The rules by category: https://www.openpolicyagent.org/projects/regal/rules. The name may also come from the project configuration.',
+  });
 }

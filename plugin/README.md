@@ -38,13 +38,12 @@ policy text instead, which works anywhere.
 
 - Node.js 22 or later on your `PATH`. The plugin starts the pinned
   `@orygn/opa-mcp` release with `npx`. The first start downloads it, about
-  40 MB with OPA; later starts use npm's cache. If Claude Code reports the
+  60 MB with OPA and Regal; later starts use npm's cache. If Claude Code reports the
   server failed on that first start, reconnect it from `/mcp`.
-- OPA comes with that package for Windows x64, macOS and Linux (x64 and
-  arm64). An `opa` already on your `PATH` is used first.
-- Optional: [Regal](https://www.openpolicyagent.org/projects/regal) for
-  `rego_lint`, `rego_security_audit` and `rego_fix`, and
-  [Conftest](https://www.conftest.dev/) for the `conftest_*` tools.
+- OPA and Regal come with that package for Windows x64, macOS and Linux (x64
+  and arm64), except Regal on Intel Macs, for which it publishes no build. An
+  `opa` or `regal` already on your `PATH` is used first.
+- Optional: [Conftest](https://www.conftest.dev/) for the `conftest_*` tools.
 
 ## Settings
 
@@ -66,13 +65,14 @@ the environment Claude starts in, or for Claude Code from the `env` block of
   running OPA server.
 - `OPA_MCP_ALLOWED_PATHS`: folders the file tools may use, when the app does
   not share its own.
-- `REGAL_BINARY` and `CONFTEST_BINARY`: full paths, if those are not on
-  `PATH`.
+- `CONFTEST_BINARY`: its full path, if Conftest is not on `PATH`.
+- `OPA_BINARY` and `REGAL_BINARY`: full paths, to use other copies than the
+  ones on `PATH` or in the package.
 - `GITHUB_TOKEN`: read only by `rego_playground_share`, which posts a policy
   as a gist when you ask it to.
 - `OPA_MCP_TELEMETRY=off` or `DO_NOT_TRACK=1`: turns usage stats off.
 
-[The main README](https://github.com/OrygnsCode/opa-mcp-server#configuration)
+[The configuration page](https://github.com/OrygnsCode/opa-mcp-server/blob/main/docs/configuration.md)
 lists the rest.
 
 ## Updates

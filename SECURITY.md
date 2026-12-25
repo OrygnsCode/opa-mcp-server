@@ -73,35 +73,93 @@ on the network.
   user's machine, the policy directory, or the OPA server.
 - Running the server as `root` against untrusted input (do not do this).
 
-## Mitigations the server applies
+## What the server does about it
 
-- File-based tools refuse to read paths outside `OPA_MCP_ALLOWED_PATHS`.
-- All subprocesses are spawned with `shell: false` and a hard timeout
-  (default 30 seconds), with `SIGTERM` then `SIGKILL` escalation.
-- Tool responses are size-capped (`OPA_MCP_MAX_RESPONSE_BYTES`); larger
-  payloads are truncated rather than streamed back unbounded.
-- Stdout is reserved for the MCP protocol; logs go to a file.
-- `OPA_TOKEN` is never echoed in tool responses or log entries.
-- Tools that evaluate Rego (`rego_eval` and its variants, `rego_test`,
-  `rego_test_multiroot`, `rego_bench`, `rego_compile_query`, `opa_exec`,
-  `rego_migrate_v1`, which runs the policy when given `inputs`, the explain,
-  diff and coverage helpers, the conftest tools, and the Regal tools, which
-  run a project's custom rules) declare `openWorldHint: true` and not
-  `readOnlyHint`, because OPA's `http.send` lets a policy reach, and write to,
-  any network address. `opa_query_decision` and `opa_compile_query` are the
-  exception: the remote OPA evaluates a policy it already holds, and their
-  hints describe the call to that server. No evaluating tool passes or accepts a capabilities
-  file, so `http.send` cannot be restricted for evaluation; `rego_check` and
-  `opa_bundle_build` accept one, which affects only checking and building.
-- Releases are published with [npm provenance](https://docs.npmjs.com/generating-provenance-statements);
-  the Docker image is built in GitHub Actions from the committed
-  `Dockerfile`, with pinned `opa` and `regal` binaries checked against
+### Files
+
+- Tools read and write only inside the allowed folders: those in
+  `OPA_MCP_ALLOWED_PATHS`, else the ones the client shares, else for Codex the
+  repository it was started in ([details](docs/install.md#which-folders-it-can-read)).
+  With none, paths are refused. If the client's list cannot be read, nothing is
+  allowed rather than the previous list.
+- The check follows links. A folder is refused when a link inside it leads out
+  of the allowed folders and the program given the folder would follow it.
+- A path on a network share is judged from its text on Windows, since looking it
+  up would connect to the host it names. Paths that Windows would open as
+  another file (a trailing dot or space, a data stream, a `\\?\` prefix) are
+  refused, and on Linux and macOS so are paths with a colon, which `opa` splits.
+- Tools that write (`rego_format_write`, `rego_fix`, `rego_migrate_v1`,
+  `rego_migrate_v2`, `opa_bundle_build`, `opa_bundle_sign`, `conftest_pull`) stay
+  out of version-control folders, git hook folders, including the one `core.hooksPath` names, and the settings of AI
+  agents and editors (`.git`, `.husky`, `.claude`, `.codex`, `.cursor`,
+  `.vscode`, `.mcp.json` and similar). Git, agents and editors run what they find
+  there. Reading them is allowed.
+- Checks look at the disk when the call is made. A link swapped in between the
+  check and the moment a program opens the path is not caught.
+
+### Policies that run
+
+- `opa`, `regal` and `conftest` are started without a shell, with a time limit
+  and a limit on their output.
+- They get a short list of environment variables rather than the server's own,
+  because Rego can read its environment with `opa.runtime().env`. No token is on
+  the list. Proxy variables are, and their URL can hold a password;
+  `OPA_MCP_BLOCK_ENV` withholds them.
+- A policy can call `http.send`, and `json.match_schema` or a `schemas:` annotation
+  can name a file for `opa` to open, as they can on the command line.
+  `OPA_MCP_ISOLATE_POLICIES=1` closes both, for `opa` and `conftest`. What cannot
+  be closed is refused then: `opa_exec`, `rego_bench`, and the Regal tools on a
+  project that has custom rules, which Regal runs with network access, or that
+  fetches its capabilities. A policy put on a running OPA with `opa_put_policy`
+  has the access that server has.
+- Because of that, tools that evaluate Rego are marked open-world and not
+  read-only, and clients that go by those hints ask before running one. With
+  `OPA_MCP_ISOLATE_POLICIES=1` they are marked read-only.
+- The tools that try a policy on inputs they make up (`rego_generate_test_skeleton`,
+  `rego_migrate_v2`, `rego_verify`, and `rego_policy_diff` without an input or with
+  `explore`) give it no network in any case.
+- `rego_check` and `rego_check_schema` fetch nothing: a schema reference to a
+  URL, or to a file outside the allowed folders, is refused wherever it is
+  written.
+
+### Conftest
+
+- Policies and configs cannot read files by name (`parse_config_file`,
+  `parse_config`, Jsonnet imports and HOCON includes that lead outside the
+  allowed folders) unless `OPA_MCP_CONFTEST_FILE_READS=1`.
+- `conftest_pull` fetches from the network only. Local sources are refused, git
+  runs with its network transports only, and what arrives is staged and checked
+  for links, settings folders and git folders before it replaces the target.
+- A `conftest.toml` in the project does not change what runs.
+
+### A running OPA
+
+- `OPA_TOKEN` is sent to `OPA_URL` and nowhere else. It is never written to a
+  result, a log or a policy's environment. Redirects are not followed.
+- The tools that write refuse the `system` document and the package of the
+  server's own authorization policy unless `allowSystemPackage` or
+  `allowSystemData` is set. A policy that is evaluated can still reach the server
+  with `http.send`.
+- Header values, and passwords and queries in URLs, are left out of the
+  configuration `opa_config` and `opa_status` show.
+
+### Releases
+
+- npm packages carry
+  [provenance](https://docs.npmjs.com/generating-provenance-statements). The
+  bundled `opa` and `regal` are the official release binaries, checked against
   their published digests.
+- The Docker image is built in GitHub Actions from the committed `Dockerfile`:
+  `opa` is the release binary, checked against its digest, and `regal` and
+  `conftest` are built from their release tags with every module checked against
+  the Go checksum database.
 
 ## Hardening recommendations for operators
 
-- Set `OPA_MCP_ALLOWED_PATHS` explicitly. Do not point it at your home
-  directory.
+- Set `OPA_MCP_ALLOWED_PATHS` to the folders that hold policies, not to your home
+  folder.
+- Set `OPA_MCP_ISOLATE_POLICIES=1` when an agent may evaluate Rego from places you
+  do not control, such as a repository it was asked to look at.
 - Run the server as a non-root user. The Docker image already does.
 - If you set `OPA_TOKEN`, store it in your client's secret storage rather
   than in plaintext config files.

@@ -2,7 +2,7 @@
  * Logger tests.
  *
  * The single most important contract: NEVER write to stdout. Stdout is
- * the MCP protocol channel — anything else there breaks the client
+ * the MCP protocol channel - anything else there breaks the client
  * connection. We assert this directly by capturing process.stdout.write.
  *
  * Other contracts:
@@ -152,7 +152,7 @@ describe('Robustness', () => {
     ctx['self'] = ctx;
     expect(() => {
       // The current implementation would throw on JSON.stringify with
-      // a circular structure — verify the logger handles this without
+      // a circular structure - verify the logger handles this without
       // crashing the server (silently drops the line is acceptable;
       // crashing is not).
       logger.info('cycle-test', ctx);

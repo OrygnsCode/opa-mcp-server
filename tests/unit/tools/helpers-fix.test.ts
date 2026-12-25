@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -18,12 +19,8 @@ vi.mock('../../../src/lib/subprocess.js', () => ({
 }));
 
 import { runBinary } from '../../../src/lib/subprocess.js';
-import {
-  parseFixOutput,
-  registerRegoFix,
-  type FixedFile,
-  type RegoFixOutput,
-} from '../../../src/tools/helpers/fix.js';
+import { parseFixOutput } from '../../../src/lib/regal-fix.js';
+import { registerRegoFix, type RegoFixOutput } from '../../../src/tools/helpers/fix.js';
 
 const mockRun = vi.mocked(runBinary);
 const okSpawn = {
@@ -207,66 +204,120 @@ describe('parseFixOutput()', () => {
 // ─── rego_fix tool tests ──────────────────────────────────────────────────────
 
 describe('rego_fix tool', () => {
-  it('returns structured output with fixCount and fixedFiles on success', async () => {
-    const stdout = [
-      '1 fix to apply:',
-      'In project root: /abs/policies',
-      'rbac.rego:',
-      '- opa-fmt',
-    ].join('\n');
-    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout });
+  let root: string;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'orygn-fix-unit-'));
+    await writeFile(join(root, 'p.rego'), 'package x\n\n#c\n');
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  const run = (args: Record<string, unknown> = {}) => {
     const server = makeServer();
-    registerRegoFix(server, baseConfig);
-    const env = await callTool<RegoFixOutput>(server, 'rego_fix', {
-      paths: [fixturePath('policies', 'valid')],
+    registerRegoFix(server, { ...baseConfig, allowedPaths: [root] });
+    return callTool<RegoFixOutput>(server, 'rego_fix', { paths: [join(root, 'p.rego')], ...args });
+  };
+  /** What regal 0.45 prints for a dry run that rewrites `from`, moving it to `to` when given. */
+  const preview = (from: string, text: string, to?: string) => {
+    const move = to === undefined ? '' : `Delete: ${join(root, from)}\n`;
+    const name = to === undefined ? from : `${from} -> ${to}`;
+    return (
+      'Dry run mode enabled, the following changes would be made:\n' +
+      `Set: ${join(root, to ?? from)} to:\n ${text} \n----------\n${move}` +
+      `1 fix to apply:\nIn project root: ${root}\n${name}:\n- opa-fmt\n`
+    );
+  };
+  const exists = (path: string) => existsSync(join(root, path));
+  const read = (path: string) => readFile(join(root, path), 'utf8');
+
+  it('never asks Regal to write, and writes the text it previewed', async () => {
+    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: preview('p.rego', 'package x\n\n# c\n') });
+    const env = await run();
+    expect(env.ok, JSON.stringify(env.error)).toBe(true);
+    expect(env.data).toEqual({
+      fixCount: 1,
+      fixedFiles: [{ path: join(root, 'p.rego'), rules: ['opa-fmt'] }],
+      dryRun: false,
     });
-    expect(env.ok).toBe(true);
-    expect(env.data?.fixCount).toBe(1);
-    expect(env.data?.fixedFiles).toHaveLength(1);
-    expect(env.data?.dryRun).toBe(false);
+    expect(await read('p.rego')).toBe('package x\n\n# c\n');
+    for (const [, opts] of mockRun.mock.calls) expect(opts.args).toContain('--dry-run');
   });
 
-  it('echoes dryRun: true in output when requested', async () => {
-    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'No fixes to apply.' });
+  it('shows the change in a dry run and writes nothing', async () => {
+    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: preview('p.rego', 'package x\n\n# c\n') });
+    const env = await run({ dryRun: true });
+    expect(env.data?.dryRun).toBe(true);
+    expect(env.data?.fixedFiles[0]?.diff).toBe('@@ -3 +3 @@\n-#c\n+# c');
+    expect(await read('p.rego')).toBe('package x\n\n#c\n');
+  });
+
+  it('keeps every file in a preview that is over the size limit, and drops diffs', async () => {
+    const text = `package x\n${'x := "a long line that changes"\n'.repeat(60)}`;
+    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: preview('p.rego', text) });
     const server = makeServer();
-    registerRegoFix(server, baseConfig);
+    registerRegoFix(server, { ...baseConfig, allowedPaths: [root], maxResponseBytes: 700 });
     const env = await callTool<RegoFixOutput>(server, 'rego_fix', {
-      paths: [fixturePath('policies', 'valid')],
+      paths: [join(root, 'p.rego')],
       dryRun: true,
     });
-    expect(env.ok).toBe(true);
-    expect(env.data?.dryRun).toBe(true);
+    expect(env.data?.fixedFiles).toEqual([{ path: join(root, 'p.rego'), rules: ['opa-fmt'] }]);
+    expect(env.data?.diffsOmitted).toBe(1);
   });
 
   it('returns fixCount 0 and empty fixedFiles when nothing to fix', async () => {
-    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'No fixes to apply.' });
-    const server = makeServer();
-    registerRegoFix(server, baseConfig);
-    const env = await callTool<RegoFixOutput>(server, 'rego_fix', {
-      paths: [fixturePath('policies', 'valid')],
-    });
-    expect(env.ok).toBe(true);
-    expect(env.data?.fixCount).toBe(0);
-    expect(env.data?.fixedFiles).toHaveLength(0);
+    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'No fixes to apply.\n' });
+    const env = await run();
+    expect(env.data).toEqual({ fixCount: 0, fixedFiles: [], dryRun: false });
   });
 
-  it('surfaces newPath on fixedFile when directory-package-mismatch is applied', async () => {
-    const stdout = [
-      '1 fix to apply:',
-      'In project root: /abs/policies',
-      'rbac.rego -> rbac/rbac.rego:',
-      '- directory-package-mismatch',
-    ].join('\n');
+  it('moves the file and reports newPath', async () => {
+    const stdout = preview('p.rego', 'package x\n', 'x/p.rego');
     mockRun.mockResolvedValueOnce({ ...okSpawn, stdout });
-    const server = makeServer();
-    registerRegoFix(server, baseConfig);
-    const env = await callTool<RegoFixOutput>(server, 'rego_fix', {
-      paths: [fixturePath('policies', 'valid')],
+    const env = await run();
+    expect(env.data?.fixedFiles[0]?.newPath).toBe(join(root, 'x', 'p.rego'));
+    expect(exists('p.rego')).toBe(false);
+    expect(await read('x/p.rego')).toBe('package x\n');
+  });
+
+  it('changes nothing when the preview cannot be read', async () => {
+    const whole = preview('p.rego', 'package x\n');
+    for (const stdout of ['', 'something else', whole.replace('p.rego:', 'other.rego:')]) {
+      mockRun.mockResolvedValueOnce({ ...okSpawn, stdout });
+      const env = await run();
+      expect(env.error?.message).toMatch(/could not be read\. No file was changed\.$/);
+    }
+    expect(await read('p.rego')).toBe('package x\n\n#c\n');
+  });
+
+  it('refuses when the file changed while Regal was reading it', async () => {
+    mockRun.mockImplementationOnce(async () => {
+      await writeFile(join(root, 'p.rego'), 'package x\n\nedited := true\n');
+      return { ...okSpawn, stdout: preview('p.rego', 'package x\n') };
     });
-    expect(env.ok).toBe(true);
-    const f = env.data?.fixedFiles[0] as FixedFile;
-    expect(f.newPath).toBeDefined();
-    expect(f.rules).toContain('directory-package-mismatch');
+    const env = await run();
+    expect(env.error?.message).toMatch(/was changed while Regal was reading it/);
+    expect(await read('p.rego')).toBe('package x\n\nedited := true\n');
+  });
+
+  it.each([
+    ['TIMEOUT', { exitCode: null, timedOut: true }],
+    ['CANCELLED', { exitCode: null, aborted: true }],
+    ['SUBPROCESS_KILLED', { exitCode: null, signal: 'SIGKILL' as const }],
+  ])('says that nothing was changed on %s', async (code, outcome) => {
+    mockRun.mockResolvedValueOnce({ ...okSpawn, ...outcome });
+    const env = await run();
+    expect(env.error?.code).toBe(code);
+    expect(env.error?.message).toMatch(/No file was changed\.$/);
+  });
+
+  it('asks Regal to rename on a conflict only when told to', async () => {
+    mockRun.mockResolvedValue({ ...okSpawn, stdout: 'No fixes to apply.\n' });
+    await run({ onConflict: 'error', force: true });
+    await run({ onConflict: 'rename' });
+    const [plain, rename] = mockRun.mock.calls.map(([, opts]) => opts.args);
+    expect(plain).not.toContain('--on-conflict');
+    expect(plain).not.toContain('--force');
+    expect(rename!.slice(rename!.indexOf('--on-conflict'))[1]).toBe('rename');
   });
 
   it('returns REGAL_NOT_FOUND when the binary is unreachable', async () => {
@@ -310,14 +361,14 @@ describe('rego_fix tool', () => {
     try {
       await mkdir(join(root, '.claude'));
       await writeFile(join(root, '.claude', 'policy.rego'), 'package x\n');
-      mockRun.mockResolvedValue(spawnSuccess(''));
+      mockRun.mockResolvedValue(spawnSuccess('No fixes to apply.\n'));
       const server = makeServer();
       registerRegoFix(server, { ...baseConfig, allowedPaths: [root] });
       const dryRun = await callTool(server, 'rego_fix', {
         paths: [join(root, '.claude', 'policy.rego')],
         dryRun: true,
       });
-      expect(dryRun.error?.message ?? '').not.toMatch(/does not write inside/);
+      expect(dryRun.ok, JSON.stringify(dryRun.error)).toBe(true);
       expect(mockRun).toHaveBeenCalled();
     } finally {
       mockRun.mockReset();

@@ -42,12 +42,14 @@ logs/
 *.mcpb
 *.tgz
 
-# Bundled OPA binaries — fetched (and checksum-verified) at build/publish
+# Bundled OPA and Regal binaries, fetched (and checksum-verified) at build/publish
 # time by scripts/fetch-opa-binaries.mjs, never committed. The package.json
 # scaffolds in packages/* ARE tracked; only the binaries and copied LICENSE
 # are ignored.
 packages/*/opa
 packages/*/opa.exe
+packages/*/regal
+packages/*/regal.exe
 packages/*/LICENSE
 
 # Local dev artifacts
@@ -56,7 +58,7 @@ packages/*/LICENSE
 tmp/
 .wrangler/
 
-# Personal operator notes — never committed
+# Personal operator notes - never committed
 LAUNCH-PLAYBOOK.md
 AUDIT.md
 SECURITY_AUDIT.md

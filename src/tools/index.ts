@@ -5,39 +5,8 @@
  * here in order; ordering doesn't affect behavior but keeps the
  * declaration site tidy.
  *
- * Tools (52 total):
- *   Category A -- Authoring:        rego_format, rego_check,
- *                                   rego_check_schema, rego_lint,
- *                                   rego_parse_ast, rego_inspect,
- *                                   rego_capabilities, rego_deps,
- *                                   rego_migrate_v1
- *   Category B -- Evaluation:       rego_eval, rego_eval_with_explain,
- *                                   rego_eval_with_profile,
- *                                   rego_eval_with_coverage, rego_test,
- *                                   rego_test_multiroot, rego_bench,
- *                                   rego_compile_query
- *   Category C -- Bundles:          opa_bundle_build, opa_bundle_sign,
- *                                   opa_bundle_verify, opa_exec
- *   Category D -- Server mgmt:      opa_list_policies, opa_get_policy,
- *                                   opa_put_policy, opa_delete_policy,
- *                                   opa_get_data, opa_put_data,
- *                                   opa_patch_data, opa_delete_data,
- *                                   opa_query_decision, opa_compile_query,
- *                                   opa_health, opa_status, opa_config
- *   Category E -- Helpers:          rego_explain_decision,
- *                                   rego_explain_undefined,
- *                                   rego_generate_test_skeleton,
- *                                   rego_describe_policy,
- *                                   rego_suggest_fix,
- *                                   rego_coverage_gaps,
- *                                   rego_security_audit,
- *                                   rego_infer_input_schema,
- *                                   rego_fix, rego_format_write,
- *                                   rego_policy_diff, rego_verify,
- *                                   rego_playground_share
- *   Category F -- Conftest:         conftest_test, conftest_verify,
- *                                   conftest_pull, conftest_push
- *   Category G -- Meta:             mcp_server_info
+ * Which tools there are, and in which group, is in src/toolsets.ts; a tool that
+ * another one replaced is in ./retired.ts.
  */
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -45,12 +14,14 @@ import { z } from 'zod';
 import type { Config } from '../config.js';
 import { takeNotices } from '../lib/notices.js';
 import { CRASH_SITE, recordCrashSite } from '../lib/usage-stats.js';
+import { toolIsOn } from '../toolsets.js';
 import { registerAuthoringTools } from './authoring/index.js';
 import { registerBundleTools } from './bundles/index.js';
 import { registerConftestTools } from './conftest/index.js';
 import { registerEvaluationTools } from './evaluation/index.js';
 import { registerHelperTools } from './helpers/index.js';
 import { registerMetaTools } from './meta/index.js';
+import { announceRetired, hideRetired } from './retired.js';
 import { registerServerManagementTools } from './server-management/index.js';
 
 /**
@@ -114,6 +85,65 @@ export function trackTools(server: McpServer): void {
   };
 }
 
+/**
+ * Tools that change nothing by themselves and are marked otherwise only for
+ * what a policy they evaluate can do with `http.send`.
+ */
+const EVALUATES: ReadonlySet<string> = new Set([
+  'rego_eval',
+  'rego_eval_with_explain',
+  'rego_eval_with_profile',
+  'rego_eval_with_coverage',
+  'rego_compile_query',
+  'rego_test',
+  'rego_test_multiroot',
+  'rego_explain_undefined',
+  'rego_explain_decision',
+  'rego_policy_diff',
+  'rego_coverage_gaps',
+  'rego_lint',
+  'rego_security_audit',
+  'conftest_test',
+  'conftest_verify',
+]);
+
+/** With OPA_MCP_ISOLATE_POLICIES, mark those tools read-only, which they then are. */
+function annotateIsolated(server: McpServer, config: Config): void {
+  if (!config.isolatePolicies) return;
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
+  (server as unknown as { registerTool: (...args: unknown[]) => unknown }).registerTool = (
+    ...args: unknown[]
+  ) => {
+    const [name, toolConfig, callback] = args as [string, { annotations?: object }, unknown];
+    if (!EVALUATES.has(name)) return register(...args);
+    const annotations = {
+      ...toolConfig.annotations,
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: false,
+    };
+    return register(name, { ...toolConfig, annotations }, callback);
+  };
+}
+
+/**
+ * Turn off the tools whose group OPA_MCP_TOOLSETS leaves out. They stay
+ * registered, so a call to one is answered as disabled, not as unknown.
+ */
+function limitToolsets(server: McpServer, config: Config): void {
+  if (config.toolsets === undefined) return;
+  const register = server.registerTool.bind(server) as (
+    ...args: unknown[]
+  ) => ReturnType<McpServer['registerTool']>;
+  (server as unknown as { registerTool: (...args: unknown[]) => unknown }).registerTool = (
+    ...args: unknown[]
+  ) => {
+    const tool = register(...args);
+    if (!toolIsOn(String(args[0]), config.toolsets)) tool.disable();
+    return tool;
+  };
+}
+
 interface TextResult {
   content?: Array<{ type?: unknown; text?: unknown }>;
 }
@@ -141,7 +171,9 @@ export function withNotices(result: unknown, config: Config, now?: Date): unknow
         return false;
       }
       if (typeof envelope !== 'object' || envelope === null || !('ok' in envelope)) return false;
-      const candidate = JSON.stringify({ ...envelope, notices });
+      // Added to the text, not to the parsed envelope: writing that out again
+      // would round the numbers a double cannot hold.
+      const candidate = `${text.slice(0, text.lastIndexOf('}'))},"notices":${JSON.stringify(notices)}}`;
       if (Buffer.byteLength(candidate, 'utf8') > config.maxResponseBytes) return false;
       added = candidate;
       return true;
@@ -174,9 +206,13 @@ export function attachNotices(server: McpServer, config: Config): void {
 }
 
 export function registerTools(server: McpServer, config: Config): void {
+  hideRetired(server);
   strictArguments(server);
   trackTools(server);
   attachNotices(server, config);
+  limitToolsets(server, config);
+  annotateIsolated(server, config);
+  announceRetired(server);
   registerAuthoringTools(server, config);
   registerEvaluationTools(server, config);
   registerBundleTools(server, config);

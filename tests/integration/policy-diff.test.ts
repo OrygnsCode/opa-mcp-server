@@ -102,6 +102,55 @@ describe('rego_policy_diff integration (real OPA binary)', () => {
     expect(env.data?.resultB).toBe(true);
   });
 
+  it('looks for a difference by itself when no input is given', async () => {
+    const server = makeServer();
+    registerRegoPolicyDiff(server, config);
+    const call = (query: string, extra: object = {}) =>
+      callTool<RegoPolicyDiffOutput>(server, 'rego_policy_diff', {
+        sourceA: policyAdmin,
+        sourceB: policyAdminSuperuser,
+        query,
+        ...extra,
+      });
+    expect((await call('data.rbac.allow')).data).toMatchObject({
+      equal: false,
+      loosened: 1,
+      differences: [{ input: { role: 'superuser' }, effect: 'loosened' }],
+    });
+    // One evaluation without an input decides nothing here, and says so.
+    for (const env of [
+      await call('data.rbac.allow', { explore: false }),
+      await call('x := data.rbac.allow'),
+    ]) {
+      expect(env.data?.equal).toBe(true);
+      expect(env.data?.note).toMatch(/^Compared once, without an input/);
+    }
+  }, 30_000);
+
+  it('finds the address on which two networks differ', async () => {
+    const server = makeServer();
+    registerRegoPolicyDiff(server, config);
+    const network = (cidr: string) =>
+      `package net_rules\n\nimport rego.v1\n\nallow if net.cidr_contains("${cidr}", input.ip)\n`;
+    const compare = async (a: string, b: string) =>
+      (
+        await callTool<RegoPolicyDiffOutput & { differences: Array<Record<string, unknown>> }>(
+          server,
+          'rego_policy_diff',
+          { sourceA: network(a), sourceB: network(b), query: 'data.net_rules.allow' },
+        )
+      ).data!;
+    expect((await compare('10.0.0.0/16', '10.0.0.0/8')).differences[0]).toMatchObject({
+      effect: 'loosened',
+      input: { ip: expect.stringMatching(/^10\.(?:255\.255\.255|1\.0\.0)$/) as string },
+    });
+    expect((await compare('10.0.0.0/8', '10.0.0.0/16')).differences[0]!['effect']).toBe(
+      'tightened',
+    );
+    expect((await compare('fd00::/8', 'fd00::/9')).equal).toBe(false);
+    expect((await compare('10.0.0.0/8', '10.1.1.1/8')).equal).toBe(true);
+  }, 30_000);
+
   it('returns equal: true on a non-discriminating input (both policies agree)', async () => {
     // admin is allowed in both
     const server = makeServer();
@@ -132,19 +181,66 @@ describe('rego_policy_diff integration (real OPA binary)', () => {
     expect(env.data?.changedPaths).not.toContain('allow');
   });
 
-  it('returns equal: true when both sides return undefined (unknown query)', async () => {
+  it('refuses a query that names no rule of either policy, and says what they define', async () => {
     const server = makeServer();
     registerRegoPolicyDiff(server, config);
-    const env = await callTool<RegoPolicyDiffOutput>(server, 'rego_policy_diff', {
-      sourceA: policyAdmin,
-      sourceB: policyAdmin,
-      query: 'data.rbac.nonexistent',
-      input: { role: 'admin' },
+    for (const given of [{ input: { role: 'admin' } }, { inputs: [{}, {}] }, { explore: true }]) {
+      const env = await callTool<RegoPolicyDiffOutput>(server, 'rego_policy_diff', {
+        sourceA: policyAdmin,
+        sourceB: policyAdminSuperuser,
+        query: 'data.rbca.allow',
+        ...given,
+      });
+      expect(env.error?.code, JSON.stringify(given)).toBe('INVALID_INPUT');
+      expect(env.error?.message).toMatch(/nothing was compared/);
+      expect(env.error?.hint).toMatch(/Did you mean data\.rbac\.allow/);
+    }
+  });
+
+  it('says which policy lacks the rule, and does not call undefined equal', async () => {
+    const server = makeServer();
+    registerRegoPolicyDiff(server, config);
+    const base = { sourceA: policyAdmin, query: 'data.rbac.allow', input: {} };
+    const renamed = await callTool<RegoPolicyDiffOutput>(server, 'rego_policy_diff', {
+      ...base,
+      sourceB: policyAdmin.replaceAll('allow', 'allowed'),
     });
-    expect(env.ok).toBe(true);
-    expect(env.data?.equal).toBe(true);
-    expect(env.data?.resultA).toBeUndefined();
-    expect(env.data?.resultB).toBeUndefined();
+    expect(renamed.data).toMatchObject({ equal: false, definedA: true, definedB: false });
+    expect(renamed.data?.note).toMatch(/Policy B does not define the rule/);
+
+    const noDefault = policyAdmin.replace('default allow := false\n', '');
+    const both = await callTool<RegoPolicyDiffOutput>(server, 'rego_policy_diff', {
+      ...base,
+      sourceA: noDefault,
+      sourceB: noDefault,
+    });
+    expect(both.data).toMatchObject({ equal: null, definedA: false, definedB: false });
+  });
+
+  it('tells sets by their members, at the top and inside', async () => {
+    const deny = (...messages: string[]) =>
+      `package k\n\nimport rego.v1\n\n${messages.map((m) => `deny contains "${m}"`).join('\n')}\n\norder := ["x", "y"]\n`;
+    const server = makeServer();
+    registerRegoPolicyDiff(server, config);
+    const run = async (query: string, extra: object = {}) =>
+      (
+        await callTool<RegoPolicyDiffOutput & { batch: Array<Record<string, unknown>> }>(
+          server,
+          'rego_policy_diff',
+          { sourceA: deny('a', 'b', 'c'), sourceB: deny('b', 'c', 'd'), query, ...extra },
+        )
+      ).data!;
+    expect(await run('data.k.deny')).toMatchObject({
+      changedPaths: ['.'],
+      added: ['d'],
+      removed: ['a'],
+    });
+    expect(await run('data.k')).toMatchObject({
+      changedPaths: ['deny'],
+      sets: [{ path: 'deny', added: ['d'], removed: ['a'] }],
+    });
+    const { batch } = await run('data.k.deny', { inputs: [{}, { x: 1 }] });
+    expect(batch[1]).toMatchObject({ equal: false, added: ['d'], removed: ['a'] });
   });
 
   it('returns INVALID_REGO when policy A has a parse error', async () => {

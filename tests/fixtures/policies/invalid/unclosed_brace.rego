@@ -1,4 +1,4 @@
-# missing closing brace — should produce a parse error
+# missing closing brace - should produce a parse error
 package broken.unclosed_brace
 
 import rego.v1

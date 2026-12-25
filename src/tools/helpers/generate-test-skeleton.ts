@@ -1,9 +1,14 @@
 /**
- * `rego_generate_test_skeleton` -- given a policy, parse its AST and
- * emit a `*_test.rego` skeleton with one stub test per rule.
+ * `rego_generate_test_skeleton` -- a `*_test.rego` file to start from: for
+ * each definition of the rules a policy offers, a test with an input that
+ * makes it hold, and tests with one field of that input missing.
  *
- * The skeleton is mechanical -- the agent fills in real assertions.
+ * What the tests expect is read off the policy, so each is a `todo_test_`
+ * until someone has looked at it. The file is formatted and, where the policy
+ * may be run, tried before it is returned.
  */
+import { basename } from 'node:path';
+
 import { z } from 'zod';
 
 import type { McpServer } from '@modelcontextprotocol/server';
@@ -11,386 +16,110 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
+import type { EvalSide } from '../../lib/eval-inputs.js';
 import {
-  groundLiteral,
-  isRegoIdentifier,
-  keySegment,
-  parseAstExact,
-  ruleRefName,
-  type AstRuleHead,
-  type AstTerm,
-} from '../../lib/rego-names.js';
-import { mapSubprocessFailure, withToolEnvelope } from '../../lib/tool-helpers.js';
+  ANY,
+  isTestRule,
+  pathKey,
+  policyShape,
+  type InputPath,
+  type RuleShape,
+} from '../../lib/input-shape.js';
+import { packagePath } from '../../lib/policy-modules.js';
+import { chooseRules, planTests, type PlannedRule, type TestPlan } from '../../lib/test-plan.js';
+import { testPackage, writeTests, type WriteOptions } from '../../lib/test-writer.js';
+import { mapSubprocessFailure, tryParseJson, withToolEnvelope } from '../../lib/tool-helpers.js';
+import type { ToolEnvelope } from '../../types.js';
+import { v0CompatibleField } from '../_rego-version.js';
+import { loadPolicyInput, policyPathsField, policySourceField } from './_policy-input.js';
 
 const RegoGenerateTestSkeletonInput = {
-  source: z.string().min(1).describe('Rego source to generate tests for.'),
+  source: policySourceField,
+  paths: policyPathsField,
   tableStyle: z
     .boolean()
     .optional()
-    .describe(
-      'Generate table-driven test stubs instead of single-case stubs. Each rule gets a `cases` array and an `every tc in cases { ... }` assertion loop. Pair with `rego_test varValues: true` to see which case failed.',
-    ),
-  v0Compatible: z
-    .boolean()
-    .optional()
-    .describe(
-      'Read the policy as Rego v0 (`--v0-compatible`). The stubs are still written with `import rego.v1`, which a v0 test run (`rego_test` with `v0Compatible`) accepts too.',
-    ),
+    .describe('One table of cases per rule (`every tc in cases`) instead of one test per case.'),
+  v0Compatible: v0CompatibleField,
 };
 
-interface AstPackage {
-  path?: AstTerm[];
-}
+/** Fields of the input, a list as a list of one element, with null where a value goes. */
+type InputTemplate = { [key: string]: InputTemplate } | InputTemplate[] | null;
 
-interface AstRule {
-  head?: AstRuleHead;
-}
-
-/**
- * What a rule produces, read from its head. A stub has to reference the rule
- * the way Rego allows and compare it to something of the right shape: a
- * function needs arguments or the whole test file fails to compile, and a
- * set or object is never `== true`.
- */
-type RuleKind =
-  | { kind: 'boolean' }
-  | { kind: 'set' }
-  | { kind: 'object' }
-  | { kind: 'function'; params: string[] }
-  /** A value rule; `literal` is the head's value when it is a ground literal. */
-  | { kind: 'value'; literal?: string };
-
-interface RuleStub {
-  /** The rule's path below its package, as Rego spells it: `a.b["c-d"]`. */
-  name: string;
-  shape: RuleKind;
-}
-
-/** The package's names below `data`; empty when one is not a string. */
-function packageParts(ast: ParsedAst): string[] {
-  const names = (ast.package?.path ?? []).slice(1).map((p) => p.value);
-  return names.every((n): n is string => typeof n === 'string' && n !== '') ? names : [];
-}
-
-/** `data.x["my-pkg"]` for the package, or `data` for none. */
-function packageRef(parts: string[]): string {
-  return 'data' + parts.map(keySegment).join('');
-}
-
-/**
- * The test package's declaration: the policy's package with `_test` on its
- * last segment. `package x["my-pkg"]` gives `x["my-pkg_test"]`, since
- * `x.my-pkg_test` does not parse.
- */
-function testPackageName(parts: string[]): string {
-  if (parts.length === 0) return 'main_test';
-  const names = [...parts];
-  names[names.length - 1] += '_test';
-  const [first, ...rest] = names;
-  return first + rest.map(keySegment).join('');
-}
-
-/**
- * The value a rule defines and how to test it. A ref head names its rule up
- * to the first variable: `users[name].role := "admin"` builds the object
- * `users`, so the stub tests `users`, not a key named `name`. OPA gives
- * `a.b := 2` the name `a` and the key `b`, so the name is read from the ref
- * rather than from `head.name`.
- */
-function ruleStubFromAst(rule: AstRule): RuleStub | undefined {
-  const head = rule.head ?? {};
-  const named = ruleRefName(head);
-  if (named === undefined) return undefined;
-  const { name, keyed } = named;
-
-  if (Array.isArray(head.args)) {
-    const params = head.args.map((a, i) =>
-      a.type === 'var' && typeof a.value === 'string' && isRegoIdentifier(a.value)
-        ? a.value
-        : `arg${i + 1}`,
-    );
-    return { name, shape: { kind: 'function', params } };
-  }
-  // Entries under a variable key make an object, whatever each entry holds.
-  if (keyed) return { name, shape: { kind: 'object' } };
-  // `deny contains msg` and v0 `deny[msg]` carry a key and no value.
-  if (head.key !== undefined && head.value === undefined) return { name, shape: { kind: 'set' } };
-  const value = head.value;
-  if (value === undefined || value.type === 'boolean') return { name, shape: { kind: 'boolean' } };
-  return { name, shape: { kind: 'value', literal: groundLiteral(value) } };
-}
-
-/** Test names are identifiers, and no two stubs may share one. */
-function uniqueSafeNames(stubs: RuleStub[]): string[] {
-  const used = new Set<string>();
-  return stubs.map(({ name }) => {
-    const base = name.replace(/[^A-Za-z0-9_]+/g, '_').replace(/_+$/, '') || 'rule';
-    let safe = base;
-    for (let i = 2; used.has(safe); i++) safe = `${base}_${i}`;
-    used.add(safe);
-    return safe;
-  });
-}
-
-/** The expected value a stub compares against, and what to tell the reader. */
-function expectation(shape: RuleKind): { expected: string; note: string } {
-  switch (shape.kind) {
-    case 'function':
-      return {
-        expected: 'true',
-        note: `# Function rule: put real arguments in place of the ${shape.params.length} placeholder(s) and the expected value.`,
-      };
-    case 'set':
-      return {
-        expected: 'set()',
-        note: '# Set rule: expected is the set of values, or set() when nothing should match.',
-      };
-    case 'object':
-      return {
-        expected: '{}',
-        note: '# Object rule: expected is the object of entries, or {} when nothing should match.',
-      };
-    case 'value':
-      return shape.literal !== undefined
-        ? {
-            expected: shape.literal,
-            note: '# Value rule: the head assigns a value; expected is that value for this input.',
-          }
-        : {
-            expected: 'null',
-            note: '# Value rule with a computed head: no expected value could be read from it.',
-          };
-    case 'boolean':
-      return {
-        expected: 'true',
-        note: '# Boolean rule: expected is true or false; an undefined rule fails the comparison.',
-      };
-  }
-}
-
-interface ParsedAst {
-  package?: AstPackage;
-  rules?: AstRule[];
+interface TestFile {
+  package: string;
+  /** Where the file goes, next to the policy. */
+  file: string;
+  testFile: string;
 }
 
 export interface RegoGenerateTestSkeletonOutput {
-  testFile: string;
+  /** The test file; absent when the policy has several packages with rules to test. */
+  testFile?: string;
+  /** One test file per package, when there are several. */
+  testFiles?: TestFile[];
+  /** The rules that have tests. */
   ruleNames: string[];
-  /** Inferred input shape derived from field accesses in the policy body. */
-  inferredInputShape: Record<string, unknown>;
+  /** Rules without: constants, and rules tested through the ones that use them. */
+  skipped?: Partial<TestPlan['skipped']>;
+  /** Input fields the policy reads. */
+  inferredInputShape: InputTemplate;
 }
 
-/** Nested template type for inferred input fields. */
-interface InputShape {
-  [key: string]: InputShape | null;
-}
-
-/**
- * Recursively walk any JSON value and record every `input.<field>...` path
- * found in OPA AST ref nodes. Builds a nested shape object where leaves are
- * `null` (placeholder to be filled in by the developer). Deeper paths take
- * precedence: a parent leaf is upgraded to an object if a deeper access is
- * found for the same key.
- */
-function walkForInputRefs(value: unknown, shape: InputShape): void {
-  if (value === null || typeof value !== 'object') return;
-  if (Array.isArray(value)) {
-    for (const item of value) walkForInputRefs(item, shape);
-    return;
-  }
-
-  const obj = value as Record<string, unknown>;
-
-  // Detect an OPA AST ref node starting with `input`.
-  // Shape: { type: "ref", value: [{type:"var", value:"input"}, {type:"string", value:"field"}, ...] }
-  if (
-    obj['type'] === 'ref' &&
-    Array.isArray(obj['value']) &&
-    (obj['value'] as unknown[]).length >= 2
-  ) {
-    const parts = obj['value'] as Array<{ type?: string; value?: unknown }>;
-    const head = parts[0];
-    if (head?.type === 'var' && head?.value === 'input') {
-      let current: InputShape = shape;
-      for (let i = 1; i < parts.length; i++) {
-        const part = parts[i]!;
-        // Only follow string-keyed accesses; var/number keys are dynamic.
-        if (part.type !== 'string' || typeof part.value !== 'string') break;
-        const key = part.value;
-        const isLast = i === parts.length - 1;
-        if (isLast) {
-          // Don't downgrade an existing object to null (deeper access wins).
-          if (!(key in current)) current[key] = null;
-        } else {
-          // Upgrade an existing null leaf to an object so we can go deeper.
-          if (!(key in current) || current[key] === null) current[key] = {};
-          const next = current[key];
-          if (typeof next !== 'object' || next === null) break;
-          current = next;
-        }
-      }
+function inputTemplate(paths: readonly InputPath[]): InputTemplate {
+  const add = (at: InputTemplate, [segment, ...rest]: InputPath): InputTemplate => {
+    if (segment === undefined) return at;
+    if (typeof segment !== 'string') {
+      return Array.isArray(at) ? [add(at[0] ?? null, rest)] : at === null ? [add(null, rest)] : at;
     }
-  }
-
-  for (const v of Object.values(obj)) {
-    walkForInputRefs(v, shape);
-  }
+    if (segment === ANY && Array.isArray(at)) return [add(at[0] ?? null, rest)];
+    const fields = at === null || Array.isArray(at) ? {} : at;
+    const inside = Object.hasOwn(fields, segment) ? fields[segment]! : null;
+    return { ...fields, [segment]: add(inside, rest) };
+  };
+  return paths.reduce(add, {} as InputTemplate);
 }
 
-function inferInputShape(ast: ParsedAst): InputShape {
-  const shape: InputShape = {};
-  walkForInputRefs(ast, shape);
-  return shape;
-}
-
-/** Serialize an InputShape to an inline Rego object literal. */
-function shapeToRegoLiteral(shape: InputShape): string {
-  const entries = Object.entries(shape);
-  if (entries.length === 0) return '{}';
-  const inner = entries
-    .map(([k, v]) => `${JSON.stringify(k)}: ${v === null ? 'null' : shapeToRegoLiteral(v)}`)
-    .join(', ');
-  return `{${inner}}`;
-}
-
-/**
- * Every stub is a `todo_test_` rule until someone fills it in. A placeholder
- * input with a placeholder expectation can pass as written (an empty input
- * against `set()` does for most deny rules), so a generated file reported a
- * passing suite that tested nothing. opa test reports a `todo_test_` rule as
- * skipped and exits non-zero, and the name says what is left to do.
- */
-const TODO_NOTE =
-  '# todo_test_: opa test skips this and exits non-zero until you put a realistic input and\n# the expected value in it and rename it test_.';
-
-/**
- * Up to this length the placeholder input is written into every stub. A
- * longer one is written once, as `todo_input`: repeated per stub, a policy
- * reading many fields with many rules gave a file that grew with their
- * product and ran past the response limit.
- */
-const INLINE_INPUT_MAX = 80;
-
-const SHARED_INPUT = 'todo_input';
-
-interface SkeletonParts {
-  header: string[];
-  input: string;
-  reference: (stub: RuleStub) => string;
-}
-
-function skeletonParts(parts: string[], inputShape: InputShape): SkeletonParts {
-  const literal = shapeToRegoLiteral(inputShape);
-  const header = [`package ${testPackageName(parts)}`, '', 'import rego.v1'];
-  // The stubs reference rules by their full data path, so an import of the
-  // package would go unused, which opa check --strict rejects.
-  header.push('');
-  let input = literal;
-  if (literal.length > INLINE_INPUT_MAX) {
-    header.push(
-      '# The input fields the policy reads, with placeholder values. Each stub uses this until',
-      '# you give it a realistic input of its own.',
-      `${SHARED_INPUT} := ${literal}`,
-      '',
-    );
-    input = SHARED_INPUT;
-  }
-  const base = packageRef(parts);
-  return { header, input, reference: (stub) => `${base}.${stub.name}` };
-}
-
-function makeTableSkeleton(parts: string[], rules: RuleStub[], inputShape: InputShape): string {
-  const { header, input, reference } = skeletonParts(parts, inputShape);
-  const lines = [...header];
-  const safeNames = uniqueSafeNames(rules);
-  rules.forEach((stub, i) => {
-    const safeName = safeNames[i]!;
-    const { expected, note } = expectation(stub.shape);
-    const casesVar = `${safeName}_cases`;
-    const call =
-      stub.shape.kind === 'function'
-        ? `${reference(stub)}(${stub.shape.params.map((_, n) => `tc.args[${n}]`).join(', ')})`
-        : reference(stub);
-    lines.push(`# TODO: add test cases -- one object per scenario.`);
-    lines.push(note);
-    lines.push(TODO_NOTE);
-    lines.push(`${casesVar} := [`);
-    lines.push(`\t{`);
-    lines.push(`\t\t"description": "TODO: describe what this case tests",`);
-    if (stub.shape.kind === 'function') {
-      const args = stub.shape.params.map(() => 'null').join(', ');
-      lines.push(`\t\t"args": [${args}], # ${stub.shape.params.join(', ')}`);
-    }
-    lines.push(`\t\t"input": ${input},`);
-    lines.push(`\t\t"expected": ${expected},`);
-    lines.push(`\t},`);
-    lines.push(`]`);
-    lines.push('');
-    lines.push(`todo_test_${safeName} if {`);
-    lines.push(`\tevery tc in ${casesVar} {`);
-    lines.push(`\t\tactual := ${call} with input as tc.input`);
-    lines.push(`\t\tactual == tc.expected`);
-    lines.push(`\t}`);
-    lines.push(`}`);
-    lines.push('');
-  });
-  return lines.join('\n');
-}
-
-function makeSkeleton(parts: string[], rules: RuleStub[], inputShape: InputShape): string {
-  const { header, input, reference } = skeletonParts(parts, inputShape);
-  const lines = [...header];
-  const safeNames = uniqueSafeNames(rules);
-  rules.forEach((stub, i) => {
-    const { shape } = stub;
-    const testName = `todo_test_${safeNames[i]}`;
-    const { expected, note } = expectation(shape);
-    if (shape.kind === 'function') {
-      // A placeholder argument such as null fails the type check of any
-      // function that uses it, which fails the whole file, so the call is
-      // written out for the reader to complete.
-      lines.push(
-        `# TODO: call the function with real arguments and compare with the expected value.`,
-      );
-      lines.push(TODO_NOTE);
-      lines.push(`${testName} if {`);
-      lines.push(
-        `\t# ${reference(stub)}(${shape.params.join(', ')}) == expected with input as ${input}`,
-      );
-      lines.push(`\tfalse`);
-      lines.push(`}`);
-      lines.push('');
-      return;
-    }
-    lines.push(`# TODO: replace the placeholder input and expected value with a realistic case.`);
-    lines.push(note);
-    lines.push(TODO_NOTE);
-    lines.push(`${testName} if {`);
-    lines.push(`\tactual := ${reference(stub)} with input as ${input}`);
-    if (shape.kind === 'value' && shape.literal === undefined) {
-      // Compared with a placeholder of the wrong type, the file fails the type
-      // check, and the type of a computed head is not known here. This line
-      // checks for any type and fails until it is replaced.
-      lines.push(`\t# Replace this line with: actual == <the expected value>`);
-      lines.push(`\tjson.marshal(actual) == "TODO"`);
-    } else {
-      lines.push(`\tactual == ${expected}`);
-    }
-    lines.push(`}`);
-    lines.push('');
-  });
-  return lines.join('\n');
-}
+/** The bytes of a response other than the test files, generously. */
+const ENVELOPE_BYTES = 4000;
 
 export function registerRegoGenerateTestSkeleton(server: McpServer, config: Config): void {
-  const opa = new OpaCli(config);
+  const opa = new OpaCli(config, { offline: true });
+
+  /**
+   * Run the tests of a file as if they were renamed, and name the ones that
+   * fail, or say why none ran. The test package gets another name, so that
+   * tests next to the policy stay out of it.
+   */
+  const tryOut = async (
+    testFile: string,
+    pkg: readonly string[],
+    policy: { source: string } | { paths: string[] },
+    v0Compatible: boolean | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<{ wrong: Set<string> } | { problem: string }> => {
+    const own = 'orygn_skeleton_test';
+    const tests = testFile
+      .replace(`package ${testPackage(pkg)}`, `package ${own}`)
+      .replace(/^todo_test_/gm, 'test_');
+    const run = await opa.test(
+      { paths: [], ...policy, tests, runPattern: `^data\\.${own}\\.`, v0Compatible },
+      signal,
+    );
+    const records = tryParseJson<Array<{ name?: string; fail?: boolean; error?: unknown }>>(
+      run.stdout,
+    );
+    if (!Array.isArray(records)) return { problem: run.stderr.trim() || run.stdout.trim() };
+    const failed = records.filter((r) => r.fail === true || r.error !== undefined);
+    return { wrong: new Set(failed.map((r) => `todo_${r.name}`)) };
+  };
 
   server.registerTool(
     'rego_generate_test_skeleton',
     {
       title: 'Generate Rego test skeleton',
       description:
-        'Generate a `*_test.rego` skeleton from a policy. Parses the AST, finds each non-test rule, and emits one stub test per rule. Existing `test_*` and `todo_test_*` rules are skipped automatically -- only production rules get stubs. Every stub is a `todo_test_` rule, which `opa test` reports as skipped (and exits non-zero for) until a realistic input and the expected value are filled in and it is renamed `test_`: a placeholder input against a placeholder expectation would otherwise pass while testing nothing. The AST is walked to infer which `input.*` fields the policy accesses; the inferred shape is used as the placeholder `with input as {...}` in each stub (a long one is written once, as `todo_input`), so the developer only needs to fill in realistic values rather than guess the structure. A rule written with a ref head is tested by the document it builds: `users[name].role := ...` gets a stub for `users`. With `tableStyle: true`, each stub uses an `every tc in cases { ... }` loop so you can add multiple input/expected pairs without duplicating assertion code. The `inferredInputShape` field in the response shows the detected shape for reference.',
+        'Write a `*_test.rego` file for a policy: one test for each definition of each rule, with an input (and the `data` it needs) that makes the definition hold, and tests with one field missing, which show where the policy fails open. Runs the policy to see what to expect, unless it calls http.send. Every test is a `todo_test_`, which `opa test` skips and exits non-zero for: check what it expects, then rename it to `test_`. Constants and rules only used by other rules get no tests of their own.',
       inputSchema: z.strictObject(RegoGenerateTestSkeletonInput),
       annotations: {
         readOnlyHint: true,
@@ -399,51 +128,128 @@ export function registerRegoGenerateTestSkeleton(server: McpServer, config: Conf
         openWorldHint: false,
       },
     },
-    async ({ source, tableStyle, v0Compatible }, { mcpReq: { signal } }) => {
+    async ({ tableStyle, ...input }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoGenerateTestSkeletonOutput>(config, async () => {
-        const result = await opa.parse({ source, v0Compatible }, signal);
-        const subprocessFailure = mapSubprocessFailure(result, 'opa');
-        if (subprocessFailure) return subprocessFailure;
-        if (result.exitCode !== 0) {
-          return err('INVALID_REGO', 'opa parse rejected the source.', {
-            details: { stderr: result.stderr.trim() },
+        const loaded = await loadPolicyInput(opa, config, input, { locations: true }, signal);
+        if (!loaded.ok) return loaded.error;
+        const { policy, warnings } = loaded.loaded;
+        const { v0Compatible } = input;
+        const side: EvalSide = { ...policy, ...(v0Compatible === true ? { v0Compatible } : {}) };
+
+        // Test files next to the policy hold inputs and helpers of their own.
+        const modules = loaded.loaded.modules.filter((m) => !m.file.endsWith('_test.rego'));
+        const shape = policyShape(modules);
+        const packages = new Map(modules.map((m) => [pathKey(packagePath(m.ast)), m] as const));
+
+        const files: Array<TestFile & { ruleNames: string[] }> = [];
+        const skipped: TestPlan['skipped'] = { constants: [], usedByOthers: [] };
+        const cap = Math.max(config.maxResponseBytes - ENVELOPE_BYTES, 1000);
+        for (const [key, module] of packages) {
+          const pkg = packagePath(module.ast);
+          const chosen = chooseRules(shape, (r) => pathKey(r.package) === key);
+          skipped.constants.push(...chosen.skipped.constants);
+          skipped.usedByOthers.push(...chosen.skipped.usedByOthers);
+          // A package that only serves the others is tested through them.
+          const isLibrary =
+            packages.size > 1 && chosen.rules.every((r) => isUsedOutside(shape.rules, r));
+          if (chosen.rules.length === 0 || isLibrary) {
+            skipped.usedByOthers.push(...chosen.rules.map((r) => r.name));
+            continue;
+          }
+
+          const planned = await planTests(opa, side, shape, chosen.rules, signal);
+          if (!planned.ok) return evalFailure(planned.failed);
+          const { rules, notRun } = planned.plan;
+          if (notRun !== undefined) {
+            warnings.push(
+              `The policy calls ${notRun}, so it was not run: what the tests expect is a guess.`,
+            );
+          }
+          const functions = chosen.rules.filter((r) => r.kind === 'function');
+
+          let options: WriteOptions = { tableStyle: tableStyle === true };
+          let kept: PlannedRule[] = rules;
+          const write = (): string => writeTests(pkg, kept, functions, options);
+          const isTooLong = (): boolean => Buffer.byteLength(JSON.stringify(write())) > cap;
+          if (isTooLong()) options = { ...options, brief: true };
+          while (kept.length > 1 && isTooLong()) kept = kept.slice(0, Math.ceil(kept.length / 2));
+          if (options.brief === true) {
+            const left = rules.slice(kept.length).map((r) => r.rule.name);
+            warnings.push(
+              `The file would not fit in one response, so the tests with a field missing are left out${left.length > 0 ? `, and so are the rules ${left.join(', ')}` : ''}. Ask for fewer files at a time.`,
+            );
+          }
+
+          let testFile = await formatted(write(), v0Compatible, signal);
+          if (notRun === undefined) {
+            const tried = await tryOut(testFile, pkg, policy, v0Compatible, signal);
+            if ('problem' in tried) {
+              warnings.push(`The tests were not tried out: ${tried.problem.split('\n')[0]}`);
+            } else if (tried.wrong.size > 0) {
+              // A function's stub fails on purpose.
+              options = { ...options, wrong: tried.wrong };
+              testFile = await formatted(write(), v0Compatible, signal);
+            }
+          }
+          files.push({
+            package: pkg.join('.'),
+            file: module.path === undefined ? '' : testName(module.path),
+            testFile,
+            ruleNames: [...kept.map((r) => r.rule.name), ...functions.map((f) => f.name)],
           });
         }
 
-        const ast = parseAstExact<ParsedAst>(result.stdout);
-        if (ast === undefined) {
-          return err('UNKNOWN_ERROR', 'opa parse produced no parseable JSON.');
+        if (files.length === 0) {
+          const { constants } = skipped;
+          return err('INVALID_INPUT', 'There is no rule to test in the policy.', {
+            ...(constants.length > 0
+              ? { hint: `It only defines constants: ${constants.join(', ')}.` }
+              : {}),
+          });
         }
-
-        // One stub per rule, shaped by the first head that defines it.
-        // Existing test rules get none.
-        const stubs = new Map<string, RuleStub>();
-        for (const rule of ast.rules ?? []) {
-          const stub = ruleStubFromAst(rule);
-          if (stub === undefined || stubs.has(stub.name)) continue;
-          if (stub.name.startsWith('test_') || stub.name.startsWith('todo_test_')) continue;
-          stubs.set(stub.name, stub);
-        }
-
-        if (stubs.size === 0) {
-          return err('INVALID_INPUT', 'No testable rules found in the source -- nothing to test.');
-        }
-
-        // Infer input shape from AST ref accesses.
-        const inputShape = inferInputShape(ast);
-
-        const parts = packageParts(ast);
-        const rules = [...stubs.values()];
-        const testFile = tableStyle
-          ? makeTableSkeleton(parts, rules, inputShape)
-          : makeSkeleton(parts, rules, inputShape);
-
-        return ok<RegoGenerateTestSkeletonOutput>({
-          testFile,
-          ruleNames: rules.map((r) => r.name),
-          inferredInputShape: inputShape,
-        });
+        const left = {
+          ...(skipped.constants.length > 0 ? { constants: skipped.constants } : {}),
+          ...(skipped.usedByOthers.length > 0 ? { usedByOthers: skipped.usedByOthers } : {}),
+        };
+        return ok<RegoGenerateTestSkeletonOutput>(
+          {
+            ...(files.length === 1
+              ? { testFile: files[0]!.testFile }
+              : { testFiles: files.map(({ ruleNames: _, ...f }) => f) }),
+            ruleNames: files.flatMap((f) => f.ruleNames),
+            ...(Object.keys(left).length > 0 ? { skipped: left } : {}),
+            inferredInputShape: inputTemplate(shape.paths),
+          },
+          warnings,
+        );
       });
     },
   );
+
+  const formatted = async (
+    text: string,
+    v0Compatible: boolean | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<string> => {
+    const result = await opa.fmt({ source: text, v0Compatible }, signal);
+    return result.exitCode === 0 && result.stdout !== '' ? result.stdout : text;
+  };
+
+  const evalFailure = (failed: Awaited<ReturnType<OpaCli['eval']>>): ToolEnvelope<never> =>
+    mapSubprocessFailure(failed, 'opa') ??
+    err('INVALID_REGO', 'The policy parses, but opa cannot evaluate it.', {
+      hint: 'Run rego_check on it for the errors.',
+      details: tryParseJson(failed.stdout) ?? { stderr: failed.stderr.trim() },
+    });
 }
+
+/** Whether a rule of another package uses this one. */
+const isUsedOutside = (rules: readonly RuleShape[], rule: RuleShape): boolean =>
+  rules.some(
+    (r) =>
+      !isTestRule(r) &&
+      pathKey(r.package) !== pathKey(rule.package) &&
+      r.uses.some((path) => pathKey(path) === pathKey(rule.path)),
+  );
+
+const testName = (path: string): string => basename(path).replace(/\.rego$/, '_test.rego');

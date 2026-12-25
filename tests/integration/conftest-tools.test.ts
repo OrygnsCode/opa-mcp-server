@@ -360,7 +360,7 @@ describe('conftest_pull writes where it was told', () => {
     const env = await callTool(server, 'conftest_pull', { url: URL });
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
-    expect(env.error?.hint).toContain('OPA_MCP_ALLOWED_PATHS');
+    expect(env.error?.hint).toContain('inside the allowed roots');
   }, 60_000);
 });
 

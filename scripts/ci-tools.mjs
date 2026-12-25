@@ -88,6 +88,12 @@ const steps = {
   },
   async regal() {
     const v = version('REGAL_VERSION');
+    const bundled = JSON.parse(readFileSync(join(here, 'opa-binaries.json'), 'utf8')).regalVersion;
+    if (bundled !== v) {
+      throw new Error(
+        `REGAL_VERSION ${v} is not the Regal pinned in scripts/opa-binaries.json (${bundled})`,
+      );
+    }
     const asset = windows ? 'regal_Windows_x86_64.exe' : 'regal_Linux_x86_64';
     const want = pinnedDigest('regal', v, asset);
     const bytes = await fetchBytes(

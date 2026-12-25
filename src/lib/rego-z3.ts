@@ -58,8 +58,9 @@ let poisonInFlight: ((e: Error) => void) | undefined;
 let z3Generation = 0;
 /** Finalizers that arrived while a solve was running, to run once it is not. */
 let deferredFinalizers: Array<() => void> = [];
-/** Fresh modules this process may still bring up after a fault. */
-let recoveriesLeft = 3;
+/** Fresh modules a process may bring up after a fault. */
+const MAX_RECOVERIES = 10;
+let recoveriesLeft = MAX_RECOVERIES;
 /**
  * The registry class this process started with, and the identity of each
  * init along its own async chain: z3-solver builds its registry in the
@@ -176,8 +177,8 @@ export async function getZ3(): Promise<Z3Context> {
     // (measured: two live side by side, independent, ~100 ms each), so
     // nothing is shared with the one that faulted; its finalizers were
     // dropped by generation when it was given up on. The faulted instance
-    // is retained, about 30 MB and one worker each, which is why the number
-    // of recoveries is bounded for the life of the process.
+    // may be retained, about 30 MB each, which is why the number of
+    // recoveries is bounded for the life of the process.
     recoveriesLeft--;
     z3Unusable = undefined;
     z3InitPromise = null;
@@ -221,6 +222,14 @@ export function markZ3Unusable(reason: string): void {
   // this module must be dropped rather than run.
   z3Generation++;
   deferredFinalizers = [];
+  // A worker that is still solving would go on doing so.
+  try {
+    (
+      z3Api as { em?: { PThread?: { terminateAllThreads(): void } } } | undefined
+    )?.em?.PThread?.terminateAllThreads();
+  } catch {
+    // It is not used again either way.
+  }
   // A heap abort arrives from the WASM worker and leaves the solve's promise
   // unsettled for good. Settle it here, so the section releases the lock and
   // the calls queued behind it are answered instead of hanging.
@@ -245,10 +254,9 @@ export function isZ3RecoverableMessage(detail: string): boolean {
 }
 
 /**
- * How many fresh modules this process may still bring up after a fault.
- * Three for the life of the process, however far apart the faults: each
- * retained instance costs memory, and a fourth fault is a pattern to
- * restart out of, not to ride.
+ * How many fresh modules this process may still bring up after a fault, for
+ * the life of the process, however far apart the faults: each instance can cost
+ * memory, and that many faults are a pattern to restart out of, not to ride.
  */
 export function z3RecoveriesLeft(): number {
   return recoveriesLeft;
@@ -299,6 +307,14 @@ export function isZ3Failure(e: unknown): boolean {
 let z3LockTail: Promise<void> = Promise.resolve();
 
 /**
+ * How long one section may take: the solver's own limit of 10 seconds, and time
+ * to bring the module up on a slow machine. An abort on Z3's worker thread is
+ * printed there and told to nobody, so the solve neither ends nor fails, and
+ * every later call waited behind it for ever.
+ */
+export const Z3_SECTION_MAX_MS = 20_000;
+
+/**
  * Run `fn` with exclusive access to the shared Z3 Context.
  *
  * Serializes rather than parallelizes: an MCP client is free to issue several
@@ -307,7 +323,7 @@ let z3LockTail: Promise<void> = Promise.resolve();
  * cheaper than the alternative of one Context per call, which would re-pay the
  * WASM init cost every time.
  */
-export async function withZ3Lock<T>(fn: () => Promise<T>): Promise<T> {
+export async function withZ3Lock<T>(fn: () => Promise<T>, maxMs = Z3_SECTION_MAX_MS): Promise<T> {
   let release!: () => void;
   const mine = new Promise<void>((resolve) => {
     release = resolve;
@@ -319,9 +335,14 @@ export async function withZ3Lock<T>(fn: () => Promise<T>): Promise<T> {
   const poisoned = new Promise<never>((_resolve, reject) => {
     poisonInFlight = reject;
   });
+  const deadline = setTimeout(
+    () => markZ3Unusable(`no answer after ${maxMs / 1000} seconds`),
+    maxMs,
+  );
   try {
     return await Promise.race([fn(), poisoned]);
   } finally {
+    clearTimeout(deadline);
     poisonInFlight = undefined;
     z3Depth--;
     try {
@@ -349,5 +370,5 @@ export function resetZ3ForTesting(): void {
   z3LockTail = Promise.resolve();
   z3Generation++;
   deferredFinalizers = [];
-  recoveriesLeft = 3;
+  recoveriesLeft = MAX_RECOVERIES;
 }
