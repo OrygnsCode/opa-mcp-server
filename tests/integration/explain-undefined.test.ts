@@ -472,12 +472,14 @@ interface Asked {
   files: Record<string, string | object>;
   input?: unknown;
   v0Compatible?: boolean;
+  /** The most opa may print, for a trace that does not fit. */
+  maxSubprocessBytes?: number;
 }
 
-async function ask(tool: string, { query, files, input, v0Compatible }: Asked) {
+async function ask(tool: string, { query, files, input, v0Compatible, ...cap }: Asked) {
   const server = makeServer();
-  registerRegoExplainUndefined(server, { ...config, allowedPaths: [root] });
-  registerRegoExplainDecision(server, { ...config, allowedPaths: [root] });
+  registerRegoExplainUndefined(server, { ...config, ...cap, allowedPaths: [root] });
+  registerRegoExplainDecision(server, { ...config, ...cap, allowedPaths: [root] });
   const env = await callTool<
     ExplainOutput & { explanation?: string; trace: string[]; rulesFired: string[]; note?: string }
   >(server, tool, {
@@ -965,8 +967,9 @@ describe('sizes a JSON trace cannot carry', () => {
   });
 
   it('says where a rule stopped, with values, when a trace would be too large', async () => {
-    const xs = Array.from({ length: 400 }, (_, i) => i);
+    const xs = Array.from({ length: 100 }, (_, i) => i);
     const data = await explained({
+      maxSubprocessBytes: 1024 * 1024,
       query: 'data.pairs.deny',
       files: {
         'p.rego':
@@ -976,7 +979,7 @@ describe('sizes a JSON trace cannot carry', () => {
     });
     expect(data.note).toMatch(/could not be traced/);
     expect(data.rules[0]).toMatchObject({ source: 'counts', status: 'blocked' });
-    expect(data.headline).toContain('`a + b == input.sum` (160000 of 160000)');
+    expect(data.headline).toContain('`a + b == input.sum` (10000 of 10000)');
   });
 });
 
