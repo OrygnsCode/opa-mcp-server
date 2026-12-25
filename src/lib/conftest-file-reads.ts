@@ -1,122 +1,118 @@
 /**
- * Conftest's file-reading built-ins, refused unless the operator allows them.
+ * Keeping a conftest run inside the allowed folders.
  *
- * conftest adds `parse_config_file` and `parse_combined_config_files` to Rego.
- * They read the file named, joined onto the folder of the policy that calls
- * them, so `..` reaches any file on that drive that one of conftest's parsers
- * accepts: a `~/.docker/config.json`, a cloud credentials file, an `.env`.
- * OPA_MCP_ALLOWED_PATHS never sees the name, and an inline policy, which needs
- * no allowed path at all, could read the file and return it in its messages.
- *
- * A Rego built-in can only be called by writing its name, so a policy that
- * does not contain either name cannot call them. The check reads every
- * `.rego` file conftest will load (the inline policy, or each file under
- * the policy path) with comments taken out, and refuses the run when either
- * name is there. OPA_MCP_CONFTEST_FILE_READS opts back in for an operator
- * whose own policies use them.
+ * conftest's file-reading built-ins (see conftest-capabilities.ts) are
+ * refused by its own compiler wherever that is possible. Where it is not, for
+ * want of an `opa` that knows conftest's OPA version, the policies are
+ * scanned for their names here: a Rego built-in can only be called by writing
+ * its name. OPA_MCP_CONFTEST_FILE_READS lifts both, and the check on config
+ * imports in conftest-imports.ts, for an operator whose own policies and
+ * configs need them.
  */
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 
+import { FILE_READING_BUILTINS } from './conftest-capabilities.js';
 import { err } from './errors.js';
-import { settingValue } from './setting-value.js';
+import { allTokens, regoTokens } from './rego-tokens.js';
+import { ON_OFF, settingValue } from './setting-value.js';
 import type { ToolEnvelope } from '../types.js';
 
-const FILE_READING_BUILTINS = /\bparse_(?:config_file|combined_config_files)\b/;
-
-/** Has the operator allowed the file-reading built-ins? */
+/** Has the operator allowed conftest to read files by name? */
 export function conftestFileReadsAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = settingValue(env['OPA_MCP_CONFTEST_FILE_READS'])?.toLowerCase();
-  return value === '1' || value === 'true' || value === 'on' || value === 'yes';
+  const value = settingValue(env['OPA_MCP_CONFTEST_FILE_READS'])?.toLowerCase() ?? '';
+  return Object.hasOwn(ON_OFF, value) && ON_OFF[value] === true;
 }
 
 /**
- * Rego source with its comments blanked out. A `#` starts a comment only
- * outside a string, so strings are skipped over: double-quoted ones with
- * their escapes, `$"..."` template strings, and backtick raw strings. String
- * contents are kept, so a name written inside a string still counts.
+ * The file-reading built-ins that `source` names outside comments and
+ * strings. Source the scanner cannot read to the end counts with everything
+ * in it.
  */
-export function withoutComments(source: string): string {
-  let out = '';
-  let i = 0;
-  while (i < source.length) {
-    const c = source[i]!;
-    if (c === '"' || c === '`') {
-      const end = stringEnd(source, i);
-      out += source.slice(i, end);
-      i = end;
-    } else if (c === '#') {
-      while (i < source.length && source[i] !== '\n') i++;
-    } else {
-      out += c;
-      i++;
-    }
-  }
-  return out;
+export function fileReadingCalls(source: string): string[] {
+  const tokens = regoTokens(source);
+  if (tokens === undefined) return FILE_READING_BUILTINS.filter((name) => source.includes(name));
+  const names = new Set<string>();
+  for (const token of allTokens(tokens)) if (token.kind === 'name') names.add(token.text);
+  return FILE_READING_BUILTINS.filter((name) => names.has(name));
 }
 
-/** Index just past the string that opens at `start`. */
-function stringEnd(source: string, start: number): number {
-  const quote = source[start]!;
-  let i = start + 1;
-  while (i < source.length) {
-    const c = source[i]!;
-    if (quote === '"' && c === '\\') {
-      i += 2;
-      continue;
-    }
-    if (c === quote) return i + 1;
-    if (quote === '"' && c === '\n') return i;
-    i++;
-  }
-  return i;
-}
-
-/** Every `.rego` file at or under `path`. */
-async function regoFiles(path: string): Promise<string[]> {
-  let info;
+/**
+ * Every `.rego` file at or under `path`, through links too, as OPA's loader
+ * follows them.
+ */
+export async function regoFilesUnder(path: string, seen = new Set<string>()): Promise<string[]> {
+  let folder: boolean;
   try {
-    info = await stat(path);
+    folder = (await stat(path)).isDirectory();
   } catch {
     return [];
   }
-  if (!info.isDirectory()) return extname(path).toLowerCase() === '.rego' ? [path] : [];
+  if (!folder) return extname(path).toLowerCase() === '.rego' ? [path] : [];
+  const real = await realpath(path);
+  if (seen.has(real)) return [];
+  seen.add(real);
   const found: string[] = [];
-  for (const entry of await readdir(path, { withFileTypes: true })) {
-    const full = join(path, entry.name);
-    if (entry.isDirectory()) found.push(...(await regoFiles(full)));
-    else if (extname(entry.name).toLowerCase() === '.rego') found.push(full);
+  for (const name of (await readdir(path)).sort()) {
+    found.push(...(await regoFilesUnder(join(path, name), seen)));
   }
   return found;
 }
 
-/**
- * The refusal to return when a policy conftest will load calls a file-reading
- * built-in and the operator has not allowed them, or undefined to go ahead.
- */
-export async function conftestFileReadRefusal(policy: {
-  inline?: string | undefined;
-  paths?: Array<string | undefined>;
-}): Promise<ToolEnvelope<never> | undefined> {
-  if (conftestFileReadsAllowed()) return undefined;
-  const offenders: string[] = [];
-  if (policy.inline !== undefined && FILE_READING_BUILTINS.test(withoutComments(policy.inline))) {
-    offenders.push('<inline>');
-  }
-  for (const path of policy.paths ?? []) {
-    if (path === undefined) continue;
-    for (const file of await regoFiles(path)) {
-      const source = await readFile(file, 'utf8').catch(() => '');
-      if (FILE_READING_BUILTINS.test(withoutComments(source))) offenders.push(file);
-    }
-  }
-  if (offenders.length === 0) return undefined;
+/** The refusal for a policy that calls one of conftest's own built-ins. */
+function refusal(calls: string[], files: string[]): ToolEnvelope<never> {
+  const onlyText = calls.every((c) => c === 'parse_config');
   return err(
     'INVALID_INPUT',
-    'The policy calls parse_config_file or parse_combined_config_files, which read files outside the allowed folders.',
+    `The policy calls ${calls.join(' and ')}, which can read files outside the allowed folders.`,
     {
-      hint: "conftest joins the name they are given onto the policy's own folder, so `..` reaches any file on the drive. An operator whose own policies use them can set OPA_MCP_CONFTEST_FILE_READS=1. To test a config, pass it in `files` or `inlineConfig` instead.",
-      details: { files: offenders },
+      hint: onlyText
+        ? 'parse_config is off because its jsonnet and HOCON parsers read any file the text imports, and conftest cannot allow the others alone. In a test, write the parsed document itself: `deny with input as {"kind": "Pod"}`. An operator whose own policies need parse_config can set OPA_MCP_CONFTEST_FILE_READS=1.'
+        : "conftest joins the name they are given onto the policy's own folder, so `..` reaches any file on the drive. An operator whose own policies use them can set OPA_MCP_CONFTEST_FILE_READS=1. To test a config, pass it in `files` or `inlineConfig` instead.",
+      details: { files },
     },
   );
+}
+
+/**
+ * The refusal to return when a policy conftest will load names a
+ * file-reading built-in, or undefined to go ahead.
+ */
+export async function scanForFileReads(policy: {
+  inline?: string | undefined;
+  paths?: readonly string[] | undefined;
+}): Promise<ToolEnvelope<never> | undefined> {
+  const calls = new Set<string>();
+  const files: string[] = [];
+  const check = (source: string, file: string): void => {
+    const found = fileReadingCalls(source);
+    if (found.length > 0) files.push(file);
+    for (const name of found) calls.add(name);
+  };
+  if (policy.inline !== undefined) check(policy.inline, '<inline>');
+  for (const path of policy.paths ?? []) {
+    for (const file of await regoFilesUnder(path)) {
+      check(await readFile(file, 'utf8').catch(() => ''), file);
+    }
+  }
+  return calls.size > 0 ? refusal([...calls], files) : undefined;
+}
+
+/**
+ * The same refusal read from conftest's compile error, when it compiled
+ * without the built-ins: `p.rego:4: rego_type_error: undefined function
+ * parse_config_file`, or an unsafe variable of that name in `with f as ...`.
+ */
+export function refusedByCompiler(output: string): ToolEnvelope<never> | undefined {
+  const pattern = new RegExp(
+    String.raw`(?:^|\s)(\S[^\n]*?):\d+: rego_\w+_error: (?:undefined function|var) (${FILE_READING_BUILTINS.join('|')})\b`,
+    'g',
+  );
+  const calls = new Set<string>();
+  const files = new Set<string>();
+  for (const [, file, name] of output.matchAll(pattern)) {
+    files.add(file!.replace(/^.*occurred: /, ''));
+    calls.add(name!);
+  }
+  return calls.size > 0 ? refusal([...calls], [...files]) : undefined;
 }

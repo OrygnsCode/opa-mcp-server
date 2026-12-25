@@ -1,5 +1,5 @@
 /**
- * Tests for formatEnvelope — the size-cap and MCP-result wrapper.
+ * Tests for formatEnvelope - the size-cap and MCP-result wrapper.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -12,7 +12,7 @@ const errEnvelope = (): ToolEnvelope<never> => ({
   error: { code: 'INVALID_INPUT', message: 'nope' },
 });
 
-describe('formatEnvelope — basic shape', () => {
+describe('formatEnvelope - basic shape', () => {
   it('wraps a success envelope in MCP content with a single text part', () => {
     const result = formatEnvelope(okEnvelope({ x: 1 }), 100_000);
     expect(result.content).toHaveLength(1);
@@ -35,7 +35,7 @@ describe('formatEnvelope — basic shape', () => {
   });
 });
 
-describe('formatEnvelope — truncation', () => {
+describe('formatEnvelope - truncation', () => {
   it('does not truncate envelopes that fit within maxBytes', () => {
     const result = formatEnvelope(okEnvelope({ x: 'hello' }), 100_000);
     const parsed = JSON.parse(result.content[0]!.text) as ToolEnvelope<{ x: string }>;
@@ -215,7 +215,7 @@ describe('formatEnvelope — truncation', () => {
   });
 });
 
-describe('formatEnvelope — warnings preservation', () => {
+describe('formatEnvelope - warnings preservation', () => {
   it('keeps warnings on the envelope through truncation', () => {
     const env: ToolEnvelope<unknown> = {
       ok: true,

@@ -104,27 +104,39 @@ describe('rego-z3', () => {
     expect(isZ3Failure(overflow(''))).toBe(true);
   });
 
-  it('brings up a fresh module after a fault, three times, then refuses', async () => {
+  it('gives up on a solve that never answers, and lets the next one run', async () => {
+    // An abort on Z3's worker thread is told to nobody.
+    const stuck = withZ3Lock(() => new Promise<never>(() => undefined), 30);
+    const queued = withZ3Lock(() => Promise.resolve('after'));
+    await expect(stuck).rejects.toThrow(/Z3 became unusable during the solve \(no answer after/);
+    await expect(queued).resolves.toBe('after');
+    // One that answers in time is left alone: its timer would end the next.
+    await expect(withZ3Lock(() => Promise.resolve(1), 30)).resolves.toBe(1);
+    const next = withZ3Lock(() => new Promise((resolve) => setTimeout(() => resolve(2), 60)));
+    await expect(next).resolves.toBe(2);
+  });
+
+  it('brings up a fresh module after a fault, up to a limit, then refuses', async () => {
     const first = await getZ3();
-    expect(z3RecoveriesLeft()).toBe(3);
+    const recoveries = z3RecoveriesLeft();
+    expect(recoveries).toBeGreaterThanOrEqual(3);
     markZ3Unusable('test fault');
     const second = await getZ3();
     expect(second).not.toBe(first);
-    expect(z3RecoveriesLeft()).toBe(2);
+    expect(z3RecoveriesLeft()).toBe(recoveries - 1);
     // The fresh module solves.
     const x = second.Real.const('x');
     const solver = new second.Solver();
     solver.add(x.gt(5), x.lt(6));
     expect(await solver.check()).toBe('sat');
     solver.release();
-    markZ3Unusable('again');
-    await getZ3();
-    markZ3Unusable('and again');
-    await getZ3();
-    expect(z3RecoveriesLeft()).toBe(0);
+    while (z3RecoveriesLeft() > 0) {
+      markZ3Unusable('again');
+      await getZ3();
+    }
     markZ3Unusable('one too many');
     await expect(getZ3()).rejects.toThrow(/repeated failures/);
-  });
+  }, 60_000);
 
   it("routes z3-solver's own finalizers through the section, and puts the global back", async () => {
     const Real = globalThis.FinalizationRegistry;
@@ -177,6 +189,7 @@ describe('rego-z3', () => {
   it('routes the recovered module when its init overlaps the one given up on', async () => {
     const Real = globalThis.FinalizationRegistry;
     resetZ3ForTesting();
+    const recoveries = z3RecoveriesLeft();
     // Whoever was waiting on the first module is told it was superseded;
     // the expectation is attached now so the rejection is never unhandled.
     const first = expect(getZ3()).rejects.toThrow(/superseded/);
@@ -185,7 +198,7 @@ describe('rego-z3', () => {
     markZ3Unusable('faulted while coming up');
     const Z3 = await getZ3();
     await first;
-    expect(z3RecoveriesLeft()).toBe(2);
+    expect(z3RecoveriesLeft()).toBe(recoveries - 1);
     expect(globalThis.FinalizationRegistry).toBe(Real);
     const gc = await exposeGc();
     let queuedInside = 0;

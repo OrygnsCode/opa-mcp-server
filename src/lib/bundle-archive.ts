@@ -1,6 +1,6 @@
 /**
- * Reads a bundle archive written by `opa build`, to tell which kind of bundle
- * OPA loaded.
+ * Reads a bundle archive written by `opa build`, to say what it holds and to
+ * tell which kind of bundle OPA loaded.
  *
  * Signature verification runs as `opa build --verification-key`, and OPA
  * before 1.21.3 skipped it for delta bundles: an unsigned bundle holding a
@@ -19,7 +19,7 @@ import { createGunzip } from 'node:zlib';
 
 const BLOCK = 512;
 
-/** Largest PAX or GNU long-name record read into memory. */
+/** Largest PAX or GNU long-name record, or file asked for, read into memory. */
 const MAX_META_BYTES = 1024 * 1024;
 
 /** OPA's name for the operations file of a delta bundle. */
@@ -83,7 +83,16 @@ function paxPath(data: Buffer): string | undefined {
  * header checksum, or input that is not gzip.
  */
 export async function tarGzFileNames(path: string): Promise<string[]> {
+  return (await readTarGz(path)).names;
+}
+
+/** As `tarGzFileNames`, with the text of the entry named `wanted`. */
+async function readTarGz(
+  path: string,
+  wanted?: string,
+): Promise<{ names: string[]; text?: string }> {
   const names: string[] = [];
+  let text: string | undefined;
   let buf: Buffer = Buffer.alloc(0);
   let skip = 0;
   let meta: { type: string; size: number } | undefined;
@@ -104,7 +113,9 @@ export async function tarGzFileNames(path: string): Promise<string[]> {
         const length = padded(meta.size);
         if (buf.length < length) break;
         const data = buf.subarray(0, meta.size);
-        nextName = meta.type === 'x' ? (paxPath(data) ?? nextName) : field(data, 0, data.length);
+        if (meta.type === 'wanted') text = data.toString('utf8');
+        else
+          nextName = meta.type === 'x' ? (paxPath(data) ?? nextName) : field(data, 0, data.length);
         buf = buf.subarray(length);
         meta = undefined;
         continue;
@@ -136,7 +147,13 @@ export async function tarGzFileNames(path: string): Promise<string[]> {
       if (nextName !== undefined) name = nextName;
       nextName = undefined;
 
-      if (type === '0' || type === '\0' || type === '7') names.push(name);
+      if (type === '0' || type === '\0' || type === '7') {
+        names.push(name);
+        if (name === wanted && size <= MAX_META_BYTES) {
+          meta = { type: 'wanted', size };
+          continue;
+        }
+      }
       // A global PAX header ('g'), a link, a directory: nothing to read, but
       // any data it carries still has to be stepped over.
       skip = padded(size);
@@ -164,7 +181,40 @@ export async function tarGzFileNames(path: string): Promise<string[]> {
   if (!ended && (skip > 0 || meta !== undefined || buf.length > 0)) {
     throw new Error('tar archive is truncated');
   }
-  return names;
+  return { names, ...(text !== undefined ? { text } : {}) };
+}
+
+/** What a bundle built by opa holds. */
+export interface BundleContents {
+  /** Policy, data and WASM files, by their path in the bundle. */
+  files: string[];
+  signed: boolean;
+  revision?: string;
+  roots?: string[];
+  /** Rules compiled into the WASM module. */
+  wasmEntrypoints: string[];
+}
+
+/** Read what a bundle archive written by `opa build` holds, or undefined. */
+export async function bundleContents(path: string): Promise<BundleContents | undefined> {
+  try {
+    const { names, text } = await readTarGz(path, '/.manifest');
+    const manifest = JSON.parse(text ?? '{}') as {
+      revision?: string;
+      roots?: string[];
+      wasm?: Array<{ entrypoint?: string }>;
+    };
+    const paths = names.map((name) => name.replace(/^\//, ''));
+    return {
+      files: paths.filter((name) => name !== '.manifest' && name !== '.signatures.json'),
+      signed: paths.includes('.signatures.json'),
+      ...(manifest.revision ? { revision: manifest.revision } : {}),
+      ...(manifest.roots ? { roots: manifest.roots } : {}),
+      wasmEntrypoints: (manifest.wasm ?? []).flatMap((w) => w.entrypoint ?? []),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /**

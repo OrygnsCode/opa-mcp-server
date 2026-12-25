@@ -11,6 +11,7 @@ import {
   diffValues,
   extractResultValue,
   registerRegoPolicyDiff,
+  resultChanges,
   type RegoPolicyDiffOutput,
 } from '../../../src/tools/helpers/policy-diff.js';
 
@@ -106,8 +107,38 @@ describe('extractResultValue()', () => {
     const out = (n: string) => `{"result":[{"expressions":[{"value":${n}}]}]}`;
     const a = out('9007199254740993');
     const b = out('9007199254740992');
-    expect(diffValues(extractResultValue(a), extractResultValue(b))).toEqual([]);
     expect(diffValues(extractResultValue(a, true), extractResultValue(b, true))).toEqual(['.']);
+    // And shows every digit.
+    expect(JSON.stringify(extractResultValue(a))).toBe('9007199254740993');
+    expect(
+      diffValues(extractResultValue(out('1.0'), true), extractResultValue(out('1'), true)),
+    ).toEqual([]);
+  });
+});
+
+// ─── resultChanges() ──────────────────────────────────────────────────────────
+
+describe('resultChanges()', () => {
+  const result = (value: unknown) => ({ shown: value, exact: value });
+
+  it('tells a set by its members, not by where they are in the printed list', () => {
+    const a = result(['a', 'b', 'c']);
+    const b = result(['b', 'bb', 'c']);
+    expect(resultChanges(a, b, new Set(['[]']))).toEqual({
+      changedPaths: ['.'],
+      added: ['bb'],
+      removed: ['a'],
+    });
+    expect(resultChanges(a, b, new Set())).toEqual({ changedPaths: ['[0]', '[1]'] });
+  });
+
+  it('finds sets inside an object, and leaves its lists to their indexes', () => {
+    const a = result({ deny: [{ msg: 'x' }], steps: ['a', 'b'], n: 1 });
+    const b = result({ deny: [], steps: ['a', 'c'], n: 1 });
+    expect(resultChanges(a, b, new Set(['["deny"]']))).toEqual({
+      changedPaths: ['deny', 'steps[1]'],
+      sets: [{ path: 'deny', added: [], removed: [{ msg: 'x' }] }],
+    });
   });
 });
 
@@ -202,6 +233,7 @@ describe('rego_policy_diff tool', () => {
       sourceA: 'package x\nimport rego.v1\nallow if true',
       sourceB: 'package x\nimport rego.v1\nallow if true',
       query: 'data.x.allow',
+      explore: false,
     });
     expect(env.ok).toBe(true);
     expect(env.data?.equal).toBe(true);
@@ -219,6 +251,7 @@ describe('rego_policy_diff tool', () => {
       sourceA: 'package x',
       sourceB: 'package x',
       query: 'data.x.allow',
+      explore: false,
     });
     expect(env.ok).toBe(true);
     expect(env.data?.equal).toBe(false);
@@ -231,7 +264,7 @@ describe('rego_policy_diff tool', () => {
     expect(results).toContain(undefined);
   });
 
-  it('returns equal: true when both sides return undefined (empty result)', async () => {
+  it('calls two undefined results neither equal nor different', async () => {
     mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: opaEmpty });
     mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: opaEmpty });
     const server = makeServer();
@@ -240,11 +273,11 @@ describe('rego_policy_diff tool', () => {
       sourceA: 'package x',
       sourceB: 'package x',
       query: 'data.x.allow',
+      explore: false,
     });
     expect(env.ok).toBe(true);
-    expect(env.data?.equal).toBe(true);
-    expect(env.data?.resultA).toBeUndefined();
-    expect(env.data?.resultB).toBeUndefined();
+    expect(env.data).toMatchObject({ equal: null, definedA: false, definedB: false });
+    expect(env.data?.note).toMatch(/nothing was compared/);
   });
 
   it('echoes the query in output', async () => {
@@ -256,6 +289,7 @@ describe('rego_policy_diff tool', () => {
       sourceA: 'package x',
       sourceB: 'package x',
       query: 'data.x.allow',
+      explore: false,
     });
     expect(env.ok).toBe(true);
     expect(env.data?.query).toBe('data.x.allow');
@@ -275,6 +309,7 @@ describe('rego_policy_diff tool', () => {
       sourceA: 'package bad\n[broken',
       sourceB: 'package x',
       query: 'data.bad.allow',
+      explore: false,
     });
     expect(env.ok).toBe(false);
     expect((env as { error: { code: string } }).error.code).toBe('INVALID_REGO');
@@ -304,6 +339,7 @@ describe('rego_policy_diff tool', () => {
       sourceA: 'package x',
       sourceB: 'package x',
       query: 'data.x.allow',
+      explore: false,
     });
     expect(env.error?.code).toBe('EVAL_ERROR');
     expect(env.error?.message).toBe('Policy A failed to evaluate.');
@@ -322,6 +358,7 @@ describe('rego_policy_diff tool', () => {
       sourceA: 'package x',
       sourceB: 'package bad\n[broken',
       query: 'data.x.allow',
+      explore: false,
     });
     expect(env.ok).toBe(false);
     expect((env as { error: { code: string } }).error.code).toBe('INVALID_REGO');
@@ -427,6 +464,7 @@ describe('rego_policy_diff tool', () => {
       sourceA: 'package x',
       sourceB: 'package x',
       query: 'data.x',
+      explore: false,
     });
     expect(env.ok).toBe(true);
     expect(env.data?.equal).toBe(false);
@@ -464,7 +502,9 @@ describe('rego_policy_diff on a batch of inputs', () => {
   // Answer by policy and by the input piped in: the batch runs in parallel.
   // A allows x == 1, B allows x == 2, and x == 99 raises a conflict in both.
   beforeEach(() => {
+    const rules = JSON.stringify({ virtual: [['data', 'x', 'allow'].map((value) => ({ value }))] });
     mockRun.mockImplementation((_bin, opts) => {
+      if (opts.args[0] === 'deps') return Promise.resolve({ ...okSpawn, stdout: rules });
       const side = opts.args.includes(A) ? 1 : 2;
       const { x } = JSON.parse(opts.stdin!) as { x: number };
       if (x === 99) return Promise.resolve({ ...okSpawn, exitCode: 1, stdout: runtimeError });
@@ -479,6 +519,7 @@ describe('rego_policy_diff on a batch of inputs', () => {
       equal: boolean;
       differing: number;
       errorCount: number;
+      note?: string;
       batch: Array<Record<string, unknown>>;
     }>(server, 'rego_policy_diff', { pathA: A, pathB: B, query: 'data.x.allow', inputs });
   };
@@ -500,8 +541,9 @@ describe('rego_policy_diff on a batch of inputs', () => {
       definedA: false,
       definedB: true,
     });
-    // Undefined on both sides is agreement.
-    expect(env.data?.batch[2]).toEqual({ index: 2, equal: true });
+    // Undefined on both sides is agreement, and said to be that.
+    const undefinedOnBoth = { index: 2, equal: true, definedA: false, definedB: false };
+    expect(env.data?.batch[2]).toEqual(undefinedOnBoth);
   });
 
   it('reports a runtime error in its own entry and compares the rest', async () => {
@@ -509,7 +551,53 @@ describe('rego_policy_diff on a batch of inputs', () => {
     expect(env.ok).toBe(true);
     expect(env.data?.errorCount).toBe(1);
     expect(env.data?.batch[0]).toMatchObject({ index: 0, error: { code: 'EVAL_ERROR' } });
-    expect(env.data?.batch[1]).toEqual({ index: 1, equal: true });
+    expect(env.data?.batch[1]).toMatchObject({ index: 1, equal: true, definedA: false });
+  });
+
+  it('calls a batch no policy gave a value for neither equal nor different', async () => {
+    const env = await diff([{ x: 3 }, { x: 4 }]);
+    expect(env.data).toMatchObject({ equal: null, differing: 0 });
+    expect(env.data?.note).toMatch(/nothing was compared/);
+  });
+
+  it('gives up the results before the verdict when the response is too large', async () => {
+    const long = 'x'.repeat(2000);
+    mockRun.mockImplementation((_bin, opts) => {
+      if (opts.args.at(-1)!.includes('walk(')) return Promise.resolve({ ...okSpawn, exitCode: 1 });
+      const side = opts.args.includes(A) ? 'a' : 'b';
+      const { x } = JSON.parse(opts.stdin!) as { x: number };
+      const value = x % 10 === 0 ? { side, long } : { long };
+      return Promise.resolve({ ...okSpawn, stdout: opaResult(value) });
+    });
+    const inputs = Array.from({ length: 40 }, (_, x) => ({ x }));
+    const cap = async (maxResponseBytes: number) => {
+      const server = makeServer();
+      const allowedPaths = [fixturePath()];
+      registerRegoPolicyDiff(server, { ...baseConfig, allowedPaths, maxResponseBytes });
+      const env = await callTool<{ batch: Array<Record<string, unknown>> }>(
+        server,
+        'rego_policy_diff',
+        { pathA: A, pathB: B, query: 'data.x', inputs },
+      );
+      expect(env.data).toMatchObject({ equal: false, differing: 4 });
+      expect(env.data?.batch.filter((e) => e['equal'] === false).map((e) => e['index'])).toEqual([
+        0, 10, 20, 30,
+      ]);
+      return env.data!.batch;
+    };
+    const some = await cap(20_000);
+    expect(some).toHaveLength(40);
+    expect(some[0]).toHaveProperty('resultA.side', 'a');
+    const few = await cap(1500);
+    expect(few).toHaveLength(4);
+    expect(few[0]).toEqual({
+      index: 0,
+      equal: false,
+      definedA: true,
+      definedB: true,
+      changedPaths: ['side'],
+      resultsOmitted: true,
+    });
   });
 
   it('fails once when a policy does not compile, since no input can fix that', async () => {
@@ -519,6 +607,22 @@ describe('rego_policy_diff on a batch of inputs', () => {
     const env = await diff(Array.from({ length: 12 }, (_, x) => ({ x })));
     expect(env.error?.code).toBe('INVALID_REGO');
     expect(mockRun.mock.calls.length).toBeLessThan(24);
+  });
+
+  it('refuses a file name where the content belongs, and points out rounded integers', async () => {
+    const byName = await diff([{ x: 1 }, 'input.json']);
+    expect(byName.error?.message).toMatch(/`inputs\[1\]` is the text "input\.json"/);
+    const server = makeServer();
+    registerRegoPolicyDiff(server, baseConfig);
+    const source = await callTool(server, 'rego_policy_diff', {
+      sourceA: 'authz.rego',
+      sourceB: 'package x',
+      query: 'data.x.allow',
+    });
+    expect(source.error?.hint).toBe('Pass the file as `pathA`.');
+    // eslint-disable-next-line no-loss-of-precision -- what a client's JSON is read into
+    const rounded = await diff([{ x: 1, id: 9007199254740993 }]);
+    expect(rounded.warnings?.[0]).toMatch(/`inputs\[0\]\.id` arrived as/);
   });
 
   it('refuses inputs together with input', async () => {

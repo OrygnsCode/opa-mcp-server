@@ -11,7 +11,13 @@
  * through.
  */
 import { err } from '../../lib/errors.js';
-import { OpaAuthError, OpaHttpError, type OpaClient } from '../../lib/opa-client.js';
+import {
+  isRecord,
+  OpaAuthError,
+  OpaHttpError,
+  OpaNotOpaError,
+  type OpaClient,
+} from '../../lib/opa-client.js';
 import type { ToolEnvelope } from '../../types.js';
 
 export const SYSTEM_ROOT = 'system';
@@ -41,7 +47,8 @@ const refused = new WeakMap<OpaClient, number>();
  * The first names of the protected namespaces. `system` always; the
  * configured authorization decision's, read from the Config API on every call
  * that needs it, under its own time limit. When the API is off, slow or needs
- * rights the token lacks, only `system` is known.
+ * rights the token lacks, only `system` is known. A server that answers it
+ * with something else is not OPA, and must not be reported as written to.
  */
 async function protectedRoots(opa: OpaClient): Promise<Roots> {
   const roots = new Set([SYSTEM_ROOT]);
@@ -52,15 +59,17 @@ async function protectedRoots(opa: OpaClient): Promise<Roots> {
       method: 'GET',
       path: '/v1/config',
       signal: AbortSignal.timeout(CONFIG_READ_TIMEOUT_MS),
+      accepts: (body) => isRecord(body['result']),
     });
     refused.delete(opa);
-    const decision = config?.result?.default_authorization_decision;
+    const decision = config.result?.default_authorization_decision;
     if (typeof decision === 'string') {
       const root = decision.replace(/^\/+/, '').split('/')[0];
       if (root) roots.add(root);
       return { roots, decision };
     }
   } catch (e) {
+    if (e instanceof OpaNotOpaError) throw e;
     if (
       e instanceof OpaAuthError ||
       (e instanceof OpaHttpError && [401, 403, 404].includes(e.status))

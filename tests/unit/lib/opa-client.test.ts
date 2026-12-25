@@ -2,8 +2,8 @@
  * Direct unit tests for OpaClient.
  *
  * The tool-layer tests already exercise OpaClient through fetch
- * mocks. These tests pin the wire-level details — URL construction,
- * header propagation, body serialization, error mapping — so a future
+ * mocks. These tests pin the wire-level details - URL construction,
+ * header propagation, body serialization, error mapping - so a future
  * refactor of OpaClient can't silently change them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +13,10 @@ import {
   OpaAuthError,
   OpaClient,
   OpaHttpError,
+  OpaNotOpaError,
+  OpaRedirectError,
   OpaTimeoutError,
+  OpaTokenError,
   OpaUnreachableError,
   OpaUrlCredentialsError,
   redactUrlCredentials,
@@ -228,16 +231,98 @@ describe('Response handling', () => {
     expect(data.result[0]?.id).toBe('x');
   });
 
-  it('returns text payload when Content-Type is not JSON', async () => {
+  it('reads the document whatever type a gateway puts on it', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"result":true}'));
+    const client = new OpaClient(baseConfig);
+    expect(await client.request({ method: 'POST', path: '/v1/data/x' })).toEqual({ result: true });
+  });
+
+  it.each([
+    ['a sign-in page', '<html>Sign in</html>', 'text/html; charset=utf-8', 'text/html'],
+    ['plain text', 'OK', 'text/plain', 'text/plain'],
+    ['no body', '', 'application/json', 'HTTP 200 without a body'],
+    ['JSON that is no object', '["ok"]', 'application/json', 'JSON that is not an OPA answer'],
+  ])('refuses a success with %s: the server is not OPA', async (_name, body, type, got) => {
     fetchMock.mockResolvedValueOnce(
-      new Response('plain text body', {
-        status: 200,
-        headers: { 'Content-Type': 'text/plain' },
+      new Response(body, { status: 200, headers: { 'Content-Type': type } }),
+    );
+    const failure = await new OpaClient(baseConfig)
+      .request({ method: 'GET', path: '/health' })
+      .catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(OpaNotOpaError);
+    expect((failure as OpaNotOpaError).got).toBe(got);
+  });
+
+  it('takes an answer without a body only where OPA gives one', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
+    const client = new OpaClient(baseConfig);
+    await expect(
+      client.request({ method: 'PUT', path: '/v1/data/x', body: 1, emptyOk: true }),
+    ).resolves.toBeUndefined();
+    await expect(client.request({ method: 'GET', path: '/v1/data/x' })).rejects.toBeInstanceOf(
+      OpaNotOpaError,
+    );
+  });
+
+  it('asks the caller what the endpoint can answer', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ status: 'UP' }));
+    await expect(
+      new OpaClient(baseConfig).request({
+        method: 'GET',
+        path: '/v1/policies',
+        accepts: (body) => Array.isArray(body['result']),
+      }),
+    ).rejects.toBeInstanceOf(OpaNotOpaError);
+  });
+});
+
+describe('redirects', () => {
+  const redirected = async (
+    location: string | undefined,
+    path = '/v1/data/f2/allow',
+    opaUrl = 'http://opa.example.com',
+  ): Promise<OpaRedirectError> => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, {
+        status: 301,
+        ...(location === undefined ? {} : { headers: { Location: location } }),
       }),
     );
-    const client = new OpaClient(baseConfig);
-    const data = await client.request<string>({ method: 'GET', path: '/x' });
-    expect(data).toBe('plain text body');
+    const failure = await new OpaClient({ ...baseConfig, opaUrl })
+      .request({ method: 'POST', path, body: { input: { suspended: true } } })
+      .catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(OpaRedirectError);
+    // Followed, a 301 would turn the POST into a GET without its input.
+    expect(lastCall().init.redirect).toBe('manual');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockClear();
+    return failure as OpaRedirectError;
+  };
+
+  it('is never followed, and names the OPA_URL it points to', async () => {
+    const e = await redirected('https://opa.example.com/v1/data/f2/allow');
+    expect(e.status).toBe(301);
+    expect(e.target?.opaUrl).toBe('https://opa.example.com');
+    const prefixed = await redirected('/opa/v1/data/f2/allow');
+    expect(prefixed.target?.opaUrl).toBe('http://opa.example.com/opa');
+  });
+
+  it('shows no user name, password or query of the address', async () => {
+    const e = await redirected('https://bob:hunter2@sso.example.com/login?state=s3cret#t');
+    expect(e.target).toEqual({ address: 'https://sso.example.com/login' });
+    expect(JSON.stringify(e) + e.message).not.toMatch(/hunter2|bob|s3cret/);
+  });
+
+  it('suggests nothing for a redirect to the same address, or without one', async () => {
+    const same = await redirected('/v1/data/f2/allow');
+    expect(same.target).toEqual({ address: 'http://opa.example.com/v1/data/f2/allow' });
+    expect((await redirected(undefined)).target).toBeUndefined();
+    expect((await redirected('http://[')).target).toBeUndefined();
+  });
+
+  it('knows the one OPA sends for a name that ends in a slash', async () => {
+    const e = await redirected('/v1/data/odd/trail', '/v1/data/odd/trail%2F');
+    expect(e.target?.dropsSlash).toBe(true);
   });
 });
 
@@ -273,6 +358,66 @@ describe('Error mapping', () => {
     );
   });
 
+  it.each([
+    [
+      'a refused connection',
+      Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8181'), { code: 'ECONNREFUSED' }),
+      { code: 'ECONNREFUSED', reason: 'connect ECONNREFUSED 127.0.0.1:8181' },
+    ],
+    [
+      // localhost, which has two addresses.
+      'an error per address',
+      Object.assign(new AggregateError([new Error('connect ECONNREFUSED ::1:8181')], ''), {
+        code: 'ECONNREFUSED',
+      }),
+      { code: 'ECONNREFUSED', reason: 'connect ECONNREFUSED ::1:8181' },
+    ],
+    [
+      'OpenSSL',
+      Object.assign(
+        new Error(
+          '00550100:error:0A0000C6:SSL routines:tls_get_more_records:packet length too long:ssl\\record.c:663:\n',
+        ),
+        { code: 'ERR_SSL_PACKET_LENGTH_TOO_LONG' },
+      ),
+      { code: 'ERR_SSL_PACKET_LENGTH_TOO_LONG', reason: 'packet length too long' },
+    ],
+  ])('says why the connection failed: %s', async (_name, cause, expected) => {
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed', { cause }));
+    const failure = (await new OpaClient(baseConfig)
+      .request({ method: 'GET', path: '/x' })
+      .catch((e: unknown) => e)) as OpaUnreachableError;
+    expect({ code: failure.code, reason: failure.reason }).toEqual(expected);
+  });
+
+  it("does not repeat fetch's own message, which can quote the token", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('"Bearer s3cret" is an invalid header value.'));
+    const failure = (await new OpaClient(baseConfig)
+      .request({ method: 'GET', path: '/x' })
+      .catch((e: unknown) => e)) as OpaUnreachableError;
+    expect(failure.reason).toBeUndefined();
+    expect(failure.message).not.toContain('s3cret');
+  });
+
+  it('refuses a token no header can carry before sending anything', async () => {
+    const client = new OpaClient({ ...baseConfig, opaToken: 'one\ntwo' });
+    await expect(client.request({ method: 'GET', path: '/x' })).rejects.toBeInstanceOf(
+      OpaTokenError,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("carries the 401's reason, whether a token was sent, and never the token", async () => {
+    fetchMock.mockResolvedValueOnce(
+      okJson({ code: 'unauthorized', message: 'reader-token-1 may not write' }, 401),
+    );
+    const failure = (await new OpaClient({ ...baseConfig, opaToken: 'reader-token-1' })
+      .request({ method: 'PUT', path: '/v1/policies/x', rawBody: '' })
+      .catch((e: unknown) => e)) as OpaAuthError;
+    expect(failure.reason).toBe('<OPA_TOKEN> may not write');
+    expect(failure.tokenSent).toBe(true);
+  });
+
   it('throws OpaHttpError with status and body for non-2xx non-401 responses', async () => {
     fetchMock.mockResolvedValueOnce(okJson({ message: 'bad request' }, 400));
     const client = new OpaClient(baseConfig);
@@ -299,7 +444,7 @@ describe('Error mapping', () => {
 describe('Timeouts', () => {
   it('aborts the request when httpTimeoutMs elapses', async () => {
     // Build a fetch mock that ignores the abort signal and never
-    // resolves on its own — but fetch in real Node does respect the
+    // resolves on its own - but fetch in real Node does respect the
     // AbortSignal, so we simulate it by rejecting when aborted.
     fetchMock.mockImplementation(
       (_url, init) =>
@@ -325,19 +470,47 @@ describe('Timeouts', () => {
         ok: true,
         status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
-        json: () =>
-          new Promise((_resolve, reject) => {
+        body: new ReadableStream({
+          start: (controller) => {
             (init as RequestInit).signal?.addEventListener('abort', () => {
-              reject(new DOMException('This operation was aborted', 'AbortError'));
+              controller.error(new DOMException('This operation was aborted', 'AbortError'));
             });
-          }),
-        text: () => Promise.resolve(''),
+          },
+        }),
       } as unknown as Response),
     );
     const client = new OpaClient({ ...baseConfig, httpTimeoutMs: 50 });
     await expect(client.request({ method: 'GET', path: '/x' })).rejects.toBeInstanceOf(
       OpaTimeoutError,
     );
+  });
+
+  it('stops reading an answer that is larger than the limit', async () => {
+    let sent = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        sent += 1000;
+        controller.enqueue(new Uint8Array(1000).fill(0x20));
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    fetchMock.mockResolvedValue(new Response(endless));
+    const client = new OpaClient({ ...baseConfig, maxSubprocessBytes: 10_000 });
+    await expect(client.request({ method: 'GET', path: '/x' })).rejects.toThrow(
+      /more than 10000 bytes/,
+    );
+    expect(cancelled).toBe(true);
+    expect(sent).toBeLessThan(15_000);
+  });
+
+  it('keeps the token out of an answer that quotes the request', async () => {
+    fetchMock.mockResolvedValue(okJson({ result: { header: 'Bearer s3cret-token' } }));
+    const client = new OpaClient({ ...baseConfig, opaToken: 's3cret-token' });
+    const answer = await client.request({ method: 'GET', path: '/x' });
+    expect(answer).toEqual({ result: { header: 'Bearer <OPA_TOKEN>' } });
   });
 
   it('does not blame the timer for a refusal that lands after it fired', async () => {

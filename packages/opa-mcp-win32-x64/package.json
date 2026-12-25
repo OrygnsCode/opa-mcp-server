@@ -1,7 +1,7 @@
 {
   "name": "@orygn/opa-mcp-win32-x64",
-  "version": "0.13.0",
-  "description": "OPA binary (Windows x64) bundled for @orygn/opa-mcp. Installed automatically as an optional dependency; do not depend on it directly.",
+  "version": "0.15.0",
+  "description": "OPA and Regal binaries (Windows x64) bundled for @orygn/opa-mcp. Installed automatically as an optional dependency; do not depend on it directly.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/OrygnsCode/opa-mcp-server",
   "repository": {
@@ -19,6 +19,7 @@
   ],
   "files": [
     "opa.exe",
+    "regal.exe",
     "LICENSE"
   ],
   "preferUnplugged": true,
@@ -28,5 +29,6 @@
   "publishConfig": {
     "access": "public"
   },
-  "opaVersion": "1.23.3"
+  "opaVersion": "1.23.3",
+  "regalVersion": "0.45.0"
 }

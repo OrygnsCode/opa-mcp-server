@@ -123,7 +123,12 @@ allow if data.misc.admins[_].name == input.user
       ]),
     );
     const labels = node(out.schema, 'metadata.labels');
-    expect(labels?.['additionalProperties']).toEqual({ type: 'string' });
+    expect(labels).toEqual({
+      anyOf: [
+        { type: 'object', additionalProperties: { type: 'string' } },
+        { type: 'array', items: { type: 'string' } },
+      ],
+    });
     expect(node(out.schema, 'ports.[].number')).toEqual({ type: 'number' });
   });
 

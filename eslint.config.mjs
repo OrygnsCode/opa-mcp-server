@@ -13,7 +13,7 @@ export default [
       'node_modules/**',
       '*.config.mjs',
       '*.config.ts',
-      // Manual smoke / debug scripts — gitignored, never committed,
+      // Manual smoke / debug scripts - gitignored, never committed,
       // intentionally console-heavy for human-readable output.
       'smoke-*.mjs',
       // Soundness fuzzer: an opt-in developer tool, console-heavy by design.

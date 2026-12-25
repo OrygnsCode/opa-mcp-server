@@ -262,6 +262,15 @@ function detect(src: string): Detected {
   return { ...base, getter: forced || 'file', local: true, scheme: 'file' };
 }
 
+/**
+ * `ghcr.io/org/policies:v1`, the form conftest push takes: a host with a dot
+ * in its name, then a repository. conftest knows only a few registries by
+ * their host, and takes the rest for a folder.
+ */
+function looksLikeRegistry(url: string): boolean {
+  return /^[a-z0-9](?:[a-z0-9-]*\.)+[a-z]{2,}\/[\w./-]+(?::[\w.-]+|@sha256:[0-9a-f]+)?$/i.test(url);
+}
+
 /** Every value of a query parameter, from a source string. */
 function queryValues(src: string, name: string): string[] {
   const q = src.indexOf('?');
@@ -295,7 +304,9 @@ export function readPullSource(url: string): PullSourceResult {
     return {
       ok: false,
       message: `conftest pull would read a path on this machine: ${url}`,
-      hint: `conftest links to or copies a local path, a file:// URL or a git:: source on this machine, which reaches files outside the allowed folders. ${LOCAL_HINT}`,
+      hint: looksLikeRegistry(url)
+        ? `For an OCI registry, name the scheme: oci://${url}. A folder on this machine needs no pull: pass it to conftest_test as \`policy\`.`
+        : `conftest links to or copies a local path, a file:// URL or a git:: source on this machine, which reaches files outside the allowed folders. ${LOCAL_HINT}`,
     };
   }
   if (found.getter === 'hg') {

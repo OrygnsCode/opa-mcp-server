@@ -7,11 +7,12 @@
  * tool repeats so each tool file can stay focused on its own logic.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { statSync } from 'node:fs';
 
 import type { Config } from '../config.js';
 import { allowedRoots, awaitClientRoots, LAUNCH_DIR_REFUSALS } from './client-roots.js';
-import { err } from './errors.js';
+import { err, Refusal } from './errors.js';
 import { logger } from './logger.js';
 import { formatEnvelope, type McpToolResult, type Shrink } from './output.js';
 import { validatePath, type PathValidationOptions } from './security.js';
@@ -65,7 +66,10 @@ export function mapSubprocessFailure(
       'OUTPUT_TOO_LARGE',
       `${binary} produced more output than the capture limit (OPA_MCP_MAX_SUBPROCESS_BYTES) allows, and was stopped.`,
       {
-        hint: 'Narrow the query, input or data. A trace (the explain tools, rego_test with explain) grows with the square of the data iterated, so a comprehension over a large collection produces hundreds of megabytes from a small policy; evaluate without a trace to get the result, or raise OPA_MCP_MAX_SUBPROCESS_BYTES if a run is meant to be that large.',
+        hint:
+          binary !== 'opa'
+            ? 'Name fewer files or folders, or raise OPA_MCP_MAX_SUBPROCESS_BYTES.'
+            : 'Narrow the query, input or data. A trace (the explain tools, rego_test with explain) grows with the square of the data iterated, so a comprehension over a large collection produces hundreds of megabytes from a small policy; evaluate without a trace to get the result, or raise OPA_MCP_MAX_SUBPROCESS_BYTES if a run is meant to be that large.',
         details: { durationMs: result.durationMs },
       },
     );
@@ -122,6 +126,9 @@ export function missingBinaryHint(
   }
   if (packaged === 'plugin' && binary === 'opa') {
     return `The plugin brings OPA for Windows x64, macOS and Linux (x64 and arm64). On any other platform, install OPA (${page}) or set OPA_BINARY to the absolute path of the binary.`;
+  }
+  if (packaged === 'plugin' && binary === 'regal') {
+    return `The plugin brings Regal for Windows x64, Apple silicon and Linux (x64 and arm64). On any other platform, install Regal (${page}) or set REGAL_BINARY to the absolute path of the binary.`;
   }
   return `Install ${name} (${page}) or set ${binary.toUpperCase()}_BINARY to the absolute path of the binary.`;
 }
@@ -293,7 +300,7 @@ function messagesFor(
       noRoots: {
         message:
           'File-based tools are disabled: OPA_MCP_ALLOWED_PATHS is not set, and the client does not share its folders (MCP roots).',
-        hint: `${SET_ALLOWED_PATHS} Inline \`source\` works without it.`,
+        hint: `${SET_ALLOWED_PATHS} Tools that take the policy as text (\`source\`) work without it.`,
       },
     };
   }
@@ -373,6 +380,9 @@ export function fileToolsOff(config: Config): { message: string; hint: string } 
   return messagesFor(roots, config).noRoots;
 }
 
+/** Where the relative paths of the call in progress led, for its result. */
+const placements = new AsyncLocalStorage<Record<string, string>>();
+
 /**
  * Validate a list of input paths against the allowed roots: the
  * OPA_MCP_ALLOWED_PATHS list, or the client's roots when that is not set.
@@ -382,7 +392,7 @@ export function fileToolsOff(config: Config): { message: string; hint: string } 
 export function validatePaths(
   paths: string[],
   config: Config,
-  options: { mustExist?: boolean; write?: boolean } = {},
+  options: Pick<PathValidationOptions, 'mustExist' | 'write' | 'follows' | 'ignore'> = {},
 ): { ok: true; resolved: string[] } | { ok: false; error: ToolEnvelope<never> } {
   const roots = allowedRoots(config);
   const pathOptions: PathValidationOptions = { ...options, ...messagesFor(roots, config) };
@@ -392,7 +402,10 @@ export function validatePaths(
     if (!result.ok) {
       return { ok: false, error: result.error! };
     }
-    if (result.resolved !== undefined) resolved.push(result.resolved);
+    if (result.resolved === undefined) continue;
+    resolved.push(result.resolved);
+    const placed = placements.getStore();
+    if (result.placed && placed) placed[path] = result.resolved;
   }
   return { ok: true, resolved };
 }
@@ -411,9 +424,21 @@ export async function withToolEnvelope<T>(
     // Paths are checked against the client's roots when OPA_MCP_ALLOWED_PATHS
     // is unset; a call made right after the handshake waits for them.
     await awaitClientRoots(config);
-    const envelope = await body();
-    return formatEnvelope(envelope, config.maxResponseBytes, options.shrink);
+    const placed: Record<string, string> = {};
+    const envelope = await placements.run(placed, body);
+    return formatEnvelope(
+      Object.keys(placed).length > 0 ? { ...envelope, resolvedPaths: placed } : envelope,
+      config.maxResponseBytes,
+      options.shrink,
+    );
   } catch (e) {
+    if (e instanceof Refusal) return formatEnvelope(e.envelope, config.maxResponseBytes);
+    if (e instanceof RangeError && /call stack/i.test(e.message)) {
+      return formatEnvelope(
+        err('INVALID_INPUT', 'The policy or a document is nested too deeply to work on.'),
+        config.maxResponseBytes,
+      );
+    }
     const message = e instanceof Error ? e.message : 'An unknown error occurred';
     // Log the full error (with stack) server-side, but never return a raw stack
     // trace to the client: it leaks absolute filesystem paths and is not

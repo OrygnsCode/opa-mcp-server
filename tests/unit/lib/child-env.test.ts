@@ -9,6 +9,8 @@
  * against a real `opa`. These cover the branches that are awkward to reach that
  * way -- Windows casing, the opt-in passthrough, absent variables.
  */
+import { spawnSync } from 'node:child_process';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ALLOWED_CHILD_ENV_VARS, buildChildEnv } from '../../../src/lib/child-env.js';
@@ -37,7 +39,7 @@ const source: NodeJS.ProcessEnv = {
   OPA_MCP_LOG_FILE: '/tmp/x.log',
 };
 
-describe('buildChildEnv — secrets', () => {
+describe('buildChildEnv - secrets', () => {
   it('passes no secret from the server environment to the child', () => {
     const env = buildChildEnv(undefined, source);
 
@@ -77,7 +79,7 @@ describe('buildChildEnv — secrets', () => {
   });
 });
 
-describe('buildChildEnv — what the child still needs', () => {
+describe('buildChildEnv - what the child still needs', () => {
   it("switches off regal's own update check in the child", () => {
     const env = buildChildEnv(undefined, source);
     expect(env['REGAL_DISABLE_VERSION_CHECK']).toBe('1');
@@ -111,7 +113,7 @@ describe('buildChildEnv — what the child still needs', () => {
   });
 });
 
-describe('buildChildEnv — explicit caller values', () => {
+describe('buildChildEnv - explicit caller values', () => {
   it('includes variables the caller passes', () => {
     const env = buildChildEnv({ CUSTOM: 'value' }, source);
     expect(env['CUSTOM']).toBe('value');
@@ -120,6 +122,27 @@ describe('buildChildEnv — explicit caller values', () => {
   it('lets the caller override an allow-listed value', () => {
     const env = buildChildEnv({ PATH: '/override' }, source);
     expect(env['PATH']).toBe('/override');
+  });
+});
+
+describe.runIf(process.platform === 'win32')('blocking what Windows always supplies', () => {
+  const seenBy = (block: string): NodeJS.ProcessEnv => {
+    const child = spawnSync(
+      process.execPath,
+      ['-e', 'process.stdout.write(JSON.stringify(process.env))'],
+      { env: buildChildEnv(undefined, { ...process.env, OPA_MCP_BLOCK_ENV: block }) },
+    );
+    return JSON.parse(child.stdout.toString()) as NodeJS.ProcessEnv;
+  };
+  const value = (env: NodeJS.ProcessEnv, name: string): string | undefined =>
+    env[Object.keys(env).find((k) => k.toUpperCase() === name) ?? ''];
+
+  it('withholds a blocked name from the child instead of letting the system fill it in', () => {
+    const env = seenBy('USERNAME,userdomain,UserProfile,TEMP,HOMEPATH');
+    for (const name of ['USERNAME', 'USERDOMAIN', 'USERPROFILE', 'TEMP', 'HOMEPATH']) {
+      expect(value(env, name) ?? '', name).toBe('');
+    }
+    expect(value(env, 'PATH')).toBeTruthy();
   });
 });
 
@@ -176,7 +199,7 @@ describe('buildChildEnv - OPA_MCP_BLOCK_ENV opt-out', () => {
   });
 });
 
-describe('buildChildEnv — OPA_MCP_PASSTHROUGH_ENV opt-in', () => {
+describe('buildChildEnv - OPA_MCP_PASSTHROUGH_ENV opt-in', () => {
   it('forwards a named variable', () => {
     const env = buildChildEnv(undefined, {
       ...source,
@@ -214,7 +237,7 @@ describe('buildChildEnv — OPA_MCP_PASSTHROUGH_ENV opt-in', () => {
   });
 });
 
-describe('buildChildEnv — Windows casing', () => {
+describe('buildChildEnv - Windows casing', () => {
   it('matches an allow-listed name case-insensitively on win32', () => {
     // Windows environment names are case-insensitive, and the casing in
     // process.env follows whatever the parent process used, so `Path` is as

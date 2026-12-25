@@ -2,9 +2,9 @@
   "manifest_version": "0.2",
   "name": "@orygn/opa-mcp",
   "display_name": "OPA MCP",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Author, validate, debug, and explain Open Policy Agent (OPA) Rego policies through any MCP-compatible client.",
-  "long_description": "Wraps the OPA CLI (opa fmt, check, eval, test, build, sign, etc.), the OPA REST API (policies, data, decisions, compile), and the Regal linter. Provides higher-level helper tools that explain decisions, generate test skeletons, describe policies, and suggest fixes.",
+  "long_description": "Runs your Rego policies through the real opa, regal and conftest. Evaluate a policy on many inputs at once, explain why a request was denied with the values that did not match, find the input on which two versions decide differently, test, lint and migrate, check Kubernetes and Terraform configs, and work with a running OPA server.",
   "author": {
     "name": "Daniel Okwor",
     "email": "daniel@orygn.tech",

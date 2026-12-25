@@ -5,16 +5,29 @@
  * `validatePath` to prevent reading or writing outside the
  * agreed-upon roots.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 import { err } from './errors.js';
+import { networkLinkOnTheWay, networkShare, placeRelative, plainPath } from './path-spelling.js';
 import type { ToolEnvelope } from '../types.js';
+
+export { windowsDrivePath } from './path-spelling.js';
 
 export interface PathValidationResult {
   ok: boolean;
   resolved?: string;
+  /** The path was relative and more than one folder is allowed, so say where it led. */
+  placed?: true;
   error?: ToolEnvelope<never>;
 }
 
@@ -26,6 +39,14 @@ export interface PathValidationOptions {
    * are refused; see `PROTECTED_NAMES`.
    */
   write?: boolean;
+  /**
+   * Which links inside a folder the program given it follows: `all` (opa and
+   * conftest), or `files` for one that opens a linked file and does not enter
+   * a linked folder (regal, opa fmt). Default `all`.
+   */
+  follows?: 'all' | 'files';
+  /** Names the program is told to skip, as opa's `--ignore` takes them. */
+  ignore?: readonly string[];
   /** Message and hint when there are no roots at all. */
   noRoots?: { message: string; hint: string };
   /** Hint for a path outside the roots. */
@@ -156,7 +177,7 @@ const isDirAt = (p: string) => {
  * worktree's commondir. A bare repository (`repo.git`) or the git folder of
  * a `.git` file layout (`.bare`) holds hooks and a config as `.git` does.
  */
-function isGitFolder(p: string): boolean {
+export function isGitFolder(p: string): boolean {
   return (
     isFileAt(join(p, 'HEAD')) &&
     ((isDirAt(join(p, 'objects')) && isDirAt(join(p, 'refs'))) || isFileAt(join(p, 'commondir')))
@@ -187,10 +208,13 @@ function hooksPathOf(top: string): string | undefined {
   const configs = [join(gitdir, 'config')];
   try {
     const common = readFileSync(join(gitdir, 'commondir'), 'utf8').trim();
-    if (common !== '') configs.unshift(join(resolve(gitdir, common), 'config'));
+    const folder = resolve(gitdir, common);
+    if (common !== '' && networkShare(folder) === undefined)
+      configs.unshift(join(folder, 'config'));
   } catch {
     // Not a worktree.
   }
+  configs.push(join(gitdir, 'config.worktree'));
   let hooks: string | undefined;
   for (const file of configs) {
     let text: string;
@@ -201,11 +225,12 @@ function hooksPathOf(top: string): string | undefined {
     }
     let section = '';
     for (const raw of text.split('\n')) {
-      const line = raw.trim();
-      const header = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"[^"]*")?\s*\]/.exec(line);
+      let line = raw.trim();
+      const header = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"[^"]*")?\s*\]\s*/.exec(line);
       if (header) {
         section = header[1]!.toLowerCase();
-        continue;
+        // The first setting may follow on the same line.
+        line = line.slice(header[0].length);
       }
       const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*)$/.exec(line);
       if (section === 'core' && kv && kv[1]!.toLowerCase() === 'hookspath') {
@@ -234,10 +259,14 @@ function gitWriteProblem(p: string, roots: string[]): string | undefined {
       const hooks = hooksPathOf(d);
       if (hooks !== undefined) {
         let real = hooks;
-        try {
-          real = canonical(hooks);
-        } catch {
-          // Not there yet: compare as configured.
+        // A hooks folder on a network share is compared as configured:
+        // looking it up would connect to the host the repository names.
+        if (networkShare(hooks) === undefined) {
+          try {
+            real = canonical(hooks);
+          } catch {
+            // Not there yet: compare as configured.
+          }
         }
         if (isUnderRoots(p, [real], WINDOWS))
           return "the repository's hooks folder (core.hooksPath)";
@@ -358,17 +387,52 @@ function windowsSpellingProblem(resolved: string): string | undefined {
 }
 
 /**
- * A link at any depth under the folder `dir` whose target is outside `roots`.
- *
- * opa, regal and conftest follow links, junctions and symlinks alike, when
- * they walk a folder, so a folder inside a root with a link in it read
- * whatever the link pointed at. A link that stays inside the roots is
- * followed here too, since its target may hold a link that does not. A
- * dangling link leads nowhere a read can reach and is skipped.
+ * Files no policy tool reads, by name, that a project often links to from
+ * outside: the interpreter in a virtual environment, a license kept at the top
+ * of a larger repository. Any other link is taken for one that is followed:
+ * opa goes by the name of the link, conftest by that of the file it leads to,
+ * and what either reads grows with their releases.
  */
-function escapingLinkUnder(dir: string, realRoots: string[]): string | undefined {
+const NEVER_READ =
+  /^(?:(?:python|pypy|node|ruby|perl|bash|sh)[\d.]*(?:\.exe)?|(?:readme|licen[cs]e|notice|changelog|contributing|authors)(?:\.(?:md|rst))?)$/i;
+
+/** The name of a link, and of each file it leads to in turn. */
+function namesOnTheWay(link: string): string[] {
+  const names = [basename(link)];
+  try {
+    for (let at = link; names.length <= 40 && lstatSync(at).isSymbolicLink();) {
+      at = resolve(dirname(at), readlinkSync(at));
+      names.push(basename(at));
+    }
+  } catch {
+    // Gone since it was found.
+  }
+  return names;
+}
+
+/**
+ * A link at any depth under the folder `dir` whose target is outside `roots`
+ * and that the program given the folder would follow.
+ *
+ * opa and conftest follow links, junctions and symlinks alike, when they walk
+ * a folder, so a folder inside a root with a link in it read whatever the
+ * link pointed at. A link that stays inside the roots is followed here too,
+ * since its target may hold a link that does not. A dangling link leads
+ * nowhere a read can reach and is skipped.
+ */
+function escapingLinkUnder(
+  dir: string,
+  realRoots: string[],
+  shares: ReadonlySet<string>,
+  follows: 'all' | 'files',
+  ignore: readonly string[],
+): string | undefined {
+  // Only names without a pattern: whether a pattern skips an entry is the
+  // program's own reading, which this could get wrong.
+  const skipped = new Set(ignore.filter((name) => !/[*?[\]\\/{}]/.test(name)));
   const pending = [dir];
   const seen = new Set<string>();
+  const plain = new Set<string>();
   while (pending.length > 0) {
     const current = pending.pop()!;
     if (seen.has(current)) continue;
@@ -380,16 +444,21 @@ function escapingLinkUnder(dir: string, realRoots: string[]): string | undefined
       continue;
     }
     for (const entry of entries) {
+      if (skipped.has(entry.name)) continue;
       const full = join(current, entry.name);
       if (entry.isSymbolicLink()) {
+        if (networkLinkOnTheWay(full, shares, plain) !== undefined) return full;
         let target: string;
         try {
           target = canonical(full);
         } catch {
           continue;
         }
+        const folder = isDirectory(target);
+        if (folder ? follows === 'files' : namesOnTheWay(full).every((n) => NEVER_READ.test(n)))
+          continue;
         if (!isUnderRoots(target, realRoots, false)) return full;
-        if (isDirectory(target)) pending.push(target);
+        if (folder) pending.push(target);
       } else if (entry.isDirectory()) {
         pending.push(full);
       }
@@ -399,26 +468,9 @@ function escapingLinkUnder(dir: string, realRoots: string[]): string | undefined
 }
 
 /**
- * A Windows drive path spelled the way Git Bash, Cygwin or WSL write it:
- * `/c/Users/x`, `/cygdrive/c/Users/x`, `/mnt/c/Users/x`. Node on Windows reads
- * `/c/Users/x` as `\c\Users\x` on the current drive, which is never what an
- * agent running in one of those shells meant, so it was refused as outside
- * the allowed roots. Returns the drive spelling (`C:\Users\x`), or the path
- * unchanged off Windows, for any other shape, and when a real top-level folder
- * of that name exists on the current drive.
- */
-export function windowsDrivePath(inputPath: string): string {
-  if (!WINDOWS) return inputPath;
-  const m = /^\/(cygdrive\/|mnt\/)?([a-zA-Z])(?:\/(.*))?$/.exec(inputPath);
-  if (!m) return inputPath;
-  const top = m[1] !== undefined ? m[1].slice(0, -1) : m[2]!;
-  if (existsSync(resolve(`/${top}`))) return inputPath;
-  return `${m[2]!.toUpperCase()}:\\${(m[3] ?? '').replace(/\//g, '\\')}`;
-}
-
-/**
  * Resolve `inputPath` and confirm it is contained within at least one
- * `allowedRoots` entry. Returns the resolved absolute path on success.
+ * `allowedRoots` entry. Returns the resolved absolute path on success. A
+ * relative path is looked up in the allowed folders; see `placeRelative`.
  *
  * Two checks, both of which must pass. The first is syntactic: `..` segments
  * are collapsed without touching the disk and the result must sit under a
@@ -448,10 +500,94 @@ export function validatePath(
     };
   }
 
-  inputPath = windowsDrivePath(inputPath);
-  const resolved = isAbsolute(inputPath) ? resolve(inputPath) : resolve(process.cwd(), inputPath);
+  const plain = plainPath(inputPath);
+  if ('problem' in plain) {
+    return {
+      ok: false,
+      error: err('INVALID_INPUT', `The path is ${plain.problem}: ${inputPath}`),
+    };
+  }
   const resolvedRoots = allowedRoots.map((r) => resolve(r));
   const outsideHint = options.outsideHint ?? DEFAULT_OUTSIDE_HINT;
+  // A root that is itself a link, or spelled with a short name, compares
+  // correctly only in canonical form. A root that does not exist stays as
+  // written; nothing under it can resolve to it anyway.
+  const realRoots = resolvedRoots.map((r) => {
+    try {
+      return canonical(r);
+    } catch {
+      return r;
+    }
+  });
+  const shares = new Set(
+    [...resolvedRoots, ...realRoots].map(networkShare).filter((s) => s !== undefined),
+  );
+  const offNetwork = (p: string): boolean => {
+    const share = networkShare(p);
+    return (
+      (share === undefined || shares.has(share)) && networkLinkOnTheWay(p, shares) === undefined
+    );
+  };
+
+  let resolved: string;
+  let placed: true | undefined;
+  if (isAbsolute(plain.path)) {
+    resolved = resolve(plain.path);
+  } else {
+    const inside = (p: string): boolean =>
+      isUnderRoots(p, resolvedRoots, WINDOWS) || isUnderRoots(p, realRoots, WINDOWS);
+    const choice = placeRelative(plain.path, resolvedRoots, {
+      inside,
+      exists: (p) => {
+        // Counted as there, so that the checks below refuse it by name.
+        if (!offNetwork(p)) return true;
+        try {
+          lstatSync(p);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      same: (p) => {
+        try {
+          return offNetwork(p) ? canonical(p) : p;
+        } catch {
+          return p;
+        }
+      },
+      create: options.write === true && options.mustExist !== true,
+    });
+    if (choice.ambiguous !== undefined) {
+      return {
+        ok: false,
+        error: err(
+          'INVALID_INPUT',
+          `The relative path ${inputPath} could mean ${choice.ambiguous.length} places.`,
+          {
+            hint: `Several folders are allowed; pass the absolute path: ${choice.ambiguous.slice(0, 5).join(' or ')}.`,
+          },
+        ),
+      };
+    }
+    if (choice.looked !== undefined) {
+      const looked = choice.looked;
+      const missingRoot = resolvedRoots.length === 1 && !existsSync(resolvedRoots[0]!);
+      if (options.mustExist && !missingRoot) {
+        return {
+          ok: false,
+          error: err('PATH_NOT_FOUND', `Path does not exist: ${inputPath}`, {
+            hint: 'A relative path is looked up in the allowed folders.',
+            details: { lookedAt: looked.slice(0, 5) },
+          }),
+        };
+      }
+      resolved = looked[0]!;
+    } else {
+      // Outside every root, spelled as a shell would read it, for the message.
+      resolved = choice.resolved ?? resolve(resolvedRoots[0]!, plain.path);
+    }
+    if (choice.resolved !== undefined && new Set(realRoots).size > 1) placed = true;
+  }
 
   const spelling = windowsSpellingProblem(resolved);
   if (spelling !== undefined) {
@@ -459,6 +595,16 @@ export function validatePath(
       ok: false,
       error: err('PATH_NOT_ALLOWED', `Path is not allowed: ${spelling}: ${inputPath}`, {
         hint: 'Windows rewrites such a path before it opens it, so the file opened would not be the one checked. Spell the path without a trailing dot or space in any part, a colon after the drive, or a \\\\?\\ prefix.',
+        details: { resolved },
+      }),
+    };
+  }
+
+  if (!WINDOWS && resolved.includes(':')) {
+    return {
+      ok: false,
+      error: err('PATH_NOT_ALLOWED', `Path is not allowed: it contains a colon: ${inputPath}`, {
+        hint: 'opa reads what comes before a colon as the place to load a file at and opens what comes after it, which is another path than the one checked. Rename the folder or file.',
         details: { resolved },
       }),
     };
@@ -475,6 +621,10 @@ export function validatePath(
       hint: outsideHint,
       details: { resolved, allowedRoots },
     });
+
+  // Before the disk is touched at all: Windows connects to the host a network
+  // path names, and offers it the account's credentials, just to look.
+  if (!offNetwork(resolved)) return { ok: false, error: outsideRoots() };
 
   // Phase 2: real location. This is the decision.
   const location = realLocation(resolved);
@@ -500,17 +650,6 @@ export function validatePath(
       }),
     };
   }
-  // A root that is itself a link, or spelled with a short name, compares
-  // correctly only in canonical form. A root that does not exist stays as
-  // written; nothing under it can resolve to it anyway.
-  const realRoots = resolvedRoots.map((r) => {
-    try {
-      return canonical(r);
-    } catch {
-      return r;
-    }
-  });
-
   // A write target inside a protected folder, by spelling or by real
   // location: a link or a short name (`GIT~1`) leads to the same folder.
   const protectedTarget = (): PathValidationResult | undefined => {
@@ -576,7 +715,13 @@ export function validatePath(
   if (refused) return refused;
 
   if (location.exists && isDirectory(location.path)) {
-    const link = escapingLinkUnder(location.path, realRoots);
+    const link = escapingLinkUnder(
+      location.path,
+      realRoots,
+      shares,
+      options.follows ?? 'all',
+      options.ignore ?? [],
+    );
     if (link !== undefined) {
       return {
         ok: false,
@@ -584,7 +729,7 @@ export function validatePath(
           'PATH_NOT_ALLOWED',
           `The folder holds a link that leads outside the allowed roots: ${link}`,
           {
-            hint: 'opa, regal and conftest follow links inside a folder they load. Remove the link, or pass the files you mean directly.',
+            hint: 'Links inside a folder are followed when it is loaded. Pass the folder that holds the policies, or the files themselves.',
             details: { resolved, link, allowedRoots },
           },
         ),
@@ -595,7 +740,7 @@ export function validatePath(
   // The syntactic path is returned, not the canonical one: on macOS the
   // system temp directory is itself a link, and tools compare and report
   // paths as the caller spelled them.
-  return { ok: true, resolved };
+  return { ok: true, resolved, ...(placed ? { placed } : {}) };
 }
 
 /** Convenience: returns true if the path is a directory (after validation). */

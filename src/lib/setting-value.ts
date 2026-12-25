@@ -7,6 +7,18 @@
  */
 const UNSET_PLACEHOLDER_RE = /^(?:\$\{user_config\.[^}]*\}|<UNKNOWN>)$/;
 
+/** What a setting that is on or off may say. Anything else is not guessed at. */
+export const ON_OFF: Readonly<Record<string, boolean>> = {
+  1: true,
+  true: true,
+  yes: true,
+  on: true,
+  0: false,
+  false: false,
+  no: false,
+  off: false,
+};
+
 /** The value, trimmed, or undefined when it is blank or an app's placeholder. */
 export function settingValue(raw: string | undefined): string | undefined {
   const value = raw?.trim();

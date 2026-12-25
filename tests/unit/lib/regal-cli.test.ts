@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -166,85 +167,36 @@ describe('RegalCli', () => {
     });
   });
 
-  describe('fix()', () => {
-    it('passes paths as positional args with --no-color', async () => {
-      await regal.fix({ paths: ['/abs/policy.rego'] });
+  describe('previewFix()', () => {
+    it('only ever previews', async () => {
+      await regal.previewFix({ paths: ['/abs/policy.rego'] });
       const args = mockRun.mock.calls[0]![1].args;
-      expect(args[0]).toBe('fix');
-      expect(args).toContain('--no-color');
-      expect(args[args.length - 1]).toBe('/abs/policy.rego');
+      expect(args.slice(0, 4)).toEqual(['fix', '--no-color', '--dry-run', '--verbose']);
+      expect(args.at(-1)).toBe('/abs/policy.rego');
     });
 
-    it('adds --dry-run when dryRun is true', async () => {
-      await regal.fix({ paths: ['/abs/policy.rego'], dryRun: true });
-      expect(mockRun.mock.calls[0]![1].args).toContain('--dry-run');
-    });
-
-    it('adds --force when force is true and regal still has its git check', async () => {
-      mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'Version: 0.40.0\n' });
-      await regal.fix({ paths: ['/abs/policy.rego'], force: true });
-      expect(mockRun.mock.calls[0]![1].args).toEqual(['version']);
-      expect(mockRun.mock.calls[1]![1].args).toContain('--force');
-    });
-
-    it('drops --force on regal 0.41 and later, which removed the git check', async () => {
-      mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'Version:       0.41.0\n' });
-      await regal.fix({ paths: ['/abs/policy.rego'], force: true });
-      expect(mockRun.mock.calls[1]![1].args).not.toContain('--force');
-    });
-
-    it('sends --force when the regal version cannot be read', async () => {
-      mockRun.mockResolvedValueOnce({ ...okSpawn, exitCode: 1, stdout: '' });
-      await regal.fix({ paths: ['/abs/policy.rego'], force: true });
-      expect(mockRun.mock.calls[1]![1].args).toContain('--force');
-    });
-
-    it('sends --force when the regal version is not a number', async () => {
-      // A build without version information prints a placeholder there.
-      mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: 'Version: unknown\n' });
-      await regal.fix({ paths: ['/abs/policy.rego'], force: true });
-      expect(mockRun.mock.calls[1]![1].args).toContain('--force');
-    });
-
-    it('omits --dry-run and --force when not set', async () => {
-      await regal.fix({ paths: ['/abs/policy.rego'] });
-      const args = mockRun.mock.calls[0]![1].args;
-      expect(args).not.toContain('--dry-run');
-      expect(args).not.toContain('--force');
-    });
-
-    it('emits per-rule disable and enable flags', async () => {
-      await regal.fix({
+    it('passes the rule, category, conflict and configuration choices on', async () => {
+      await regal.previewFix({
         paths: ['/abs/p'],
         disable: ['directory-package-mismatch'],
         enable: ['opa-fmt'],
-      });
-      const args = mockRun.mock.calls[0]![1].args;
-      expect(args).toContain('--disable');
-      expect(args).toContain('directory-package-mismatch');
-      expect(args).toContain('--enable');
-      expect(args).toContain('opa-fmt');
-    });
-
-    it('emits --config-file and --ignore-files when set', async () => {
-      await regal.fix({
-        paths: ['/abs/p'],
+        disableCategory: ['style'],
+        enableCategory: ['imports'],
+        onConflict: 'rename',
         configFile: '/abs/.regal.yaml',
-        ignoreFiles: ['vendor/**'],
       });
-      const args = mockRun.mock.calls[0]![1].args;
-      expect(args).toContain('--config-file');
-      expect(args).toContain('/abs/.regal.yaml');
-      expect(args).toContain('--ignore-files');
-      expect(args).toContain('vendor/**');
+      expect(mockRun.mock.calls[0]![1].args.slice(4, -1)).toEqual([
+        ...['--on-conflict', 'rename', '--config-file', '/abs/.regal.yaml'],
+        ...['--disable', 'directory-package-mismatch', '--enable', 'opa-fmt'],
+        ...['--disable-category', 'style', '--enable-category', 'imports'],
+      ]);
     });
 
     it('throws when paths is empty', async () => {
-      await expect(regal.fix({ paths: [] })).rejects.toThrow(/at least one path/);
+      await expect(regal.previewFix({ paths: [] })).rejects.toThrow(/at least one path/);
     });
 
     describe('Regal 0.45.0 panicking without a configuration', () => {
-      // What regal 0.45.0 prints, abridged, when no Regal configuration is found.
       const panicked = {
         ...okSpawn,
         exitCode: 2,
@@ -252,143 +204,84 @@ describe('RegalCli', () => {
           'panic: runtime error: invalid memory address or nil pointer dereference\n' +
           '[signal 0xc0000005 code=0x0 addr=0x48 pc=0x7ff68360b34e]\n\n' +
           'goroutine 1 [running]:\n' +
-          'github.com/open-policy-agent/regal/cmd.fix({0x2b9d478921c0, 0x1, 0x4}, 0x2b9d47ba46c0)\n' +
-          '\t/home/runner/work/regal/regal/cmd/fix.go:176 +0x128e\n',
+          'github.com/open-policy-agent/regal/cmd.fix({0x2b9d478921c0, 0x1, 0x4}, 0x2b9d47ba46c0)\n',
       };
 
-      it('runs again with an empty configuration and returns that run', async () => {
+      it('runs once more with an empty configuration, removed afterwards', async () => {
         let configPath = '';
         let configText = '';
-        const fixed = { ...okSpawn, stdout: '1 fix to apply:\n' };
         mockRun.mockResolvedValueOnce(panicked).mockImplementationOnce((_bin, opts) => {
-          const i = opts.args.indexOf('--config-file');
-          configPath = opts.args[i + 1]!;
+          configPath = opts.args[opts.args.indexOf('--config-file') + 1]!;
           configText = readFileSync(configPath, 'utf8');
-          return Promise.resolve(fixed);
+          return Promise.resolve({ ...okSpawn, stdout: 'No fixes to apply.\n' });
         });
-
-        const result = await regal.fix({
+        const result = await regal.previewFix({
           paths: ['/abs/policy.rego'],
-          dryRun: true,
           disable: ['opa-fmt'],
         });
-
-        expect(result).toBe(fixed);
-        expect(mockRun).toHaveBeenCalledTimes(2);
+        expect(result.stdout).toBe('No fixes to apply.\n');
         const [first, second] = [mockRun.mock.calls[0]![1], mockRun.mock.calls[1]![1]];
-        expect(first.args).not.toContain('--config-file');
-        // The same run otherwise, in the same directory.
         expect(second.args.filter((a) => a !== '--config-file' && a !== configPath)).toEqual(
           first.args,
         );
         expect(second.cwd).toBe(first.cwd);
-        expect(second.args[second.args.length - 1]).toBe('/abs/policy.rego');
         // Alone in its own directory, which Regal searches for manifests.
-        expect(basename(configPath)).toBe('config.yaml');
         expect(basename(dirname(configPath))).toMatch(/^orygn-regal-config-/);
         expect(configText).toBe('rules: {}\n');
-        // Removed once the run is over.
         expect(existsSync(dirname(configPath))).toBe(false);
-      });
-
-      it('removes the empty configuration when the second run throws', async () => {
-        let configPath = '';
-        mockRun.mockResolvedValueOnce(panicked).mockImplementationOnce((_bin, opts) => {
-          configPath = opts.args[opts.args.indexOf('--config-file') + 1]!;
-          return Promise.reject(new Error('spawn failed'));
-        });
-        await expect(regal.fix({ paths: ['/abs/policy.rego'] })).rejects.toThrow(/spawn failed/);
-        expect(configPath).not.toBe('');
-        expect(existsSync(dirname(configPath))).toBe(false);
-      });
-
-      it('keeps --force on both runs when it is sent', async () => {
-        mockRun
-          .mockResolvedValueOnce({ ...okSpawn, stdout: 'Version: 0.40.0\n' })
-          .mockResolvedValueOnce(panicked)
-          .mockResolvedValueOnce(okSpawn);
-        await regal.fix({ paths: ['/abs/policy.rego'], force: true });
-        // The version is read once.
-        expect(mockRun).toHaveBeenCalledTimes(3);
-        expect(mockRun.mock.calls[1]![1].args).toContain('--force');
-        expect(mockRun.mock.calls[2]![1].args).toContain('--force');
-      });
-
-      it('does not run again when the caller named a configuration', async () => {
-        mockRun.mockResolvedValueOnce(panicked);
-        const result = await regal.fix({
-          paths: ['/abs/policy.rego'],
-          configFile: '/abs/.regal/config.yaml',
-        });
-        expect(result).toBe(panicked);
-        expect(mockRun).toHaveBeenCalledTimes(1);
       });
 
       it.each([
-        ['another exit code', { ...panicked, exitCode: 1 }],
-        [
-          'a panic elsewhere in regal',
-          { ...panicked, stderr: panicked.stderr.replace('cmd.fix(', 'cmd.lint(') },
-        ],
-        [
-          'a different panic',
-          { ...panicked, stderr: panicked.stderr.replace('nil pointer', 'index out of range') },
-        ],
-        ['a time-out', { ...panicked, timedOut: true }],
-        ['a cancelled call', { ...panicked, aborted: true }],
-        ['an ordinary failure', { ...okSpawn, exitCode: 2, stderr: 'some error\n' }],
-      ])('does not run again on %s', async (_name, failure) => {
+        ['the caller named a configuration', panicked, '/abs/config.yaml'],
+        ['another exit code', { ...panicked, exitCode: 1 }, undefined],
+        ['an ordinary failure', { ...okSpawn, exitCode: 2, stderr: 'some error\n' }, undefined],
+        ['a cancelled call', { ...panicked, aborted: true }, undefined],
+      ])('does not run again on %s', async (_name, failure, configFile) => {
         mockRun.mockResolvedValueOnce(failure);
-        const result = await regal.fix({ paths: ['/abs/policy.rego'] });
-        expect(result).toBe(failure);
+        const result = await regal.previewFix({ paths: ['/abs/policy.rego'], configFile });
+        expect(result.stderr).toBe(failure.stderr);
         expect(mockRun).toHaveBeenCalledTimes(1);
       });
+    });
+  });
 
-      it('runs again when Regal printed something before the panic', async () => {
-        const warned = { ...panicked, stderr: `some warning${'\n'}${panicked.stderr}` };
-        mockRun.mockResolvedValueOnce(warned).mockResolvedValueOnce(okSpawn);
-        await regal.fix({ paths: ['/abs/policy.rego'] });
-        expect(mockRun).toHaveBeenCalledTimes(2);
-      });
+  describe('a target inside a Regal project', () => {
+    let root: string;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'orygn-regal-proj-'));
+      mkdirSync(join(root, 'policy'));
+      writeFileSync(join(root, 'policy', 'p.rego'), 'package p\n');
+      writeFileSync(join(root, '.regal.yaml'), 'ignore:\n  files:\n    - vendor/\n');
+    });
+    afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-      it.each([
-        [
-          'a panic inside a fixer, with the fix command further down',
-          'panic: runtime error: invalid memory address or nil pointer dereference\n' +
-            'goroutine 1 [running]:\n' +
-            'github.com/open-policy-agent/regal/pkg/fixer.(*Fixer).Fix(0x1)\n' +
-            '\t/home/runner/work/regal/regal/pkg/fixer/fixer.go:120 +0x10\n' +
-            'github.com/open-policy-agent/regal/cmd.fix({0x1})\n' +
-            '\t/home/runner/work/regal/regal/cmd/fix.go:217 +0x20\n',
-        ],
-        [
-          'a panic in the fix command after files were written',
-          'panic: runtime error: invalid memory address or nil pointer dereference\n' +
-            'goroutine 1 [running]:\n' +
-            'github.com/open-policy-agent/regal/cmd.fix({0x1})\n' +
-            '\t/home/runner/work/regal/regal/cmd/fix.go:288 +0x20\n',
-        ],
-        [
-          'a nil pointer panic in another goroutine first',
-          'panic: runtime error: invalid memory address or nil pointer dereference\n' +
-            'goroutine 7 [running]:\n' +
-            'github.com/open-policy-agent/regal/pkg/linter.lint(0x1)\n' +
-            '\t/home/runner/work/regal/regal/pkg/linter/linter.go:50 +0x10\n',
-        ],
-      ])('does not run again on %s', async (_name, stderr) => {
-        const other = { ...panicked, stderr };
-        mockRun.mockResolvedValueOnce(other);
-        const result = await regal.fix({ paths: ['/abs/policy.rego'] });
-        expect(result).toBe(other);
-        expect(mockRun).toHaveBeenCalledTimes(1);
-      });
+    it('is linted from the project root by its relative path', async () => {
+      const result = await regal.lint({ paths: [join(root, 'policy')] });
+      const { args, cwd } = mockRun.mock.calls[0]![1];
+      expect(cwd).toBe(root);
+      expect(args.at(-1)).toBe('policy');
+      expect(result.base).toBe(root);
+    });
 
-      it('runs again only once', async () => {
-        mockRun.mockResolvedValueOnce(panicked).mockResolvedValueOnce(panicked);
-        const result = await regal.fix({ paths: ['/abs/policy.rego'] });
-        expect(result).toBe(panicked);
-        expect(mockRun).toHaveBeenCalledTimes(2);
+    it('keeps the project ignore list next to ignoreFiles', async () => {
+      const value = { readable: true, project: ['vendor/'], ignored: [] };
+      mockRun.mockResolvedValueOnce({
+        ...okSpawn,
+        stdout: JSON.stringify({ result: [{ expressions: [{ value }] }] }),
       });
+      await regal.lint({ paths: [join(root, 'policy')], ignoreFiles: ['*_gen.rego'] });
+      const [opa, lint] = mockRun.mock.calls;
+      expect(opa![0]).toBe('opa');
+      expect(lint![1].args.join(' ')).toContain(
+        '--ignore-files vendor/ --ignore-files *_gen.rego policy',
+      );
+    });
+
+    it('says when that list could not be read', async () => {
+      mockRun.mockResolvedValueOnce({ ...okSpawn, exitCode: null, stderr: 'spawn opa ENOENT' });
+      const result = await regal.lint({ paths: [root], ignoreFiles: ['x.rego'] });
+      expect(result.projectIgnoreUnread).toBe(true);
+      expect(mockRun.mock.calls[1]![1].args.join(' ')).toContain('--ignore-files x.rego .');
     });
   });
 

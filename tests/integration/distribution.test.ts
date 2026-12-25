@@ -170,9 +170,9 @@ describe('dist/server.js boots and serves the MCP protocol', () => {
     }
   });
 
-  it('responds to tools/list with all 52 registered tools', async () => {
+  it('responds to tools/list with all 50 tools', async () => {
     const result = await client!.listTools();
-    expect(result.tools).toHaveLength(52);
+    expect(result.tools).toHaveLength(50);
     const names = result.tools.map((t) => t.name);
     expect(names).toContain('rego_format');
     expect(names).toContain('opa_health');

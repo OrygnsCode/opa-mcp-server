@@ -19,11 +19,12 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { Config } from '../../config.js';
 import {
   DELTA_BUNDLE_FAILURE,
-  isKeyOrAlgorithmError,
   readSignaturesSummary,
+  signingKeyHint,
 } from '../../lib/bundle-signatures.js';
 import { err, ok } from '../../lib/errors.js';
 import { OpaCli, type SignInput } from '../../lib/opa-cli.js';
+import { opaErrorLine } from '../../lib/opa-message.js';
 import { usableCwd } from '../../lib/opa-paths.js';
 import {
   mapSubprocessFailure,
@@ -44,30 +45,21 @@ const SIGNATURES_FILE = '.signatures.json';
 const MTIME_SLACK_MS = 2000;
 
 const OpaBundleSignInput = {
-  bundle: z
-    .string()
-    .min(1)
-    .describe(
-      'Path to a bundle directory. Must be inside an allowed root. An archive is refused, since OPA reads the signature from inside it; build a signed archive with `opa_bundle_build` and `signingKey`.',
-    ),
+  bundle: z.string().min(1).describe('Bundle folder, not an archive. Inside an allowed root.'),
   signingKey: z
     .string()
     .min(1)
     .describe(
-      'Path to the PEM private key (RSA or ECDSA), or for HMAC algorithms a file holding the secret. Must be inside an allowed root.',
+      'PEM private key (RSA or ECDSA), or a file holding the HMAC secret. Inside an allowed root.',
     ),
   signingAlg: z
     .string()
     .optional()
-    .describe(
-      'Signing algorithm: RS256 (default), RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512, HS256, HS384, HS512.',
-    ),
+    .describe('RS256 (default), RS384, RS512, or the same three of PS, ES and HS.'),
   claimsFile: z
     .string()
     .optional()
-    .describe(
-      'Path to a JSON file of extra claims to sign, such as {"keyid": "...", "scope": "..."}. Must be inside an allowed root.',
-    ),
+    .describe('JSON file of extra claims to sign, such as {"keyid": "...", "scope": "..."}.'),
 };
 
 export interface OpaBundleSignOutput {
@@ -109,12 +101,7 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
     {
       title: 'Sign OPA bundle',
       description:
-        'Sign a bundle directory with `opa sign`. ' +
-        'A directory is signed in place: `.signatures.json` is written into it. OPA 1.23 and later name the files relative to the bundle root, the folder holding `.manifest`, so the directory can be moved or renamed; earlier versions name them `<directory name>/<file>`, so it must keep its name. Either way it verifies with `opa_bundle_verify`, or with `opa build` or `opa run --bundle <name>` from its parent, under an OPA on the same side of 1.23 as the one that signed it. ' +
-        'A directory whose `.manifest` sits in a subfolder is refused under OPA 1.23 and later, which roots the bundle there. ' +
-        'An archive is refused: OPA reads the signature from inside it, so a signed archive comes from `opa_bundle_build` with `signingKey`. ' +
-        'The key is a PEM private key (RSA or ECDSA); for HMAC algorithms pass a file holding the secret. Extra claims such as `keyid` and `scope` come from `claimsFile`. ' +
-        'Returns the path written, the algorithm, and the number of files covered.',
+        'Sign a bundle folder in place with `opa sign`: writes `.signatures.json` into it. For a signed archive use opa_bundle_build with `signingKey`. OPA 1.23+ names the files relative to the folder holding `.manifest`, so the folder can be renamed; earlier versions name them `<folder>/<file>`, so it must keep its name. Verify under an OPA on the same side of 1.23 as the one that signed.',
       inputSchema: z.strictObject(OpaBundleSignInput),
       annotations: {
         readOnlyHint: false,
@@ -209,13 +196,16 @@ export function registerOpaBundleSign(server: McpServer, config: Config): void {
         if (result.exitCode !== 0) {
           const notWritable = notWritableFailure(`${result.stdout}\n${result.stderr}`);
           if (notWritable) return notWritable;
-          if (isKeyOrAlgorithmError(`${result.stdout}\n${result.stderr}`)) {
-            return err('INVALID_INPUT', 'The signing key or algorithm could not be used.', {
-              hint: 'signingKey must be a PEM private key, or for HS256, HS384 and HS512 a file holding the secret, and signingAlg one OPA supports.',
+          const why = opaErrorLine(result.stdout, result.stderr);
+          const said = why ? `: ${why}` : '';
+          const hint = signingKeyHint(`${result.stdout}\n${result.stderr}`);
+          if (hint !== undefined) {
+            return err('INVALID_INPUT', `The signing key or algorithm could not be used${said}.`, {
+              hint,
               details: streams,
             });
           }
-          return err('INVALID_BUNDLE', 'opa sign failed.', { details: streams });
+          return err('INVALID_BUNDLE', `opa sign failed${said}.`, { details: streams });
         }
 
         // Exit 0 is not the claim; the file is. A signature that was not

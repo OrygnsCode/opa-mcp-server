@@ -68,7 +68,7 @@ beforeEach(async () => {
   // build; mocked subprocess won't write the file, so we pre-create it
   // wherever a happy-path test points.
   outputBundle = join(workDir, `bundle-${Math.random().toString(36).slice(2)}.tar.gz`);
-  await writeFile(outputBundle, 'fake bundle bytes', 'utf8');
+  await writeFile(outputBundle, tarGz([{ name: '/data.json', data: '{}' }]));
 });
 
 afterEach(() => {
@@ -195,12 +195,11 @@ describe('opa_bundle_build', () => {
   });
 
   it('returns what opa warned about, such as files left out of a re-rooted bundle', async () => {
-    mockRun.mockResolvedValueOnce(
-      spawnSuccess(
-        '',
+    mockRun.mockImplementationOnce(async (bin, o) => ({
+      ...(await writesArchive(SNAPSHOT)(bin, o)),
+      stderr:
         'Warning: bundle "b5" is rooted at "b5\\\\inner", which contains its manifest. These files are not included in the bundle:\n  b5\\data.json\n  b5\\policy.rego\n',
-      ),
-    );
+    }));
     const server = makeServer();
     registerBundleTools(server, {
       ...baseConfig,
@@ -218,7 +217,7 @@ describe('opa_bundle_build', () => {
   });
 
   it('leaves warnings out when opa printed none', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess(''));
+    mockRun.mockImplementationOnce(writesArchive(SNAPSHOT));
     const server = makeServer();
     registerBundleTools(server, {
       ...baseConfig,
@@ -404,7 +403,10 @@ describe('opa_bundle_build', () => {
     });
 
     it('is not claimed verified when the archive opa wrote cannot be read', async () => {
-      mockRun.mockResolvedValueOnce(spawnSuccess(''));
+      mockRun.mockImplementationOnce(async () => {
+        await writeFile(outputBundle, 'not an archive');
+        return spawnSuccess('');
+      });
       const env = await buildWithKey();
       expect(env.ok).toBe(false);
       expect(env.error?.code).toBe('UNKNOWN_ERROR');
@@ -412,28 +414,23 @@ describe('opa_bundle_build', () => {
     });
   });
 
-  it('does not read the archive when nothing was to be verified', async () => {
-    // outputBundle holds placeholder bytes that are not an archive.
-    mockRun.mockResolvedValueOnce(
-      spawnFailure(1, '', 'error: load error: delta bundles do not support signature verification'),
-    );
+  it('still succeeds, and says so, when the archive opa wrote cannot be read back', async () => {
+    mockRun.mockImplementationOnce(async () => {
+      await writeFile(outputBundle, 'not an archive');
+      return spawnSuccess('');
+    });
     const server = makeServer();
     registerBundleTools(server, {
       ...baseConfig,
       allowedPaths: [...baseConfig.allowedPaths, workDir],
     });
-    const failed = await callTool(server, 'opa_bundle_build', {
-      paths: [fixturePath('policies', 'valid')],
-      output: outputBundle,
-    });
-    expect(failed.error?.code).toBe('INVALID_REGO');
-
-    mockRun.mockResolvedValueOnce(spawnSuccess(''));
-    const built = await callTool(server, 'opa_bundle_build', {
+    const built = await callTool<{ warnings?: string[] }>(server, 'opa_bundle_build', {
       paths: [fixturePath('policies', 'valid')],
       output: outputBundle,
     });
     expect(built.ok, JSON.stringify(built.error)).toBe(true);
+    expect(built.data?.warnings).toEqual([expect.stringContaining('could not be read back')]);
+    expect(built.data).not.toHaveProperty('signed');
   });
 
   it('rejects a verificationKey outside allowed roots', async () => {
@@ -475,8 +472,11 @@ describe('opa_bundle_build', () => {
     expect(env.error?.code).toBe('PATH_NOT_ALLOWED');
   });
 
-  it('maps non-zero exit to INVALID_REGO', async () => {
-    mockRun.mockResolvedValueOnce(spawnFailure(1, 'invalid bundle source'));
+  it.each([
+    ['error: load error: 1 error occurred: a.rego:3: rego_parse_error: x', 'INVALID_REGO'],
+    ['error: load error: bundle x: archive read failed: unexpected EOF', 'INVALID_BUNDLE'],
+  ])('puts what opa printed in the message: %s', async (stdout, code) => {
+    mockRun.mockResolvedValueOnce(spawnFailure(1, '', stdout));
     const server = makeServer();
     registerBundleTools(server, {
       ...baseConfig,
@@ -486,7 +486,55 @@ describe('opa_bundle_build', () => {
       paths: [fixturePath('policies', 'valid')],
       output: outputBundle,
     });
-    expect(env.error?.code).toBe('INVALID_REGO');
+    expect(env.error?.code).toBe(code);
+    expect(env.error?.message).toContain(stdout.split(': ').at(-1));
+  });
+
+  it('lists the first files of a large bundle and counts them all', async () => {
+    mockRun.mockImplementationOnce(
+      writesArchive([
+        ...Array.from({ length: 50 }, (_, i) => ({ name: `/p/${i}.rego`, data: 'package p\n' })),
+        { name: '/.manifest', data: '{"revision":"r7","roots":["p"]}' },
+        { name: '/.signatures.json', data: '{}' },
+      ]),
+    );
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    const env = await callTool<{ files: string[] }>(server, 'opa_bundle_build', {
+      paths: [fixturePath('policies', 'valid')],
+      output: outputBundle,
+    });
+    expect(env.data).toMatchObject({ fileCount: 50, revision: 'r7', roots: ['p'], signed: true });
+    expect(env.data?.files).toHaveLength(20);
+    expect(env.data?.files[0]).toBe('p/0.rego');
+  });
+
+  it('passes scope with a verification key, and refuses it without one', async () => {
+    mockRun.mockImplementationOnce(writesArchive(SNAPSHOT));
+    const server = makeServer();
+    registerBundleTools(server, {
+      ...baseConfig,
+      allowedPaths: [...baseConfig.allowedPaths, workDir],
+    });
+    const call = {
+      paths: [fixturePath('policies', 'valid')],
+      output: outputBundle,
+      scope: 'write',
+    };
+    const key = join(workDir, 'scope.pub.pem');
+    await writeFile(key, 'key');
+    expect((await callTool(server, 'opa_bundle_build', { ...call, verificationKey: key })).ok).toBe(
+      true,
+    );
+    const args = mockRun.mock.calls[0]![1].args;
+    expect(args[args.indexOf('--scope') + 1]).toBe('write');
+    const alone = await callTool(server, 'opa_bundle_build', call);
+    expect(alone.error?.code).toBe('INVALID_INPUT');
+    expect(alone.error?.hint).toContain('claimsFile');
+    expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
   it('rejects auxiliary signingKey path outside the allow-list', async () => {

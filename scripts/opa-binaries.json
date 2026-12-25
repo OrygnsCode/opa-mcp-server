@@ -1,7 +1,9 @@
 {
-  "_comment": "Pinned manifest of the OPA binaries bundled as platform-specific optional dependencies. Versions and sha256 hashes are taken from OPA's official GitHub release assets and verified at fetch time. To bump OPA: change opaVersion, refresh every sha256 from the release's .sha256 files, and re-run the cross-platform CI matrix. Binaries themselves are never committed (fetched in CI at publish time); only this manifest and the package.json scaffolds live in git.",
+  "_comment": "Pinned manifest of the OPA and Regal binaries bundled as platform-specific optional dependencies. Versions and sha256 hashes are taken from the official GitHub release assets of each project and verified at fetch time. To bump one: change its version, refresh every sha256 from the release's published checksums, run `npm run bundle:sync` and re-run the cross-platform CI matrix. Binaries themselves are never committed (fetched in CI at publish time); only this manifest and the package.json scaffolds live in git. A package without `regal` has none: Regal publishes no build for that platform.",
   "opaVersion": "1.23.3",
   "baseUrl": "https://github.com/open-policy-agent/opa/releases/download",
+  "regalVersion": "0.45.0",
+  "regalBaseUrl": "https://github.com/open-policy-agent/regal/releases/download",
   "license": "scripts/opa-LICENSE",
   "packages": {
     "@orygn/opa-mcp-linux-x64": {
@@ -10,7 +12,12 @@
       "cpu": "x64",
       "asset": "opa_linux_amd64",
       "binary": "opa",
-      "sha256": "c6baaefd4d426a92ec01dad00aa0602c5c7feada316d6d0939b1222adfeda022"
+      "sha256": "c6baaefd4d426a92ec01dad00aa0602c5c7feada316d6d0939b1222adfeda022",
+      "regal": {
+        "asset": "regal_Linux_x86_64",
+        "binary": "regal",
+        "sha256": "1fcefefe6d0e038dfa129914d96a7e3b3341b149c7d33a964b6db4bf1e8ef732"
+      }
     },
     "@orygn/opa-mcp-linux-arm64": {
       "dir": "packages/opa-mcp-linux-arm64",
@@ -18,7 +25,12 @@
       "cpu": "arm64",
       "asset": "opa_linux_arm64",
       "binary": "opa",
-      "sha256": "8b9501c680ffe9dc083fc396a530ae7e6992e57c99b09ef50b52a14ce95dffec"
+      "sha256": "8b9501c680ffe9dc083fc396a530ae7e6992e57c99b09ef50b52a14ce95dffec",
+      "regal": {
+        "asset": "regal_Linux_arm64",
+        "binary": "regal",
+        "sha256": "329e515b2f3d9a12ae708224bfb109e679c1edbc0d91f2f95c763a7df111a549"
+      }
     },
     "@orygn/opa-mcp-darwin-x64": {
       "dir": "packages/opa-mcp-darwin-x64",
@@ -34,7 +46,12 @@
       "cpu": "arm64",
       "asset": "opa_darwin_arm64",
       "binary": "opa",
-      "sha256": "25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1"
+      "sha256": "25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1",
+      "regal": {
+        "asset": "regal_Darwin_arm64",
+        "binary": "regal",
+        "sha256": "31bd6653c97509c5d2d8c63d373d1f1c1c64aa774abad63d32cc5c51dfc77f87"
+      }
     },
     "@orygn/opa-mcp-win32-x64": {
       "dir": "packages/opa-mcp-win32-x64",
@@ -42,7 +59,12 @@
       "cpu": "x64",
       "asset": "opa_windows_amd64.exe",
       "binary": "opa.exe",
-      "sha256": "1e437b6baad831479e3a87a269095cfd2886c1e0c2fe50b017137e25beee650e"
+      "sha256": "1e437b6baad831479e3a87a269095cfd2886c1e0c2fe50b017137e25beee650e",
+      "regal": {
+        "asset": "regal_Windows_x86_64.exe",
+        "binary": "regal.exe",
+        "sha256": "1021572199874f36e1d2aa4d2f2d52eab2dbab398430bac73bb85a6b06cff1d6"
+      }
     }
   }
 }

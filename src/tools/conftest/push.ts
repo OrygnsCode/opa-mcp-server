@@ -23,25 +23,18 @@ import { err, ok } from '../../lib/errors.js';
 import { mapSubprocessFailure, validatePaths, withToolEnvelope } from '../../lib/tool-helpers.js';
 import { v0CompatibleField } from '../_rego-version.js';
 import { conftestFailure } from './_failure.js';
-import { defaultPolicyPath } from './_default-policy.js';
+import { defaultPolicyDir } from './_default-policy.js';
 
 const ConftestPushInput = {
   repository: z
     .string()
     .min(1)
-    .describe(
-      'OCI repository URL to push policies to (e.g. `ghcr.io/my-org/policies:latest`). ' +
-        'Registry credentials must already be configured in the host environment ' +
-        '(via `docker login`, ORAS keychain, or REGISTRY_AUTH_FILE). ' +
-        'This tool does not accept or store registry credentials.',
-    ),
+    .describe('Where to publish, e.g. `ghcr.io/my-org/policies:latest`.'),
   policy: z
     .string()
     .optional()
     .describe(
-      'Path to the local directory containing Rego policies to push. ' +
-        'Must be inside an allowed root (OPA_MCP_ALLOWED_PATHS) and must exist. ' +
-        'Omitted, it falls back to `policy` in the working directory of the server process, the conftest convention, which must itself sit inside an allowed root.',
+      'Folder to publish, inside an allowed root. Default: `policy` in the folder the server was started in, when that is allowed.',
     ),
   v0Compatible: v0CompatibleField,
 };
@@ -61,11 +54,7 @@ export function registerConftestPush(server: McpServer, config: Config): void {
     {
       title: 'Conftest push',
       description:
-        'Package the local Rego policy directory as an OCI artifact and push it to a registry ' +
-        'using `conftest push`. Registry credentials must be pre-configured in the host ' +
-        'environment (docker login, ORAS keychain, etc.) -- this tool never handles credentials. ' +
-        'The `policy` directory must be inside OPA_MCP_ALLOWED_PATHS, or a folder the client shares when that is unset. ' +
-        'Requires `conftest` on PATH or `CONFTEST_BINARY` set.',
+        'Publish a policy folder to an OCI registry with `conftest push`. The registry login has to exist already (`docker login`); this tool takes no credentials.',
       inputSchema: z.strictObject(ConftestPushInput),
       annotations: {
         readOnlyHint: false,
@@ -76,31 +65,25 @@ export function registerConftestPush(server: McpServer, config: Config): void {
     },
     async (input, { mcpReq: { signal } }) => {
       return withToolEnvelope<ConftestPushOutput>(config, async () => {
+        if (input.repository.startsWith('-')) {
+          return err('INVALID_INPUT', `Not a repository: ${input.repository}`, {
+            hint: 'Give the OCI repository, for example ghcr.io/my-org/policies:latest.',
+          });
+        }
+
         // ── Path validation ──────────────────────────────────────────────
-        // An omitted path means the conftest default, resolved against the
-        // working directory. This publishes whatever it finds there, so the
-        // default is checked against the allow-list like an explicit one.
-        const DEFAULT_POLICY_DIR = input.policy ?? defaultPolicyPath();
-        if (DEFAULT_POLICY_DIR === undefined) {
-          return err(
-            'PATH_NOT_FOUND',
-            "No policy was given, and the server's working directory no longer exists.",
-            { hint: 'Pass `policy` with the policy directory to push.' },
-          );
+        // This publishes whatever it finds, so the default is looked up and
+        // checked like an explicit path rather than left to conftest.
+        let policyDir: string;
+        if (input.policy !== undefined) {
+          const v = validatePaths([input.policy], config, { mustExist: true });
+          if (!v.ok) return v.error;
+          policyDir = v.resolved[0]!;
+        } else {
+          const d = defaultPolicyDir(config, { mustExist: true, exact: true });
+          if (!d.ok) return d.error;
+          policyDir = d.path;
         }
-        const v = validatePaths([DEFAULT_POLICY_DIR], config, { mustExist: true });
-        if (!v.ok) {
-          if (input.policy !== undefined) return v.error;
-          return err(
-            'PATH_NOT_ALLOWED',
-            'The conftest default policy directory is outside the allowed roots.',
-            {
-              hint: 'Pass `policy` with a directory inside OPA_MCP_ALLOWED_PATHS, or a folder the client shares when that is unset.',
-              details: { defaultPolicyDir: DEFAULT_POLICY_DIR },
-            },
-          );
-        }
-        const policyDir = v.resolved[0]!;
 
         // ── Run conftest push ────────────────────────────────────────────
         const result = await conftest.push(
@@ -124,13 +107,7 @@ export function registerConftestPush(server: McpServer, config: Config): void {
 
         // conftest loads the policies before pushing, so a policy that does
         // not compile fails here as it does for test and verify.
-        return conftestFailure(
-          'push',
-          result.exitCode,
-          result.stdout,
-          result.stderr,
-          input.v0Compatible,
-        );
+        return conftestFailure('push', result, { v0Compatible: input.v0Compatible });
       });
     },
   );

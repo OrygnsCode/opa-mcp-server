@@ -16,12 +16,14 @@
  * All structured output is obtained via `--output=json`; raw text output
  * is never parsed.
  */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 
 import type { Config } from '../config.js';
+import { buildChildEnv } from './child-env.js';
 import { rewriteLoadPaths, usableCwd } from './opa-paths.js';
+import { isDirectory } from './security.js';
 import { runBinary, type SpawnResult } from './subprocess.js';
 
 // ─── Shared output types ──────────────────────────────────────────────────────
@@ -107,8 +109,18 @@ export function parseConftestResults(stdout: string): ConftestFileResult[] | nul
 
 // ─── Input types ──────────────────────────────────────────────────────────────
 
+/** How `conftest test` and `conftest verify` compile and run the policies. */
+export interface ConftestPolicyOptions {
+  /** Read the policies as Rego v0 (`--rego-version v0`). */
+  regoV0?: boolean;
+  /** Capabilities document (JSON text) to compile with. */
+  capabilities?: string;
+  /** Fail the run on a built-in error (`--show-builtin-errors`). */
+  showBuiltinErrors?: boolean;
+}
+
 /** Input for `conftest test`. */
-export interface ConftestTestInput {
+export interface ConftestTestInput extends ConftestPolicyOptions {
   /** Absolute paths to configuration files to evaluate. */
   files?: string[];
   /** Inline configuration content. Mutually exclusive with `files`. */
@@ -120,18 +132,17 @@ export interface ConftestTestInput {
    */
   inlineConfigParser?: ConftestParser;
   /**
-   * Absolute path to a directory or file containing Rego policies.
-   * Defaults to `./policy` (conftest's convention). Mutually exclusive
-   * with `inlinePolicy`.
+   * Absolute paths to directories or files containing Rego policies.
+   * Mutually exclusive with `inlinePolicy`.
    */
-  policy?: string;
+  policy?: string | string[];
   /**
    * Inline Rego policy source. Written to a temp directory and passed as
    * `--policy`. Mutually exclusive with `policy`.
    */
   inlinePolicy?: string;
-  /** Namespace to test. Defaults to `main`. */
-  namespace?: string;
+  /** Namespaces to test. Defaults to `main`. */
+  namespace?: string | string[];
   /** Test policies in all discovered namespaces. */
   allNamespaces?: boolean;
   /** Absolute paths to data directories for Rego policies. */
@@ -146,20 +157,24 @@ export interface ConftestTestInput {
    * extension does not match their format (e.g. a `.tfstate` file as `json`).
    */
   parser?: ConftestParser;
-  /** Read the policies as Rego v0 (`--rego-version v0`). */
-  regoV0?: boolean;
+  /** Regular expression (Go's syntax) for paths to leave out. */
+  ignore?: string;
+  /**
+   * Directory to run in. Omitted, it is one on the drive of the load paths,
+   * or an empty directory: an import or include in a config is looked up in
+   * the working directory first.
+   */
+  cwd?: string;
 }
 
 /** Input for `conftest verify`. */
-export interface ConftestVerifyInput {
-  /** Absolute path to the policy directory to verify. */
-  policy?: string;
-  /** Namespace to verify. Defaults to `main`. */
-  namespace?: string;
+export interface ConftestVerifyInput extends ConftestPolicyOptions {
+  /** Absolute paths to the policy directories to verify. */
+  policy?: string | string[];
+  /** Namespaces to verify. Defaults to all of them. */
+  namespace?: string | string[];
   /** Absolute paths to data directories. */
   data?: string[];
-  /** Read the policies as Rego v0 (`--rego-version v0`). */
-  regoV0?: boolean;
 }
 
 /**
@@ -312,42 +327,105 @@ function relativeToParent(
   return { parent, name };
 }
 
+const refusedRun = (stderr: string): SpawnResult => ({
+  exitCode: 1,
+  stdout: '',
+  stderr,
+  timedOut: false,
+  aborted: false,
+  durationMs: 0,
+});
+
+/** OPA's loader takes `prefix:path`, so `/allowed/x:/etc` names /etc. */
+function colonProblem(paths: readonly string[]): SpawnResult | undefined {
+  const path = paths.find((p) => p.replace(/^[A-Za-z]:(?=[\\/])/, '').includes(':'));
+  return path === undefined
+    ? undefined
+    : refusedRun(
+        `conftest reads a policy or data path up to a colon as a prefix, so it would load another path than ${path}. Rename the folder without a colon.`,
+      );
+}
+
 /**
- * Pick a working directory on the drive the given paths live on.
+ * A working directory on the drive the given paths live on, or none when any
+ * will do. A conflict when no run could load them all from where they are.
  *
  * Conftest loads its policy and data directories through OPA's loader, which
- * splits an absolute path on its first colon and resolves the remainder
- * against the drive the process is on, so `--policy C:...` fails from a
- * working directory on another drive. The configs under test are read by
- * conftest itself and open fine from anywhere, so they are not anchors: an
+ * before OPA 1.20 split an absolute path on its first colon and resolved the
+ * remainder against the drive the process is on, so `--policy C:...` failed
+ * from a working directory on another drive. The configs under test are read
+ * by conftest itself and open fine from anywhere, so they are not anchors: an
  * inline config in the temp directory can be tested against a policy on
  * another drive, and an inline policy against a config on another drive.
- * The paths are left exactly as given, since conftest echoes them in its
- * output and the inline temp files are matched there afterwards to redact
- * them.
+ *
+ * The first path's own folder is used rather than a common ancestor, which
+ * can lie outside the allowed folders: a jsonnet import is looked up in the
+ * working directory before the folder of the file that holds it.
  */
-function anchorDrive(
-  args: string[],
-  paths: Array<string | undefined>,
-): { cwd?: string; conflict?: SpawnResult } {
+export function drivePath(paths: Array<string | undefined>): {
+  cwd?: string;
+  conflict?: SpawnResult;
+} {
   const present = paths.filter((p): p is string => typeof p === 'string' && p.length > 0);
-  const out = rewriteLoadPaths(args, present, { respell: false });
+  const out = rewriteLoadPaths([], present, { respell: false });
   if (out.conflict) {
     return {
-      conflict: {
-        exitCode: 1,
-        stdout: '',
-        stderr:
-          `paths span more than one drive (${out.conflict.drives.join(', ')}). ` +
+      conflict: refusedRun(
+        `paths span more than one drive (${out.conflict.drives.join(', ')}). ` +
           'conftest resolves an absolute path against the drive it runs on, so the policy ' +
           'and data directories must be on a single drive.',
-        timedOut: false,
-        aborted: false,
-        durationMs: 0,
-      },
+      ),
     };
   }
-  return out.cwd !== undefined ? { cwd: out.cwd } : {};
+  const colon = colonProblem(present);
+  if (colon !== undefined) return { conflict: colon };
+  if (out.cwd === undefined) return {};
+  const first = present[0]!;
+  return { cwd: usableCwd(isDirectory(first) ? first : dirname(first)) };
+}
+
+const listOf = (value: string | string[] | undefined): string[] =>
+  value === undefined ? [] : typeof value === 'string' ? [value] : value;
+
+/**
+ * One value for a flag that conftest reads as a comma-separated list
+ * (`--policy`, `--data`, `--namespace`): a path holding a comma or a quote
+ * is quoted as CSV, or it would name two paths, neither of them checked.
+ */
+function listValue(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+/**
+ * conftest takes any setting from a CONFTEST_* variable as well. The child
+ * gets one only when OPA_MCP_PASSTHROUGH_ENV names it, and it would change
+ * the verdict unseen; an empty value counts as unset. CONFTEST_TLS says how
+ * to reach a registry, not what to check, so an operator may still pass it.
+ */
+function blankConftestEnv(): Record<string, string> {
+  const blank: Record<string, string> = {};
+  for (const name of Object.keys(buildChildEnv())) {
+    if (/^CONFTEST_/i.test(name) && !/^CONFTEST_TLS$/i.test(name)) blank[name] = '';
+  }
+  return blank;
+}
+
+const RUN_PREFIX = 'orygn-conftest-';
+/**
+ * Where a run with no working directory of its own takes place, below the
+ * temp directory: the random part of the name is left out.
+ */
+export const EMPTY_RUN_DIR = join(RUN_PREFIX, 'cwd');
+
+/** The files a run needs, in a private temp directory removed afterwards. */
+interface RunFiles {
+  /** An empty settings file, so that no `conftest.toml` on disk applies. */
+  settings: string;
+  /** An empty directory to run in when nothing else decides. */
+  emptyDir: string;
+  capabilities?: string;
+  configPath?: string;
+  policyDir?: string;
 }
 
 export class ConftestCli {
@@ -389,52 +467,35 @@ export class ConftestCli {
    * callers never see implementation-internal paths.
    */
   async test(input: ConftestTestInput, signal?: AbortSignal): Promise<SpawnResult> {
-    return this.withTempAssets(
-      {
-        inlineConfig: input.inlineConfig,
-        inlineConfigParser: input.inlineConfigParser,
-        inlinePolicy: input.inlinePolicy,
-      },
-      async ({ configPath, policyDir }) => {
-        const args = ['test', '--output=json', '--no-color'];
+    return this.withRunFiles(input, async (files) => {
+      const { configPath, policyDir } = files;
+      const policies = policyDir !== undefined ? [policyDir] : listOf(input.policy);
+      const drive = drivePath([...policies, ...(input.data ?? [])]);
+      if (drive.conflict) return drive.conflict;
+      const cwd = input.cwd ?? drive.cwd ?? files.emptyDir;
+      const args = ['test', '--output=json', '--no-color'];
+      args.push(...this.policyArgs(files, policies, input, cwd));
+      if (input.allNamespaces) args.push('--all-namespaces');
+      else for (const n of listOf(input.namespace)) args.push('--namespace', listValue(n));
+      if (input.combine) args.push('--combine');
+      if (input.failOnWarn) args.push('--fail-on-warn');
+      if (input.ignore) args.push('--ignore', input.ignore);
+      // conftest's --parser overrides extension detection, so inline
+      // config names its parser explicitly rather than trusting the temp
+      // file's extension. A global `parser` wins when both are given.
+      const parser =
+        input.parser ?? (configPath ? (input.inlineConfigParser ?? 'yaml') : undefined);
+      if (parser) args.push('--parser', parser);
 
-        // Policy source
-        const effectivePolicyDir = policyDir ?? input.policy;
-        if (effectivePolicyDir) args.push('--policy', effectivePolicyDir);
+      // Config files (positional args, must come last)
+      args.push(...(configPath ? [configPath] : (input.files ?? [])));
 
-        // Namespace
-        if (input.allNamespaces) {
-          args.push('--all-namespaces');
-        } else if (input.namespace) {
-          args.push('--namespace', input.namespace);
-        }
-
-        // Data directories
-        for (const d of input.data ?? []) args.push('--data', d);
-
-        // Flags
-        if (input.combine) args.push('--combine');
-        if (input.failOnWarn) args.push('--fail-on-warn');
-        if (input.regoV0) args.push('--rego-version', 'v0');
-        // conftest's --parser overrides extension detection, so inline
-        // config names its parser explicitly rather than trusting the temp
-        // file's extension. A global `parser` wins when both are given.
-        const parser =
-          input.parser ?? (configPath ? (input.inlineConfigParser ?? 'yaml') : undefined);
-        if (parser) args.push('--parser', parser);
-
-        // Config files (positional args, must come last)
-        const effectiveFiles = configPath ? [configPath] : (input.files ?? []);
-        args.push(...effectiveFiles);
-
-        // Only the policy and data go through OPA's loader; conftest reads
-        // the configs itself, so they may sit on any drive.
-        const anchored = anchorDrive(args, [effectivePolicyDir, ...(input.data ?? [])]);
-        if (anchored.conflict) return anchored.conflict;
-        const result = await this.run(args, signal, anchored.cwd);
-        return this.sanitizeOutput(result, configPath, policyDir);
-      },
-    );
+      return this.sanitizeOutput(
+        await this.run(args, signal, cwd, blankConftestEnv()),
+        configPath,
+        policyDir,
+      );
+    });
   }
 
   /**
@@ -442,14 +503,39 @@ export class ConftestCli {
    * policy directory to verify the policies themselves.
    */
   async verify(input: ConftestVerifyInput, signal?: AbortSignal): Promise<SpawnResult> {
-    const args = ['verify', '--output=json', '--no-color'];
-    if (input.policy) args.push('--policy', input.policy);
-    if (input.namespace) args.push('--namespace', input.namespace);
-    for (const d of input.data ?? []) args.push('--data', d);
+    return this.withRunFiles(input, async (files) => {
+      const policies = listOf(input.policy);
+      const drive = drivePath([...policies, ...(input.data ?? [])]);
+      if (drive.conflict) return drive.conflict;
+      const cwd = drive.cwd ?? files.emptyDir;
+      const args = ['verify', '--output=json', '--no-color'];
+      args.push(...this.policyArgs(files, policies, input, cwd));
+      for (const n of listOf(input.namespace)) args.push('--namespace', listValue(n));
+      return this.run(args, signal, cwd, blankConftestEnv());
+    });
+  }
+
+  /**
+   * The flags `test` and `verify` share. A data path that starts with a drive
+   * letter is spelled from the working directory: an OPA before 1.20 mounts
+   * the documents of `C:\data` under `data.C`. A policy keeps its spelling,
+   * which conftest prints in its errors, and goes by its package anyway.
+   */
+  private policyArgs(
+    files: RunFiles,
+    policies: string[],
+    input: ConftestPolicyOptions & { data?: string[] },
+    cwd: string,
+  ): string[] {
+    const args = ['--config-file', files.settings];
+    for (const p of policies) args.push('--policy', listValue(p));
+    for (const d of input.data ?? []) {
+      args.push('--data', listValue(/^[A-Za-z]:/.test(d) ? relative(cwd, d) || '.' : d));
+    }
+    if (files.capabilities !== undefined) args.push('--capabilities', files.capabilities);
+    if (input.showBuiltinErrors) args.push('--show-builtin-errors');
     if (input.regoV0) args.push('--rego-version', 'v0');
-    const anchored = anchorDrive(args, [input.policy, ...(input.data ?? [])]);
-    if (anchored.conflict) return anchored.conflict;
-    return this.run(args, signal, anchored.cwd);
+    return args;
   }
 
   /**
@@ -457,22 +543,32 @@ export class ConftestCli {
    * directory. Stdout is minimal; errors go to stderr.
    */
   async pull(input: ConftestPullInput, signal?: AbortSignal): Promise<SpawnResult> {
-    const args = ['pull', input.url];
-    const target = relativeToParent(input.policy);
-    if (target) args.push('--policy', target.name);
-    return this.run(args, signal, target?.parent, PULL_GIT_ENV);
+    return this.withRunFiles({}, async ({ settings }) => {
+      const args = ['pull', '--config-file', settings];
+      const target = relativeToParent(input.policy);
+      if (target) args.push('--policy', target.name);
+      args.push('--', input.url);
+      return this.run(args, signal, target?.parent, { ...blankConftestEnv(), ...PULL_GIT_ENV });
+    });
   }
 
   /**
    * Push the local policy bundle to a remote OCI registry. Uses
    * credentials from the host environment (docker login, ORAS, etc.).
+   * A `data` setting in a conftest.toml beside the policies would add any
+   * folder it names to what is published, so push takes no settings file.
    */
   async push(input: ConftestPushInput, signal?: AbortSignal): Promise<SpawnResult> {
-    const args = ['push', input.repository];
-    const target = relativeToParent(input.policy);
-    if (target) args.push('--policy', target.name);
-    if (input.regoV0) args.push('--rego-version', 'v0');
-    return this.run(args, signal, target?.parent);
+    return this.withRunFiles({}, async ({ settings }) => {
+      const colon = colonProblem(listOf(input.policy));
+      if (colon !== undefined) return colon;
+      const args = ['push', '--config-file', settings];
+      const target = relativeToParent(input.policy);
+      if (target) args.push('--policy', target.name);
+      if (input.regoV0) args.push('--rego-version', 'v0');
+      args.push('--', input.repository);
+      return this.run(args, signal, target?.parent, blankConftestEnv());
+    });
   }
 
   /**
@@ -499,43 +595,45 @@ export class ConftestCli {
   // ─── Internal: temp file / directory management ──────────────────────────
 
   /**
-   * Create temp assets for inline inputs, run `fn`, then clean up.
-   * Returns whatever `fn` returns.
+   * Write what the run needs into a private temp directory, run `fn`, then
+   * clean up. mkdtemp creates the directory atomically, so no other process
+   * can predict or race for it.
    */
-  private async withTempAssets<T>(
-    opts: {
-      inlineConfig?: string;
-      inlineConfigParser?: ConftestParser;
-      inlinePolicy?: string;
-    },
-    fn: (paths: { configPath?: string; policyDir?: string }) => Promise<T>,
-  ): Promise<T> {
-    const temps: string[] = [];
-    const paths: { configPath?: string; policyDir?: string } = {};
-
+  private async withRunFiles(
+    input: Pick<
+      ConftestTestInput,
+      'inlineConfig' | 'inlineConfigParser' | 'inlinePolicy' | 'capabilities'
+    >,
+    fn: (files: RunFiles) => Promise<SpawnResult>,
+  ): Promise<SpawnResult> {
+    const root = await mkdtemp(join(tmpdir(), RUN_PREFIX));
+    const folder = async (name: string): Promise<string> => {
+      const dir = join(root, name);
+      await mkdir(dir);
+      return dir;
+    };
     try {
-      if (opts.inlineConfig !== undefined) {
-        const basename = inlineConfigFilename(opts.inlineConfigParser);
-        // mkdtemp creates the directory atomically (O_CREAT|O_EXCL) -- safe temp file pattern.
-        const tmpDir = await mkdtemp(join(tmpdir(), 'orygn-conftest-'));
-        temps.push(tmpDir);
-        const configPath = join(tmpDir, basename);
-        await writeFile(configPath, opts.inlineConfig, 'utf8');
-        paths.configPath = configPath;
+      const files: RunFiles = {
+        settings: join(root, 'conftest.toml'),
+        emptyDir: await folder('cwd'),
+      };
+      await writeFile(files.settings, '');
+      if (input.capabilities !== undefined) {
+        files.capabilities = join(root, 'capabilities.json');
+        await writeFile(files.capabilities, input.capabilities, 'utf8');
       }
-
-      if (opts.inlinePolicy !== undefined) {
-        // mkdtemp creates the directory atomically (O_CREAT|O_EXCL) -- safe temp file pattern.
-        const policyDir = await mkdtemp(join(tmpdir(), 'orygn-conftest-policy-'));
-        temps.push(policyDir);
-        const policyFile = join(policyDir, 'policy.rego');
-        await writeFile(policyFile, opts.inlinePolicy, 'utf8');
-        paths.policyDir = policyDir;
+      if (input.inlineConfig !== undefined) {
+        const name = inlineConfigFilename(input.inlineConfigParser);
+        files.configPath = join(await folder('config'), name);
+        await writeFile(files.configPath, input.inlineConfig, 'utf8');
       }
-
-      return await fn(paths);
+      if (input.inlinePolicy !== undefined) {
+        files.policyDir = await folder('policy');
+        await writeFile(join(files.policyDir, 'policy.rego'), input.inlinePolicy, 'utf8');
+      }
+      return await fn(files);
     } finally {
-      await Promise.all(temps.map((p) => rm(p, { recursive: true, force: true })));
+      await rm(root, { recursive: true, force: true });
     }
   }
 

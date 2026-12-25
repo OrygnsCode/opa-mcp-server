@@ -13,31 +13,41 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
-import { PRE_V1_ERRORS } from '../_rego-version.js';
+import { missingDataPrefix, noSuchRule } from '../../lib/loaded-rules.js';
+import { opaErrorLine } from '../../lib/opa-message.js';
+import { keySegment } from '../../lib/rego-names.js';
 import {
   mapSubprocessFailure,
   tryParseJson,
   validatePaths,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
+import { preV1Hint, v0CompatibleField } from '../_rego-version.js';
 
 const RegoDepsInput = {
   paths: z
     .array(z.string())
     .min(1)
-    .describe(
-      'Policy / data paths to load before computing dependencies. Each must be inside an allowed root (OPA_MCP_ALLOWED_PATHS).',
-    ),
-  ref: z
-    .string()
-    .min(1)
-    .describe('Reference to compute dependencies for, e.g. "data.example.allow".'),
+    .describe('Policy and data files or folders. Inside an allowed root.'),
+  ref: z.string().min(1).describe('The rule or package, e.g. "data.example.allow".'),
+  v0Compatible: v0CompatibleField,
 };
 
 export interface RegoDepsOutput {
-  base?: unknown[];
-  virtual?: unknown[];
+  /** Documents read, such as `input.role` and `data.networks`. */
+  base: string[];
+  /** Rules used, such as `data.example.allow`. */
+  virtual: string[];
 }
+
+type DepsRef = Array<{ value?: unknown }>;
+
+/** `[input, my-id, 0]` as `input["my-id"][0]`. */
+const refText = ([root, ...rest]: DepsRef): string =>
+  String(root?.value) +
+  rest
+    .map(({ value }) => (typeof value === 'string' ? keySegment(value) : `[${String(value)}]`))
+    .join('');
 
 export function registerRegoDeps(server: McpServer, config: Config): void {
   const opa = new OpaCli(config);
@@ -47,7 +57,7 @@ export function registerRegoDeps(server: McpServer, config: Config): void {
     {
       title: 'Rego dependency analysis',
       description:
-        'Static dependency analysis for a Rego reference. Given a target ref like "data.example.allow", returns the base document references (input/data leaves) and virtual document references (rules) it depends on, transitively.',
+        'List what a rule depends on, transitively (`opa deps`): in `base` the `input` and `data` documents it reads, in `virtual` the rules. For finding what a change in the shape of the data affects.',
       inputSchema: z.strictObject(RegoDepsInput),
       annotations: {
         readOnlyHint: true,
@@ -56,39 +66,47 @@ export function registerRegoDeps(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async ({ paths, ref }, { mcpReq: { signal } }) => {
+    async ({ paths, ref, v0Compatible }, { mcpReq: { signal } }) => {
       return withToolEnvelope<RegoDepsOutput>(config, async () => {
         const validation = validatePaths(paths, config, { mustExist: true });
         if (!validation.ok) return validation.error;
+        const policy = { paths: validation.resolved, v0Compatible };
 
-        const result = await opa.deps({ paths: validation.resolved, ref }, signal);
+        const result = await opa.deps({ ...policy, ref }, signal);
         const subprocessFailure = mapSubprocessFailure(result, 'opa');
         if (subprocessFailure) return subprocessFailure;
 
         if (result.exitCode !== 0) {
           const stderr = result.stderr.trim();
-          return err(
-            'INVALID_REGO',
-            'opa deps exited non-zero -- the policy did not compile or the ref is invalid.',
-            {
-              // opa deps has no --v0-compatible, unlike the other commands.
-              ...(PRE_V1_ERRORS.test(stderr)
-                ? {
-                    hint: 'The policy looks like pre-1.0 Rego, and opa deps reads Rego v1 only. Migrate it with rego_migrate_v1 first.',
-                  }
-                : {}),
-              details: { stderr, ref },
-            },
-          );
+          const why = opaErrorLine(result.stderr, result.stdout);
+          return err('INVALID_REGO', `opa deps failed${why ? `: ${why}` : ''}.`, {
+            ...preV1Hint(v0Compatible, stderr),
+            details: { stderr, ref },
+          });
         }
 
-        const parsed = tryParseJson<RegoDepsOutput>(result.stdout);
+        const parsed = tryParseJson<{ base?: DepsRef[]; virtual?: DepsRef[] }>(result.stdout);
         if (parsed === undefined) {
           return err('UNKNOWN_ERROR', 'opa deps produced no parseable JSON output.', {
             details: { stdout: result.stdout.trim() },
           });
         }
-        return ok<RegoDepsOutput>(parsed);
+        // For a name nothing has, opa lists the name itself as a document it
+        // reads, or nothing at all.
+        if (!parsed.virtual?.length) {
+          const unknown =
+            (await noSuchRule(opa, ref, policy, signal)) ??
+            (await missingDataPrefix(opa, ref, policy, signal));
+          if (unknown !== undefined) {
+            // Loaded data may have the name, but only a rule depends on anything.
+            const message = unknown.replace(/^Nothing is defined/, 'No rule is defined');
+            return err('INVALID_INPUT', message, { details: { ref } });
+          }
+        }
+        return ok<RegoDepsOutput>({
+          base: (parsed.base ?? []).map(refText),
+          virtual: (parsed.virtual ?? []).map(refText),
+        });
       });
     },
   );

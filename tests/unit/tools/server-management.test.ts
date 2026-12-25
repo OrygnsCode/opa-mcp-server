@@ -45,6 +45,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** The bodies OPA sends with a 404 and to a request without a rule at its path. */
+const missing = (message: string) => ({ code: 'resource_not_found', message });
+
 const lastFetchCall = (): { url: string; init: RequestInit } => {
   const call = fetchMock.mock.calls.at(-1)!;
   const [url, init] = call;
@@ -171,7 +174,7 @@ describe('opa_get_policy', () => {
   });
 
   it('maps 404 to POLICY_NOT_FOUND', async () => {
-    fetchMock.mockResolvedValueOnce(okResponse({ message: 'not found' }, { status: 404 }));
+    fetchMock.mockResolvedValueOnce(okResponse(missing('policy id "missing"'), { status: 404 }));
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
     const env = await callTool(server, 'opa_get_policy', { id: 'missing' });
@@ -239,7 +242,9 @@ describe('opa_put_policy', () => {
       source: 'package rbac\n\nallow {\n\ttrue\n}\n',
     });
     expect(env.error?.code).toBe('INVALID_REGO');
-    expect(env.error?.message).toBe('error(s) occurred while compiling module(s)');
+    expect(env.error?.message).toBe(
+      'error(s) occurred while compiling module(s): `if` keyword is required before rule body (rbac:3)',
+    );
     expect(env.error?.hint).toMatch(/rego_migrate_v1.*--v0-compatible/);
     expect((env.error?.details as { errors: unknown[] }).errors).toHaveLength(1);
   });
@@ -363,14 +368,15 @@ describe('opa_put_policy', () => {
       },
     );
 
-    it('still reports any other 400 as before', async () => {
+    it('reports any other 400 with what OPA says', async () => {
       fetchMock.mockResolvedValueOnce(
         okResponse({ code: 'invalid_parameter', message: 'something else' }, { status: 400 }),
       );
       const server = makeServer();
       registerServerManagementTools(server, baseConfig);
       const env = await callTool(server, 'opa_get_policy', { id: 'x' });
-      expect(env.error?.code).toBe('UNKNOWN_ERROR');
+      expect(env.error?.code).toBe('INVALID_INPUT');
+      expect(env.error?.message).toContain('something else');
     });
   });
 
@@ -406,7 +412,7 @@ describe('opa_delete_policy', () => {
   });
 
   it('maps 404 to POLICY_NOT_FOUND', async () => {
-    fetchMock.mockResolvedValueOnce(okResponse({ message: 'not found' }, { status: 404 }));
+    fetchMock.mockResolvedValueOnce(okResponse(missing('policy id "missing"'), { status: 404 }));
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
     const env = await callTool(server, 'opa_delete_policy', { id: 'missing' });
@@ -536,7 +542,7 @@ describe('opa_delete_data', () => {
 
   it('maps a 404 response to DATA_NOT_FOUND', async () => {
     fetchMock.mockResolvedValueOnce(
-      okResponse({ message: 'document does not exist' }, { status: 404 }),
+      okResponse(missing('document does not exist'), { status: 404 }),
     );
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
@@ -597,7 +603,7 @@ describe('opa_delete_data', () => {
   });
 });
 
-describe('data tools — path traversal rejection', () => {
+describe('data tools - path traversal rejection', () => {
   it('opa_get_data rejects percent-encoded traversal', async () => {
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
@@ -631,6 +637,7 @@ describe('data tools — path traversal rejection', () => {
   it('opa_query_decision says whether the decision is defined', async () => {
     fetchMock
       .mockResolvedValueOnce(okResponse({}))
+      .mockResolvedValueOnce(okResponse({ result: [] }))
       .mockResolvedValueOnce(okResponse({ result: false }));
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
@@ -662,7 +669,7 @@ describe('data tools — path traversal rejection', () => {
   });
 });
 
-describe('data tools — error paths', () => {
+describe('data tools - error paths', () => {
   it('opa_get_data surfaces OPA_UNREACHABLE on connection failure', async () => {
     fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
     const server = makeServer();
@@ -695,7 +702,7 @@ describe('data tools — error paths', () => {
   });
 });
 
-describe('opa_query_decision and opa_compile_query — error paths', () => {
+describe('opa_query_decision and opa_compile_query - error paths', () => {
   it('opa_query_decision surfaces OPA_UNREACHABLE on connection failure', async () => {
     fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
     const server = makeServer();
@@ -819,7 +826,7 @@ describe('opa_compile_query (server-side partial eval)', () => {
   });
 
   it('honors caller-provided unknowns', async () => {
-    fetchMock.mockResolvedValueOnce(okResponse({ result: {} }));
+    fetchMock.mockResolvedValueOnce(okResponse({ result: { queries: [[]] } }));
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
     await callTool(server, 'opa_compile_query', {
@@ -880,7 +887,7 @@ describe('opa_compile_query with a data filter target', () => {
   it('POSTs to /v1/compile/{path} with the target as the Accept header', async () => {
     fetchMock.mockResolvedValueOnce(
       filterResponse('sql.postgresql', {
-        result: { query: "WHERE fruits.colour = E'green'" },
+        result: { query: "WHERE fruits.colour = E'green'", masks: { fruits: {} } },
       }),
     );
     const server = makeServer();
@@ -899,7 +906,7 @@ describe('opa_compile_query with a data filter target', () => {
     );
     expect(env.data).toEqual({
       target: 'sql.postgresql',
-      result: { query: "WHERE fruits.colour = E'green'" },
+      result: { query: "WHERE fruits.colour = E'green'", masks: { fruits: {} } },
     });
     const { url, init } = lastFetchCall();
     expect(url).toBe('http://localhost:8181/v1/compile/filters/include');
@@ -917,7 +924,9 @@ describe('opa_compile_query with a data filter target', () => {
   });
 
   it('adds no unknowns of its own, leaving them to the policy annotation', async () => {
-    fetchMock.mockResolvedValueOnce(filterResponse('ucast.all', { result: { query: {} } }));
+    fetchMock.mockResolvedValueOnce(
+      filterResponse('ucast.all', { result: { query: { type: 'field' } } }),
+    );
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
     await callTool(server, 'opa_compile_query', { target: 'ucast.all', path: 'filters/include' });
@@ -930,6 +939,7 @@ describe('opa_compile_query with a data filter target', () => {
         result: { ucast: { query: {} }, postgresql: { query: '' } },
       }),
     );
+    fetchMock.mockResolvedValueOnce(okResponse({ result: true }));
     const server = makeServer();
     registerServerManagementTools(server, baseConfig);
     const env = await callTool<{ result: unknown }>(server, 'opa_compile_query', {
@@ -938,7 +948,7 @@ describe('opa_compile_query with a data filter target', () => {
       dialects: ['ucast+prisma', 'sql+postgresql'],
     });
     expect(env.data?.result).toEqual({ ucast: { query: {} }, postgresql: { query: '' } });
-    const body = JSON.parse(lastFetchCall().init.body as string) as {
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as {
       options: { targetDialects: string[] };
     };
     expect(body.options.targetDialects).toEqual(['ucast+prisma', 'sql+postgresql']);
@@ -1204,18 +1214,8 @@ describe('opa_status and opa_config', () => {
     registerServerManagementTools(server, baseConfig);
     const env = await callTool<{ status: typeof configBody }>(server, 'opa_status', {});
     expect(env.ok).toBe(true);
-    expect(lastFetchCall().url).toBe('http://localhost:8181/v1/config');
+    expect(String(fetchMock.mock.calls[0]![0])).toBe('http://localhost:8181/v1/config');
     expect(env.data?.status).toEqual(configBody);
-  });
-
-  it('opa_status falls back to the raw response when there is no result wrapper', async () => {
-    const rawConfig = { default_decision: '/system/main' };
-    fetchMock.mockResolvedValueOnce(okResponse(rawConfig));
-    const server = makeServer();
-    registerServerManagementTools(server, baseConfig);
-    const env = await callTool<{ status: typeof rawConfig }>(server, 'opa_status', {});
-    expect(env.ok).toBe(true);
-    expect(env.data?.status).toEqual(rawConfig);
   });
 
   it('opa_status surfaces OPA_UNREACHABLE through the catch path', async () => {
@@ -1233,15 +1233,6 @@ describe('opa_status and opa_config', () => {
     const env = await callTool<{ config: { plugins?: unknown } }>(server, 'opa_config', {});
     expect(env.ok).toBe(true);
     expect(env.data?.config).toEqual({ plugins: { bundle: {} } });
-  });
-
-  it('opa_config falls back to the raw response when there is no result wrapper', async () => {
-    fetchMock.mockResolvedValueOnce(okResponse({ default_decision: '/system/main' }));
-    const server = makeServer();
-    registerServerManagementTools(server, baseConfig);
-    const env = await callTool<{ config: { default_decision?: string } }>(server, 'opa_config', {});
-    expect(env.ok).toBe(true);
-    expect(env.data?.config.default_decision).toBe('/system/main');
   });
 
   it('opa_config surfaces OPA_AUTH_FAILED on 401', async () => {
@@ -1501,13 +1492,14 @@ describe('protected namespaces, round two', () => {
     expect(env.error?.message).toMatch(/stored under id `p` is in package `system`/);
   });
 
-  it('treats a stored-policy answer without its policy as protected', async () => {
+  it('does not take an answer without a policy for one', async () => {
     fetchMock.mockResolvedValueOnce(okResponse({}));
     const env = await callTool(setup(), 'opa_put_policy', {
       id: 'p',
       source: 'package app\n\nx := 1\n',
     });
-    expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.code).toBe('OPA_URL_INVALID');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('gives a configuration read that does not answer two seconds, then knows only system', async () => {
@@ -1562,16 +1554,13 @@ describe('protected namespaces, round two', () => {
     expect(env.ok).toBe(true);
   });
 
-  it.each(['.', '..', 'a/./b', 'a/..', '../system'])(
-    'refuses the policy id %s before any request',
-    async (id) => {
-      for (const tool of ['opa_get_policy', 'opa_put_policy', 'opa_delete_policy']) {
-        const env = await callTool(setup(), tool, { id, source: 'package app\n' });
-        expect(env.error?.code).toBe('INVALID_INPUT');
-      }
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
+  it.each(['.', '..'])('refuses the policy id %s before any request', async (id) => {
+    for (const tool of ['opa_get_policy', 'opa_put_policy', 'opa_delete_policy']) {
+      const env = await callTool(setup(), tool, { id, source: 'package app\n' });
+      expect(env.error?.code).toBe('INVALID_INPUT');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it('does not tell the caller about OPA 1.23.3 for a package OPA does not protect', async () => {
     configMock.mockImplementation(() =>

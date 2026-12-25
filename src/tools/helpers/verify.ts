@@ -12,26 +12,86 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
+import { pathKey, policyShape, type RuleShape } from '../../lib/input-shape.js';
 import { impreciseNumberLiterals } from '../../lib/json-numbers.js';
-import { mapSubprocessFailure, tryParseJson, withToolEnvelope } from '../../lib/tool-helpers.js';
+import { closeNames, dataQuerySegments, dataRef, describeRules } from '../../lib/loaded-rules.js';
+import { packagePath, type PolicyModule } from '../../lib/policy-modules.js';
+import { tryParseJson, withToolEnvelope } from '../../lib/tool-helpers.js';
+import type { ToolEnvelope } from '../../types.js';
 import { v0CompatibleField } from '../_rego-version.js';
 import { parseProperty } from '../../lib/rego-property-parser.js';
 import { inconclusive, runVerify, type VerifyResult } from '../../lib/rego-verify-engine.js';
 import type { OpaModule } from '../../lib/rego-ast-types.js';
+import { loadPolicyInput, policyPathsField, policySourceField } from './_policy-input.js';
 
 const RegoVerifyInput = {
-  source: z.string().min(1).describe('Rego source to verify.'),
-  rule: z.string().min(1).describe('Name of the rule to verify (e.g. "allow", "deny").'),
+  source: policySourceField,
+  paths: policyPathsField,
+  rule: z.string().min(1).describe('The rule, as "allow" or in full as "data.authz.allow".'),
   kind: z
     .enum(['always_true', 'never_true', 'satisfiable'])
     .describe(
-      'Property to prove:\n' +
-        '  always_true  - rule is true for every possible input (finds inputs that violate this)\n' +
-        '  never_true   - rule is never true for any input (finds inputs that trigger it)\n' +
-        '  satisfiable  - at least one input exists where rule is true (returns a witness)',
+      'What to prove of the rule: true for every input, true for none, or true for at least one. A counterexample or a witness comes back as an input.',
     ),
   v0Compatible: v0CompatibleField,
 };
+
+export type RegoVerifyOutput = VerifyResult & {
+  /** What to do instead, when the result is inconclusive. */
+  nextStep?: string;
+};
+
+const NEXT_STEP =
+  'This says nothing about the rule. Try it on inputs: rego_eval with `inputs`, each field absent, null or of the wrong type, or rego_policy_diff with `explore` to compare it with another version.';
+
+/** The rule a caller means, by its name or its full path. */
+function namedRule(rules: readonly RuleShape[], name: string): RuleShape | ToolEnvelope<never> {
+  const segments = dataQuerySegments(name);
+  const found = rules.filter((r) =>
+    segments === undefined ? r.name === name : pathKey(r.path) === pathKey(segments),
+  );
+  if (found.length === 1) return found[0]!;
+  const paths = (found.length > 0 ? found : rules).map((r) => r.path);
+  if (found.length > 1) {
+    return err('INVALID_INPUT', `More than one package has a rule ${name}.`, {
+      hint: `Name it in full: ${paths.map(dataRef).join(' or ')}.`,
+    });
+  }
+  const close =
+    segments === undefined
+      ? closeNames(
+          name,
+          rules.map((r) => r.name),
+        )
+      : closeNames(dataRef(segments), paths.map(dataRef));
+  return err('INVALID_INPUT', `The policy has no rule ${name}.`, {
+    hint:
+      close.length > 0
+        ? `Did you mean ${close.join(' or ')}?`
+        : paths.length > 0
+          ? `Its rules: ${describeRules(paths)}.`
+          : 'It has no rules.',
+  });
+}
+
+/**
+ * The package of a rule as one module: its files share their rules. The
+ * walker reads a name as the package's own rule, so an import that takes the
+ * place of one is returned for the caller to refuse.
+ */
+function packageModule(modules: readonly PolicyModule[]): { ast: OpaModule; shadowed: string[] } {
+  const parts = modules.map((m) => tryParseJson<OpaModule>(m.json)!);
+  const rules = parts.flatMap((p) => p.rules ?? []);
+  const names = new Set(rules.map((r) => r.head.name));
+  const shadowed = modules.flatMap((m) =>
+    (m.ast.imports ?? []).flatMap(({ path, alias }) => {
+      const terms = Array.isArray(path?.value) ? (path.value as Array<{ value?: unknown }>) : [];
+      const name = alias ?? terms.at(-1)?.value;
+      return typeof name === 'string' && names.has(name) ? [name] : [];
+    }),
+  );
+  return { ast: { ...parts[0]!, rules }, shadowed };
+}
 
 /**
  * Does OPA agree with the model? true when it does, or a short reason.
@@ -40,19 +100,14 @@ const RegoVerifyInput = {
  */
 async function checkModelOnOpa(
   opa: OpaCli,
-  source: string,
-  ast: OpaModule,
-  rule: string,
+  policy: { source: string } | { paths: string[] },
+  rule: RuleShape,
   kind: 'always_true' | 'never_true' | 'satisfiable',
   input: unknown,
   v0Compatible: boolean | undefined,
   signal: AbortSignal | undefined,
 ): Promise<true | string> {
-  const pkg = (ast.package?.path ?? [])
-    .slice(1)
-    .map((t) => JSON.stringify(String((t as { value?: unknown }).value)));
-  const query = `data${pkg.map((p) => `[${p}]`).join('')}[${JSON.stringify(rule)}]`;
-  const run = await opa.eval({ query, source, input, v0Compatible }, signal);
+  const run = await opa.eval({ ...policy, query: dataRef(rule.path), input, v0Compatible }, signal);
   if (run.exitCode !== 0)
     return `opa eval failed: ${(run.stderr || run.stdout).trim().slice(0, 200)}`;
   const parsed = tryParseJson<{ result?: Array<{ expressions?: Array<{ value?: unknown }> }> }>(
@@ -67,24 +122,16 @@ async function checkModelOnOpa(
 }
 
 export function registerRegoVerify(server: McpServer, config: Config): void {
-  const opa = new OpaCli(config);
+  const opa = new OpaCli(config, { offline: true });
 
   server.registerTool(
     'rego_verify',
     {
       title: 'Formally verify a Rego policy rule',
       description:
-        'Formally verify a property about a Rego rule using SMT solving (Microsoft Z3). ' +
-        'Unlike testing, this checks ALL possible inputs and either proves the property holds or ' +
-        'returns a concrete counterexample input that falsifies it. ' +
-        'Supports equality, comparison, startswith, endswith, contains, and simple regex.match patterns ' +
-        '(prefix: ^lit.*, suffix: .*lit$, exact: ^lit$, contains: .*lit.*, wildcard: .*). ' +
-        'Complex regex patterns (character classes, quantifiers, alternation) return INCONCLUSIVE. ' +
-        'Also reports INCONCLUSIVE for negation-as-failure (not), comprehensions, partial set and ' +
-        'object rules (deny contains msg), functions, else chains, and any operand it cannot encode. ' +
-        'A body that reads an absent field is undefined rather than true, so always_true holds only ' +
-        'if the rule is also true for an empty input: a rule requiring input.x will be answered with ' +
-        'the counterexample {}.',
+        'Prove, for every possible input, that a rule which only compares `input` fields with constants (`==`, `<`, startswith, contains, simple regexes) is always true, never true, or true for some input, or return an input that shows otherwise. ' +
+        'Rules with `not`, loops, sets, `data` or functions come back `inconclusive`, as most real policies do; that says nothing about them. ' +
+        'A rule that needs a field is not always true: the counterexample is an input without it.',
       inputSchema: z.strictObject(RegoVerifyInput),
       annotations: {
         readOnlyHint: true,
@@ -93,44 +140,76 @@ export function registerRegoVerify(server: McpServer, config: Config): void {
         openWorldHint: false,
       },
     },
-    async ({ source, rule, kind, v0Compatible }, { mcpReq: { signal } }) => {
-      return withToolEnvelope<VerifyResult>(config, async () => {
-        // Parse property spec
-        const { property, errors: propErrors } = parseProperty({ rule, kind });
+    async ({ source, paths, rule: name, kind, v0Compatible }, { mcpReq: { signal } }) => {
+      return withToolEnvelope<RegoVerifyOutput>(config, async () => {
+        const input = { source, paths, v0Compatible };
+        const loaded = await loadPolicyInput(opa, config, input, {}, signal);
+        if (!loaded.ok) return loaded.error;
+        const { modules, policy, warnings: about } = loaded.loaded;
+        const rule = namedRule(policyShape(modules).rules, name.trim());
+        if ('ok' in rule) return rule;
+
+        const { property, errors: propErrors } = parseProperty({
+          // The walker knows a rule by the first name of its head.
+          rule: rule.path[rule.package.length],
+          kind,
+        });
         if (propErrors.length > 0) {
           return err('INVALID_INPUT', 'Invalid property specification.', {
             details: { errors: propErrors },
           });
         }
+        const answer = (result: VerifyResult, warnings: string[]): ToolEnvelope<RegoVerifyOutput> =>
+          ok<RegoVerifyOutput>(
+            result.verdict === 'inconclusive' ? { ...result, nextStep: NEXT_STEP } : result,
+            [...about, ...warnings],
+          );
 
-        // Parse the Rego source via OPA
-        const parseResult = await opa.parse({ source, v0Compatible }, signal);
-        const subprocessFailure = mapSubprocessFailure(parseResult, 'opa');
-        if (subprocessFailure) return subprocessFailure;
-        if (parseResult.exitCode !== 0) {
-          return err('INVALID_REGO', 'opa parse rejected the policy source.', {
-            hint: 'Fix syntax errors before verifying.',
-            details: { stderr: parseResult.stderr.trim() },
-          });
+        const own = modules.filter((m) => pathKey(packagePath(m.ast)) === pathKey(rule.package));
+        const { ast, shadowed } = packageModule(own);
+        // What the solver does not see could change the answer, so none is given.
+        const unsure = (constructType: string, reason: string): ToolEnvelope<RegoVerifyOutput> =>
+          answer(
+            inconclusive(
+              property!,
+              `${reason} Verification is inconclusive.`,
+              [{ constructType, description: reason }],
+              [],
+            ),
+            [],
+          );
+        if (loaded.loaded.unparsed.length > 0) {
+          return unsure(
+            'unparsed_file',
+            'A file under the paths given does not parse, and it may add to the rule.',
+          );
         }
-
-        const ast = tryParseJson<OpaModule>(parseResult.stdout);
-        if (ast === undefined) {
-          return err('UNKNOWN_ERROR', 'opa parse produced no parseable JSON AST.');
+        const definitions = policyShape(own).rules.find(
+          (r) => pathKey(r.path) === pathKey(rule.path),
+        );
+        if (definitions?.clauses.length !== rule.clauses.length) {
+          return unsure('split_rule', 'More than one package adds to the rule.');
+        }
+        if (shadowed.length > 0) {
+          return unsure(
+            'shadowed_rule',
+            `An import takes the name of a rule of the package (${shadowed.join(', ')}).`,
+          );
         }
 
         // OPA keeps a number literal exact; read into a double, two distinct
         // literals can become one, and `x == 9007199254740993; x !=
         // 9007199254740992` was proved never true.
-        const imprecise = impreciseNumberLiterals(parseResult.stdout);
+        const imprecise = [...new Set(own.flatMap((m) => impreciseNumberLiterals(m.json)))];
         if (imprecise.length > 0) {
-          return ok<VerifyResult>(
+          return answer(
             inconclusive(
               property!,
               `The policy holds a number a double cannot store exactly (${imprecise.join(', ')}), so the solver would compare a different value than OPA does. Verification is inconclusive.`,
               imprecise.map((n) => ({ constructType: 'imprecise_number', description: n })),
               [],
             ),
+            [],
           );
         }
 
@@ -143,8 +222,7 @@ export function registerRegoVerify(server: McpServer, config: Config): void {
         if (result.counterexample !== undefined) {
           const checked = await checkModelOnOpa(
             opa,
-            source,
-            ast,
+            policy,
             rule,
             kind,
             result.counterexample,
@@ -171,8 +249,7 @@ export function registerRegoVerify(server: McpServer, config: Config): void {
               result.unsupportedConstructs.map((u) => u.constructType).join(', '),
           );
         }
-
-        return ok<VerifyResult>(result, warnings.length > 0 ? warnings : undefined);
+        return answer(result, warnings);
       });
     },
   );

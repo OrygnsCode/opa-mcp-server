@@ -10,19 +10,20 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
+import { opaErrorLine } from '../../lib/opa-message.js';
 import {
   mapSubprocessFailure,
   tryParseJson,
   validatePaths,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
-import { v0CompatibleField } from '../_rego-version.js';
+import { preV1Hint, v0CompatibleField } from '../_rego-version.js';
 
 const RegoInspectInput = {
   target: z
     .string()
     .min(1)
-    .describe('Path to a bundle archive (`*.tar.gz`), directory, or single Rego file.'),
+    .describe('Bundle archive (`.tar.gz`), folder, or Rego file. Inside an allowed root.'),
   v0Compatible: v0CompatibleField,
 };
 
@@ -41,7 +42,7 @@ export function registerRegoInspect(server: McpServer, config: Config): void {
     {
       title: 'Inspect bundle or policy',
       description:
-        'Inspect an OPA bundle, policy directory, or single Rego file with `opa inspect`. Returns manifest data, namespaces, rule annotations, and (if signed) signature metadata.',
+        'Show what a bundle, policy folder or Rego file holds (`opa inspect`): packages and their files, the manifest, annotations, and the signature of a signed bundle.',
       inputSchema: z.strictObject(RegoInspectInput),
       annotations: {
         readOnlyHint: true,
@@ -62,10 +63,12 @@ export function registerRegoInspect(server: McpServer, config: Config): void {
         if (subprocessFailure) return subprocessFailure;
 
         if (result.exitCode !== 0) {
+          const why = opaErrorLine(result.stderr, result.stdout);
           return err(
-            'INVALID_BUNDLE',
-            'opa inspect rejected the target -- it is not a valid bundle, directory, or Rego file.',
+            /rego_\w+_error/.test(result.stderr) ? 'INVALID_REGO' : 'INVALID_BUNDLE',
+            `opa inspect could not load ${target}${why ? `: ${why}` : ''}.`,
             {
+              ...preV1Hint(v0Compatible, result.stderr),
               details: { stderr: result.stderr.trim(), stdout: result.stdout.trim() },
             },
           );

@@ -6,6 +6,7 @@
  * by all other integration tests so the full envelope serialization
  * path is covered.
  */
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../src/config.js';
-import { registerRegoVerify } from '../../src/tools/helpers/verify.js';
+import { registerRegoVerify, type RegoVerifyOutput } from '../../src/tools/helpers/verify.js';
 import type { VerifyResult } from '../../src/lib/rego-verify-engine.js';
 import { callTool } from '../unit/tools/_helpers.js';
 
@@ -433,11 +434,84 @@ default allow = true
   });
 });
 
-describe('rego_verify - missing rule', () => {
-  it('returns inconclusive for a rule name that does not exist', async () => {
-    const result = await verify(roleAdminPolicy, 'nonexistent', 'always_true');
-    expect(result?.verdict).toBe('inconclusive');
+describe('rego_verify - the rule it is asked about', () => {
+  const ask = (args: Record<string, unknown>, allowedPaths: string[] = []) => {
+    const server = makeServer();
+    registerRegoVerify(server, { ...config, allowedPaths });
+    return callTool<RegoVerifyOutput>(server, 'rego_verify', { kind: 'never_true', ...args });
+  };
+
+  it('refuses a name the policy does not define, and lists what it does', async () => {
+    const env = await ask({ source: roleAdminPolicy, rule: 'nonexistent' });
+    expect(env.error).toMatchObject({ code: 'INVALID_INPUT' });
+    expect(env.error?.hint).toMatch(/data\.authz \(allow\)/);
+    const typo = await ask({ source: roleAdminPolicy, rule: 'data.authz.alow' });
+    expect(typo.error?.hint).toBe('Did you mean data.authz.allow?');
   });
+
+  it('takes the full path of a rule', async () => {
+    const env = await ask({ source: roleAdminPolicy, rule: 'data.authz.allow' });
+    expect(env.data).toMatchObject({ verdict: 'counterexample', rule: 'allow' });
+    expect(env.data).not.toHaveProperty('nextStep');
+  });
+
+  it('says what to do instead when it cannot decide', async () => {
+    const source = 'package authz\n\nimport rego.v1\n\nallow if not input.banned\n';
+    const env = await ask({ source, rule: 'allow' });
+    expect(env.data?.verdict).toBe('inconclusive');
+    expect(env.data?.nextStep).toMatch(/rego_eval with `inputs`.*rego_policy_diff with `explore`/);
+  });
+
+  it('reads every file of a package, and decides nothing it has not seen whole', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orygn-verify-paths-'));
+    const write = (name: string, text: string) => writeFile(join(dir, name), text, 'utf8');
+    const never =
+      'package app.authz\n\nimport rego.v1\n\nallow if {\n\tinput.n > 5\n\tinput.n < 3\n}\n';
+    const verdict = async (rule = 'allow') => (await ask({ paths: [dir], rule }, [dir])).data;
+    try {
+      await write('a.rego', never);
+      expect((await verdict())?.verdict).toBe('proven');
+
+      // A second file of the package lets `root` in.
+      await write(
+        'b.rego',
+        'package app.authz\n\nimport rego.v1\n\nallow if input.role == "root"\n',
+      );
+      expect(await verdict()).toMatchObject({
+        verdict: 'counterexample',
+        counterexample: { role: 'root' },
+      });
+
+      // The same rule, reached from the package above.
+      await write(
+        'b.rego',
+        'package app\n\nimport rego.v1\n\nauthz.allow if input.role == "root"\n',
+      );
+      expect((await verdict('data.app.authz.allow'))?.verdict).toBe('inconclusive');
+
+      // A file that does not parse may hold anything.
+      await write('b.rego', 'package app.authz\n\nallow if {\n');
+      expect((await verdict())?.verdict).toBe('inconclusive');
+
+      // OPA reads `trusted` as the import here, not as the rule next door.
+      await write(
+        'a.rego',
+        'package app.authz\n\nimport rego.v1\n\nimport data.lib.trusted\n\nallow if trusted\n',
+      );
+      await write(
+        'b.rego',
+        'package app.authz\n\nimport rego.v1\n\ntrusted if {\n\tinput.n > 5\n\tinput.n < 3\n}\n',
+      );
+      expect((await verdict())?.verdict).toBe('inconclusive');
+
+      // One name in two packages.
+      await write('b.rego', 'package other\n\nimport rego.v1\n\nallow if input.role == "root"\n');
+      const env = await ask({ paths: [dir], rule: 'allow' }, [dir]);
+      expect(env.error?.hint).toBe('Name it in full: data.app.authz.allow or data.other.allow.');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe('rego_verify - error handling', () => {

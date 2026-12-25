@@ -16,6 +16,9 @@ fixtures/
   migrate/        Rego v0 policies for rego_migrate_v1, each with the AST
                   `opa parse --v0-compatible --json-include locations,-comments`
                   printed for it under OPA 1.21 (file paths removed)
+  shape/          One policy per folder, written the way real ones are (import
+                  aliases, several files and packages), for the tools that
+                  work out what a policy reads. `*_v0` is pre-1.0 Rego
 ```
 
 ## Conventions

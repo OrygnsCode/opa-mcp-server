@@ -43,7 +43,7 @@ describe('unknown tool arguments', () => {
   it('apply to every tool, and declared arguments still pass validation', async () => {
     const c = await connect();
     const { tools } = await c.listTools();
-    expect(tools.length).toBe(52);
+    expect(tools.length).toBe(50);
     for (const tool of tools) {
       expect(tool.inputSchema['additionalProperties'], tool.name).toBe(false);
     }

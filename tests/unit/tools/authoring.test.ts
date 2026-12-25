@@ -48,6 +48,8 @@ describe('rego_format', () => {
 
   it('reports changed=true when output differs from input', async () => {
     mockRun.mockResolvedValueOnce(spawnSuccess('package x\n\nallow := true\n'));
+    // The text is parsed before and after, to see that it says the same.
+    mockRun.mockResolvedValue(spawnSuccess('{}'));
     const server = makeServer();
     registerAuthoringTools(server, baseConfig);
     const env = await callTool<{ changed: boolean }>(server, 'rego_format', {
@@ -118,11 +120,11 @@ describe('rego_format -- string interpolation version guard', () => {
   const interpWithEscape = 'package x\n\ngreeting := $"A literal \\{brace} here"\n';
 
   it('does not call opa version when source has no string interpolation', async () => {
-    mockRun.mockResolvedValueOnce(spawnSuccess('package x\n\nallow := true\n'));
+    mockRun.mockResolvedValue(spawnSuccess('{}'));
     const server = makeServer();
     registerAuthoringTools(server, baseConfig);
     await callTool(server, 'rego_format', { source: 'package x\nallow{true}' });
-    expect(mockRun).toHaveBeenCalledTimes(1);
+    expect(mockRun.mock.calls.map(([, { args }]) => args[0])).not.toContain('version');
   });
 
   it('calls opa version before fmt when source contains $"..." interpolation', async () => {
@@ -294,7 +296,7 @@ describe('rego_check', () => {
     const server = makeServer();
     registerAuthoringTools(server, baseConfig);
     await callTool(server, 'rego_check', {
-      paths: [fixturePath('policies', 'valid', 'rbac.rego')],
+      paths: [fixturePath('policies', 'valid')],
       bundle: true,
     });
     expect(mockRun.mock.calls[0]![1].args).toContain('--bundle');
@@ -416,7 +418,7 @@ describe('rego_lint', () => {
       failLevel: 'warning',
       ignoreFiles: ['vendor/**'],
     });
-    const args = mockRun.mock.calls[0]![1].args;
+    const args = mockRun.mock.calls.find(([bin]) => bin === 'regal')![1].args;
     expect(args).toContain('--config-file');
     expect(args).toContain('--disable');
     expect(args).toContain('--enable');
@@ -754,7 +756,7 @@ describe('rego_capabilities', () => {
   });
 });
 
-describe('authoring tools — common-error coverage', () => {
+describe('authoring tools - common-error coverage', () => {
   it('rego_check returns INVALID_REGO with stderr fallback when stderr is not JSON', async () => {
     mockRun.mockResolvedValueOnce(spawnFailure(1, 'plain text error from check'));
     const server = makeServer();
@@ -763,12 +765,16 @@ describe('authoring tools — common-error coverage', () => {
     expect(env.error?.code).toBe('INVALID_REGO');
   });
 
-  it('rego_capabilities returns INVALID_INPUT when version is unrecognized', async () => {
-    mockRun.mockResolvedValueOnce(spawnFailure(1, 'unknown capabilities version'));
+  it('rego_capabilities names the newest version known for one that is not', async () => {
+    mockRun
+      .mockResolvedValueOnce(spawnFailure(1))
+      .mockResolvedValueOnce(spawnSuccess('v1.22.0\nv1.23.3\n'));
     const server = makeServer();
     registerAuthoringTools(server, baseConfig);
-    const env = await callTool(server, 'rego_capabilities', { version: 'v999.0.0' });
+    const env = await callTool(server, 'rego_capabilities', { version: '99.0' });
+    expect(mockRun.mock.calls[0]![1].args).toEqual(['capabilities', '--version', 'v99.0.0']);
     expect(env.error?.code).toBe('INVALID_INPUT');
+    expect(env.error?.hint).toContain('up to v1.23.3');
   });
 
   it('rego_capabilities returns UNKNOWN_ERROR when stdout is not parseable JSON', async () => {
@@ -812,7 +818,27 @@ describe('authoring tools — common-error coverage', () => {
 describe('rego_deps', () => {
   it('returns base + virtual dep refs', async () => {
     mockRun.mockResolvedValueOnce(
-      spawnSuccess(JSON.stringify({ base: ['input.user'], virtual: ['data.rbac'] })),
+      spawnSuccess(
+        JSON.stringify({
+          base: [
+            [
+              { type: 'var', value: 'input' },
+              { type: 'string', value: 'user' },
+            ],
+            [
+              { type: 'var', value: 'data' },
+              { type: 'string', value: 'a-b' },
+              { type: 'number', value: 0 },
+            ],
+          ],
+          virtual: [
+            [
+              { type: 'var', value: 'data' },
+              { type: 'string', value: 'rbac' },
+            ],
+          ],
+        }),
+      ),
     );
     const server = makeServer();
     registerAuthoringTools(server, baseConfig);
@@ -821,7 +847,7 @@ describe('rego_deps', () => {
       ref: 'data.rbac.allow',
     });
     expect(env.ok).toBe(true);
-    expect(env.data?.base).toEqual(['input.user']);
+    expect(env.data?.base).toEqual(['input.user', 'data["a-b"][0]']);
     expect(env.data?.virtual).toEqual(['data.rbac']);
   });
 
@@ -847,7 +873,7 @@ describe('rego_deps', () => {
     expect(env.error?.hint).toBeUndefined();
   });
 
-  it('points a pre-1.0 policy at rego_migrate_v1, since opa deps cannot read v0', async () => {
+  it('points a pre-1.0 policy at v0Compatible and rego_migrate_v1', async () => {
     mockRun.mockResolvedValueOnce(
       spawnFailure(1, 'legacy.rego:3: rego_parse_error: `if` keyword is required before rule body'),
     );
@@ -865,6 +891,37 @@ describe('rego_deps', () => {
 // ─── path-validation security tests ───────────────────────────────────────────
 // These are adversarial: they verify that newly-validated parameters cannot be
 // used to make tools read arbitrary files outside the allow-list.
+
+describe('rego_check verdict', () => {
+  it('keeps the verdict and counts what it drops when the errors exceed the response cap', async () => {
+    const errors = Array.from({ length: 500 }, (_, i) => ({
+      message: `undefined function lib.helper_${i}`,
+      code: 'rego_type_error',
+    }));
+    mockRun.mockResolvedValueOnce(spawnFailure(1, JSON.stringify({ errors })));
+    const server = makeServer();
+    registerAuthoringTools(server, { ...baseConfig, maxResponseBytes: 5_000 });
+    const env = await callTool<{ valid: boolean; errors: unknown[]; errorsOmitted?: number }>(
+      server,
+      'rego_check',
+      { source: 'package x', maxErrors: 500 },
+    );
+    expect(env.data?.valid).toBe(false);
+    expect(env.data!.errors.length).toBeGreaterThan(10);
+    expect(env.data!.errors.length + env.data!.errorsOmitted!).toBe(500);
+  });
+
+  it('runs opa once when nothing in the policy can hold a schema ref', async () => {
+    mockRun.mockResolvedValue(spawnSuccess(''));
+    const server = makeServer();
+    registerAuthoringTools(server, baseConfig);
+    await callTool(server, 'rego_check', {
+      source: '# METADATA\n# title: A policy\npackage x\n\nr := "a!\\d"\n',
+    });
+    expect(mockRun).toHaveBeenCalledTimes(1);
+    expect(mockRun.mock.calls[0]![1].args).not.toContain('--capabilities');
+  });
+});
 
 describe('rego_check -- capabilities and schemaDir path validation', () => {
   it('rejects capabilities outside allowed roots', async () => {
@@ -902,7 +959,7 @@ describe('rego_check -- capabilities and schemaDir path validation', () => {
     const server = makeServer();
     registerAuthoringTools(server, baseConfig);
     const capsFile = fixturePath('inputs', 'rbac.json');
-    const schDir = fixturePath('policies', 'valid');
+    const schDir = fixturePath('inputs');
     const env = await callTool<{ valid: boolean }>(server, 'rego_check', {
       source: 'package x',
       capabilities: capsFile,
@@ -1372,13 +1429,13 @@ describe('rego_check_schema with a directory as schemaPath', () => {
     const env = await callTool<{ valid?: boolean }>(server, 'rego_check_schema', {
       source:
         '# METADATA\n# schemas:\n#   - input: schema.input\npackage x\n\nimport rego.v1\n\nallow if input.a == 1\n',
-      schemaPath: fixturePath('policies', 'valid'),
+      schemaPath: fixturePath('inputs'),
     });
     expect(env.ok, JSON.stringify(env.error)).toBe(true);
     expect(env.data?.valid).toBe(true);
     const args = mockRun.mock.calls[0]![1].args;
     expect(args).toContain('--schema');
-    expect(args[args.indexOf('--schema') + 1]).toBe(fixturePath('policies', 'valid'));
+    expect(args[args.indexOf('--schema') + 1]).toBe(fixturePath('inputs'));
   });
 
   it('refuses it when the policy carries none, before running opa, since nothing would be checked', async () => {
@@ -1386,7 +1443,7 @@ describe('rego_check_schema with a directory as schemaPath', () => {
     registerAuthoringTools(server, baseConfig);
     const env = await callTool(server, 'rego_check_schema', {
       source: 'package x\n\nimport rego.v1\n\nallow if input.a == 1\n',
-      schemaPath: fixturePath('policies', 'valid'),
+      schemaPath: fixturePath('inputs'),
     });
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('INVALID_INPUT');
@@ -1402,7 +1459,7 @@ describe('rego_check_schema with a directory as schemaPath', () => {
     registerAuthoringTools(server, baseConfig);
     const env = await callTool(server, 'rego_check_schema', {
       paths: [fixturePath('policies', 'valid')],
-      schemaPath: fixturePath('policies', 'valid'),
+      schemaPath: fixturePath('inputs'),
     });
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('INVALID_INPUT');
@@ -1434,7 +1491,7 @@ describe('rego_check_schema with a directory as schemaPath', () => {
     registerAuthoringTools(server, baseConfig);
     const env = await callTool<{ valid?: boolean }>(server, 'rego_check_schema', {
       paths: [fixturePath('policies', 'valid')],
-      schemaPath: fixturePath('policies', 'valid'),
+      schemaPath: fixturePath('inputs'),
     });
     expect(env.ok, JSON.stringify(env.error)).toBe(true);
     expect(env.data?.valid).toBe(true);
@@ -1465,7 +1522,7 @@ describe('rego_check_schema with a directory as schemaPath', () => {
     const env = await callTool<{ valid?: boolean; errors?: Array<{ code?: string }> }>(
       server,
       'rego_check_schema',
-      { paths: [fixturePath('policies', 'valid')], schemaPath: fixturePath('policies', 'valid') },
+      { paths: [fixturePath('policies', 'valid')], schemaPath: fixturePath('inputs') },
     );
     expect(env.ok, JSON.stringify(env.error)).toBe(true);
     expect(env.data?.valid).toBe(false);
@@ -1481,7 +1538,7 @@ describe('rego_check_schema with a directory as schemaPath', () => {
     registerAuthoringTools(server, baseConfig);
     const env = await callTool(server, 'rego_check_schema', {
       paths: [fixturePath('policies', 'valid')],
-      schemaPath: fixturePath('policies', 'valid'),
+      schemaPath: fixturePath('inputs'),
     });
     expect(env.error?.code).toBe('INVALID_INPUT');
     expect(env.error?.message).toMatch(/manifest roots/);
@@ -1494,7 +1551,7 @@ describe('rego_check_schema with a directory as schemaPath', () => {
     registerAuthoringTools(server, baseConfig);
     const env = await callTool(server, 'rego_check_schema', {
       paths: [fixturePath('policies', 'valid'), fixturePath('inputs', 'rbac.json')],
-      schemaPath: fixturePath('policies', 'valid'),
+      schemaPath: fixturePath('inputs'),
     });
     expect(env.error?.code).toBe('INVALID_INPUT');
     expect(env.error?.message).toMatch(/carries none/);
@@ -1507,7 +1564,7 @@ describe('rego_check_schema with a directory as schemaPath', () => {
     registerAuthoringTools(server, baseConfig);
     const env = await callTool(server, 'rego_check_schema', {
       paths: [fixturePath('policies', 'valid')],
-      schemaPath: fixturePath('policies', 'valid'),
+      schemaPath: fixturePath('inputs'),
     });
     expect(env.ok).toBe(false);
     expect(env.error?.code).toBe('OPA_BINARY_NOT_FOUND');

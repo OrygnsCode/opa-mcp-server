@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { readPullSource, sourceDirSubdir } from '../../../src/tools/conftest/_pull-source.js';
-import { goPattern } from '../../../src/tools/conftest/_pull-stage.js';
+import { goPattern } from '../../../src/lib/go-pattern.js';
 import { fixturePath } from './_helpers.js';
 
 const fixture = JSON.parse(readFileSync(fixturePath('conftest', 'pull-sources.json'), 'utf8')) as {
@@ -160,6 +160,21 @@ describe('readPullSource: refusals and their messages', () => {
   ])('calls %j a path on this machine', (url) => {
     expect(refused(url).message).toMatch(/path on this machine/);
   });
+
+  it.each(['ghcr.io/org/policies:v1', 'registry.example.com/org/policies@sha256:0a1b'])(
+    'suggests oci:// for %s, the form conftest push takes',
+    (url) => {
+      expect(refused(url).hint).toContain(`oci://${url}`);
+      expect(readPullSource(`oci://${url}`).ok).toBe(true);
+    },
+  );
+
+  it.each(['./policies', 'policies/v1', 'C:/policies.d/x', 'file://ghcr.io/x'])(
+    'does not for %s',
+    (url) => {
+      expect(refused(url).hint).not.toContain('oci://' + url);
+    },
+  );
 
   it.each([
     'https://example.com/policies/',

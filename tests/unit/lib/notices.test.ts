@@ -461,7 +461,14 @@ describe('takeNotices()', () => {
 
 describe('notices on tool results', () => {
   let dir: string;
-  const config = { ...baseConfig, allowedPaths: ['/policies'] };
+  // Names no machine has: mcp_server_info looks for the binaries again.
+  const config = {
+    ...baseConfig,
+    allowedPaths: ['/policies'],
+    opaBinary: 'opa-not-here',
+    regalBinary: 'regal-not-here',
+    conftestBinary: 'conftest-not-here',
+  };
   const result = (text: string): { content: Array<{ type: 'text'; text: string }> } => ({
     content: [{ type: 'text', text }],
   });
@@ -553,6 +560,15 @@ describe('notices on tool results', () => {
     const roomy = result(text);
     withNotices(roomy, config);
     expect((JSON.parse(roomy.content[0]!.text) as { notices: string[] }).notices).toHaveLength(2);
+  });
+
+  it('leave the rest of the result exactly as it was written', () => {
+    // Numbers a double cannot hold, as OPA writes them.
+    const text = '{"ok":true,"data":{"id":9007199254740993,"big":1e400,"s":"}"}}';
+    const exact = result(text);
+    withNotices(exact, config);
+    expect(exact.content[0]!.text.startsWith(text.slice(0, -1) + ',"notices":[')).toBe(true);
+    expect((JSON.parse(exact.content[0]!.text) as { notices: string[] }).notices).toHaveLength(2);
   });
 
   it('leave a result that is not an envelope as it is, and keep the crash marker', () => {

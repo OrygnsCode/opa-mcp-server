@@ -26,6 +26,12 @@ describe('parseJsonValues', () => {
     expect(parseJsonValues(text)).toEqual([[{ path: 'C:\\' }]]);
   });
 
+  it('keeps every digit of a number', () => {
+    expect(JSON.stringify(parseJsonValues('[9007199254740993][1]'))).toBe(
+      '[[9007199254740993],[1]]',
+    );
+  });
+
   it('returns nothing for text that holds no JSON value', () => {
     expect(parseJsonValues('')).toEqual([]);
     expect(parseJsonValues('not json at all')).toEqual([]);

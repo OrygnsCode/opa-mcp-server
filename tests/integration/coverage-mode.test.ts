@@ -168,4 +168,67 @@ describe('rego_coverage_gaps', () => {
     expect(env.data?.testsFailed).toBeUndefined();
     expect(env.data?.testsSkipped).toBeUndefined();
   }, 60_000);
+
+  type Gaps = {
+    filesWithGaps: Array<{
+      file: string;
+      gaps?: Array<{ rule?: string; row?: number; lines: string[] }>;
+    }>;
+  };
+  const gapsOf = async (args: Record<string, unknown>) => {
+    const server = makeServer();
+    registerHelperTools(server, config);
+    return callTool<Gaps>(server, 'rego_coverage_gaps', args);
+  };
+
+  it('names the rule of each uncovered line, and quotes the line', async () => {
+    const dir = await suite('named gaps ü', PASSING);
+    // Windows line endings and an else, whose lines are its own.
+    await writeFile(
+      join(dir, 'q.rego'),
+      [
+        'package cov',
+        '',
+        'import rego.v1',
+        '',
+        'tier := "gold" if {',
+        '\tinput.points > 100',
+        '} else := "silver" if {',
+        '\tinput.points > 10',
+        '}',
+        '',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const env = await gapsOf({ paths: [dir] });
+    const byFile = new Map(
+      env.data?.filesWithGaps.map((f) => [f.file.split(/[\\/]/).at(-1), f.gaps]),
+    );
+    expect(byFile.get('p.rego')).toEqual([
+      { rule: 'allow', row: 5, lines: ['5: default allow := false'] },
+      { rule: 'allow', row: 9, lines: ['9: allow if input.role == "root"'] },
+    ]);
+    expect(byFile.get('q.rego')).toEqual([
+      { rule: 'tier', row: 5, lines: ['5: tier := "gold" if {', '6: input.points > 100'] },
+      { rule: 'tier', row: 7, lines: ['7: } else := "silver" if {', '8: input.points > 10'] },
+    ]);
+  }, 60_000);
+
+  it('finds the file when it is listed by itself', async () => {
+    const dir = await suite('listed', PASSING);
+    const env = await gapsOf({ paths: [join(dir, 'p.rego'), join(dir, 'p_test.rego')] });
+    expect(env.data?.filesWithGaps[0]?.gaps?.[0]?.rule).toBe('allow');
+  }, 60_000);
+
+  it('does not report 0% when no test ran', async () => {
+    const dir = await suite('none', 'package cov_test\n\nimport rego.v1\n\ntodo_test_x if true\n');
+    for (const args of [
+      { paths: [dir] },
+      { paths: [join(dir, 'p.rego')] },
+      { paths: [await suite('unmatched', PASSING)], runPattern: 'test_nobody_wrote' },
+    ]) {
+      const env = await gapsOf(args);
+      expect(env.error?.code, JSON.stringify(args)).toBe('NO_TESTS_FOUND');
+    }
+  }, 60_000);
 });

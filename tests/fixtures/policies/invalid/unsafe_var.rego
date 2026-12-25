@@ -1,4 +1,4 @@
-# references an unsafe variable `x` that is never bound — should produce a compile error
+# references an unsafe variable `x` that is never bound - should produce a compile error
 package broken.unsafe_var
 
 import rego.v1

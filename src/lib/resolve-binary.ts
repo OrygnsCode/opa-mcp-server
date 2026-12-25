@@ -1,38 +1,37 @@
 /**
- * Resolves which `opa` binary the server should spawn.
+ * Resolves which `opa` and `regal` binaries the server should spawn.
  *
- * The server ships the OPA binary as platform-specific optional
- * dependencies (`@orygn/opa-mcp-<platform>-<arch>`), following the same
- * model esbuild and @swc use. npm installs only the package matching the
- * host's `os`/`cpu`, so the right binary lands in `node_modules` with no
- * postinstall download.
+ * The server ships both as platform-specific optional dependencies
+ * (`@orygn/opa-mcp-<platform>-<arch>`), following the same model esbuild and
+ * @swc use. npm installs only the package matching the host's `os`/`cpu`, so
+ * the right binaries land in `node_modules` with no postinstall download.
+ * Regal publishes no Intel macOS build, so that package carries OPA alone.
  *
  * Resolution order, highest priority first:
- *   1. An explicit `OPA_BINARY` (anything other than the bare default
- *      `'opa'`) is returned verbatim. The operator's choice always wins.
- *   2. `opa` already on PATH is used as-is, preserving the exact behavior
- *      of every install that predates bundling. No version is swapped out
- *      from under an existing user.
+ *   1. An explicit `OPA_BINARY` or `REGAL_BINARY` (anything other than the
+ *      bare default name) is returned verbatim. The operator's choice always
+ *      wins.
+ *   2. One already on PATH is used as-is, preserving the exact behavior of
+ *      every install that predates bundling. No version is swapped out from
+ *      under an existing user.
  *   3. The bundled optional-dependency binary, if installed.
- *   4. Falls back to the literal `'opa'`, so a missing binary surfaces the
- *      same `OPA_BINARY_NOT_FOUND` install hint as before.
+ *   4. Falls back to the bare name, so a missing binary surfaces the same
+ *      `OPA_BINARY_NOT_FOUND` or `REGAL_NOT_FOUND` install hint as before.
  *
- * This function never throws: every filesystem and module-resolution
- * failure degrades to returning `'opa'`.
+ * Nothing here throws: every filesystem and module-resolution failure
+ * degrades to returning the bare name.
  *
- * Note on the PATH scan (step 2): it mirrors how the OS resolves a bare
- * command name, but is not guaranteed bit-identical to the platform's
- * loader in every edge case. While no platform packages are published it
- * is moot -- `bundledOpaPath()` returns undefined, so the resolver can
- * only ever return `'opa'`. Scan fidelity becomes load-bearing once the
- * platform packages ship, and is validated by the cross-platform CI
- * matrix before that point.
+ * The PATH scan (step 2) mirrors how the OS resolves a bare command name, but
+ * is not guaranteed bit-identical to the platform's loader in every edge case.
  */
 import { accessSync, chmodSync, constants, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 
 const nodeRequire = createRequire(import.meta.url);
+
+/** The binaries a platform package can carry. */
+export type Bundled = 'opa' | 'regal';
 
 /** Optional-dependency package name keyed by `${platform}-${arch}`. */
 const PLATFORM_PACKAGES: Record<string, string> = {
@@ -84,23 +83,24 @@ export function binOnPath(
 }
 
 /**
- * Absolute path to the bundled `opa` binary for the given platform/arch,
- * or `undefined` when the optional dependency is not installed, the
- * platform is unsupported, or the file is missing.
+ * Absolute path to a bundled binary for the given platform/arch, or
+ * `undefined` when the optional dependency is not installed, the platform is
+ * unsupported, or the package does not carry that binary.
  *
  * On non-Windows platforms the file is checked for the execute bit and
  * `chmod`ed to 0o755 if a package manager dropped it (npm preserves the
  * bit, but pnpm/Yarn occasionally do not). The chmod is best-effort: if it
  * fails the path is still returned so the spawn produces a clear error.
  */
-export function bundledOpaPath(
+export function bundledPath(
+  bin: Bundled,
   platform: string = process.platform,
   arch: string = process.arch,
 ): string | undefined {
   const pkg = platformPackageName(platform, arch);
   if (!pkg) return undefined;
 
-  const binName = platform === 'win32' ? 'opa.exe' : 'opa';
+  const binName = platform === 'win32' ? `${bin}.exe` : bin;
   let file: string;
   try {
     file = join(dirname(nodeRequire.resolve(`${pkg}/package.json`)), binName);
@@ -116,7 +116,7 @@ export function bundledOpaPath(
       try {
         chmodSync(file, 0o755);
       } catch {
-        /* best effort; an unusable binary will surface OPA_BINARY_NOT_FOUND on spawn */
+        /* best effort; an unusable binary will surface as not found on spawn */
       }
     }
   }
@@ -142,23 +142,37 @@ export function bundledOpaVersion(
   }
 }
 
-/** Injectable probes for {@link resolveOpaBinary}, for deterministic tests. */
+/** The bundled `opa`; see {@link bundledPath}. */
+export function bundledOpaPath(platform?: string, arch?: string): string | undefined {
+  return bundledPath('opa', platform, arch);
+}
+
+/** Injectable probes for {@link resolveBinary}, for deterministic tests. */
 export interface ResolveBinaryDeps {
   onPath?: (bin: string) => boolean;
   bundled?: () => string | undefined;
 }
 
 /**
- * Decide which `opa` binary to spawn. See the module header for the full
- * resolution order. `configured` is the value from `OPA_BINARY` (or the
- * `'opa'` default). Never throws.
+ * Decide which `opa` or `regal` to spawn. See the module header for the full
+ * resolution order. `configured` is the value from `OPA_BINARY` or
+ * `REGAL_BINARY`, or the bare default name. Never throws.
  */
-export function resolveOpaBinary(configured: string, deps: ResolveBinaryDeps = {}): string {
-  if (configured !== 'opa') return configured;
+export function resolveBinary(
+  bin: Bundled,
+  configured: string,
+  deps: ResolveBinaryDeps = {},
+): string {
+  if (configured !== bin) return configured;
 
   const onPath = deps.onPath ?? ((b: string): boolean => binOnPath(b));
-  if (onPath('opa')) return 'opa';
+  if (onPath(bin)) return bin;
 
-  const bundled = deps.bundled ?? ((): string | undefined => bundledOpaPath());
-  return bundled() ?? 'opa';
+  const bundled = deps.bundled ?? ((): string | undefined => bundledPath(bin));
+  return bundled() ?? bin;
+}
+
+/** {@link resolveBinary} for `opa`. */
+export function resolveOpaBinary(configured: string, deps: ResolveBinaryDeps = {}): string {
+  return resolveBinary('opa', configured, deps);
 }

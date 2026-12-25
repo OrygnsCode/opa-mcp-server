@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Fetch and verify the OPA binaries for the platform-specific packages.
+ * Fetch and verify the OPA and Regal binaries for the platform-specific
+ * packages.
  *
- * For each target package, downloads the asset from OPA's official GitHub
- * release, verifies its sha256 against the pinned value in
- * opa-binaries.json (fail closed on any mismatch), writes it into the
- * matching `packages/<dir>` as the bundled binary, and copies the OPA
- * LICENSE alongside it. The pinned hashes are OPA's own published
- * `<asset>.sha256` values.
+ * For each target package, downloads the assets from the projects' official
+ * GitHub releases, verifies each sha256 against the pinned value in
+ * opa-binaries.json (fail closed on any mismatch), writes them into the
+ * matching `packages/<dir>`, and copies the Apache 2.0 license both are under
+ * alongside. The pinned hashes are the ones each release publishes.
  *
  * Binaries are never committed; this runs in CI before publishing the
  * platform packages, and locally for the dry-run.
@@ -69,23 +69,32 @@ async function download(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
+/** The release assets a package carries: OPA always, Regal where it publishes a build. */
+function assetsOf(m) {
+  const opa = { ...m, url: `${manifest.baseUrl}/v${manifest.opaVersion}/${m.asset}` };
+  if (!m.regal) return [opa];
+  const url = `${manifest.regalBaseUrl}/v${manifest.regalVersion}/${m.regal.asset}`;
+  return [opa, { ...m.regal, url }];
+}
+
 async function fetchOne(name) {
   const m = manifest.packages[name];
   const destDir = join(repoRoot, m.dir);
   if (!existsSync(destDir)) throw new Error(`package directory missing: ${m.dir}`);
-  const destBin = join(destDir, m.binary);
-  const url = `${manifest.baseUrl}/v${manifest.opaVersion}/${m.asset}`;
 
-  process.stdout.write(`  ${name}: ${m.asset} ... `);
-  const buf = await download(url);
-  const actual = sha256(buf);
-  if (actual !== m.sha256) {
-    throw new Error(`sha256 mismatch\n    expected ${m.sha256}\n    actual   ${actual}`);
+  for (const { asset, binary, sha256: want, url } of assetsOf(m)) {
+    process.stdout.write(`  ${name}: ${asset} ... `);
+    const buf = await download(url);
+    const actual = sha256(buf);
+    if (actual !== want) {
+      throw new Error(`sha256 mismatch\n    expected ${want}\n    actual   ${actual}`);
+    }
+    const destBin = join(destDir, binary);
+    writeFileSync(destBin, buf);
+    chmodSync(destBin, 0o755);
+    console.log(`ok (${(buf.length / 1048576).toFixed(1)}MB, sha256 verified)`);
   }
-  writeFileSync(destBin, buf);
-  chmodSync(destBin, 0o755);
   copyFileSync(join(repoRoot, manifest.license), join(destDir, 'LICENSE'));
-  console.log(`ok (${(buf.length / 1048576).toFixed(1)}MB, sha256 verified)`);
 }
 
 async function main() {
@@ -93,7 +102,9 @@ async function main() {
   if (!existsSync(licenseSrc)) throw new Error(`LICENSE source missing: ${manifest.license}`);
 
   const names = resolveTargets();
-  console.log(`Fetching OPA ${manifest.opaVersion} for: ${names.join(', ')}`);
+  console.log(
+    `Fetching OPA ${manifest.opaVersion} and Regal ${manifest.regalVersion} for: ${names.join(', ')}`,
+  );
 
   for (const name of names) {
     try {
@@ -101,10 +112,12 @@ async function main() {
     } catch (e) {
       // Never leave a half-written or unverified binary behind.
       const m = manifest.packages[name];
-      try {
-        rmSync(join(repoRoot, m.dir, m.binary), { force: true });
-      } catch {
-        /* best effort */
+      for (const { binary } of assetsOf(m)) {
+        try {
+          rmSync(join(repoRoot, m.dir, binary), { force: true });
+        } catch {
+          /* best effort */
+        }
       }
       console.error(`\nFAILED ${name}: ${e.message}`);
       process.exit(1);

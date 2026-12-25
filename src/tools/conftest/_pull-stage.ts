@@ -12,7 +12,8 @@ import { chmod, lstat, readdir, rename, rm } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { isProtectedName } from '../../lib/security.js';
+import { goPattern } from '../../lib/go-pattern.js';
+import { isGitFolder, isProtectedName } from '../../lib/security.js';
 
 const WINDOWS = process.platform === 'win32';
 
@@ -86,7 +87,10 @@ export async function targetProblem(
 export interface TreeScan {
   /** Links, junctions included, relative to the scanned folder. */
   links: string[];
-  /** Protected names, relative to the scanned folder; not descended into. */
+  /**
+   * Protected names and git folders of any name, relative to the scanned folder
+   * and not descended into; `.` when that is a git folder itself.
+   */
   protectedParts: string[];
   /** Neither a file, a folder nor a link (a pipe, a socket, a device). */
   special: string[];
@@ -98,6 +102,7 @@ export interface TreeScan {
 /** Walk `dir` without following links. */
 export async function scanTree(dir: string): Promise<TreeScan> {
   const out: TreeScan = { links: [], protectedParts: [], special: [], files: 0, tooMany: false };
+  if (isGitFolder(dir)) return { ...out, protectedParts: ['.'] };
   const pending: string[] = [''];
   let count = 0;
   while (pending.length > 0) {
@@ -111,8 +116,12 @@ export async function scanTree(dir: string): Promise<TreeScan> {
       const child = rel === '' ? entry.name : `${rel}/${entry.name}`;
       if (entry.isSymbolicLink()) out.links.push(child);
       else if (isProtectedName(entry.name)) out.protectedParts.push(child);
-      else if (entry.isDirectory()) pending.push(child);
-      else if (entry.isFile()) out.files++;
+      else if (entry.isDirectory()) {
+        // Git takes a folder for a repository by what it holds (`r.git`,
+        // `.bare`), and runs what the config in it names.
+        if (isGitFolder(join(dir, child))) out.protectedParts.push(child);
+        else pending.push(child);
+      } else if (entry.isFile()) out.files++;
       else out.special.push(child);
     }
   }
@@ -122,57 +131,6 @@ export async function scanTree(dir: string): Promise<TreeScan> {
 /** Does a subfolder segment hold Go glob syntax? */
 function hasMeta(segment: string): boolean {
   return /[*?[]/.test(segment);
-}
-
-/**
- * Go's `path/filepath.Match` for one segment, as a RegExp, or undefined for
- * a malformed pattern: `*` is any run of characters, `?` one character,
- * `[...]` a class of characters and ranges, `[^...]` its negation. A range
- * whose ends are reversed matches nothing, as in Go. A backslash is a
- * separator on Windows and was split on already, so there are no escapes.
- */
-export function goPattern(segment: string): RegExp | undefined {
-  const chars = Array.from(segment);
-  const lit = (c: string) => `\\u{${c.codePointAt(0)!.toString(16)}}`;
-  let re = '';
-  for (let i = 0; i < chars.length; i++) {
-    const c = chars[i]!;
-    if (c === '*') re += '.*';
-    else if (c === '?') re += '.';
-    else if (c !== '[') re += lit(c);
-    else {
-      let j = i + 1;
-      let negated = false;
-      if (chars[j] === '^') {
-        negated = true;
-        j++;
-      }
-      const parts: string[] = [];
-      let ranges = 0;
-      for (;;) {
-        if (j >= chars.length) return undefined;
-        if (chars[j] === ']' && ranges > 0) break;
-        const lo = chars[j]!;
-        if (lo === '-' || lo === ']') return undefined;
-        j++;
-        if (j >= chars.length) return undefined;
-        let hi = lo;
-        if (chars[j] === '-') {
-          const h = chars[j + 1];
-          if (h === undefined || h === '-' || h === ']') return undefined;
-          hi = h;
-          j += 2;
-          if (j >= chars.length) return undefined;
-        }
-        if (lo.codePointAt(0)! <= hi.codePointAt(0)!) parts.push(`${lit(lo)}-${lit(hi)}`);
-        ranges++;
-      }
-      if (parts.length === 0) re += negated ? '.' : '(?!)';
-      else re += `[${negated ? '^' : ''}${parts.join('')}]`;
-      i = j;
-    }
-  }
-  return new RegExp(`^${re}$`, 'su');
 }
 
 export type Picked = { ok: true; path: string } | { ok: false; message: string };

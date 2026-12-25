@@ -2,42 +2,40 @@
  * `rego_infer_input_schema` -- statically analyse Rego source and return
  * a JSON Schema describing every input.* field the policy reads.
  *
- * Uses `opa parse --format=json` for the module ASTs and `inputShape` to
- * follow the bindings a policy reads input through: loop variables, rules
- * whose value is an input path, function parameters and `object.get` keys.
+ * Uses `opa parse --format=json` for the module ASTs and `policyShape` to
+ * follow the bindings a policy reads input through, across every file given.
  * A key the policy computes is left open (`additionalProperties` and
  * `items`), and a scalar type is set only where the policy shows it, by a
  * comparison with a literal, an `is_*` check or a string built-in.
  */
-import { stat } from 'node:fs/promises';
-import { basename, relative } from 'node:path';
 import { z } from 'zod';
 
 import type { McpServer } from '@modelcontextprotocol/server';
 
 import type { Config } from '../../config.js';
 import { OpaCli } from '../../lib/opa-cli.js';
-import { ANY, inputShape, type InputPath, type ScalarType } from '../../lib/input-shape.js';
-import { findRegoFiles } from '../../lib/rego-files.js';
-import { err, ok } from '../../lib/errors.js';
 import {
-  mapSubprocessFailure,
-  tryParseJson,
-  validatePaths,
-  withToolEnvelope,
-} from '../../lib/tool-helpers.js';
+  ANY,
+  pathKey,
+  policyShape,
+  renderDocPath,
+  type InputPath,
+  type ScalarType,
+} from '../../lib/input-shape.js';
+import { ok } from '../../lib/errors.js';
+import { fitPrefix, type Shrink } from '../../lib/output.js';
+import { withToolEnvelope } from '../../lib/tool-helpers.js';
+import type { ToolEnvelope } from '../../types.js';
 import { v0CompatibleField } from '../_rego-version.js';
+import { loadPolicyInput, policySourceField } from './_policy-input.js';
 
 const RegoInferInputSchemaInput = {
-  source: z
-    .string()
-    .optional()
-    .describe('Inline Rego source to analyse. Mutually exclusive with paths.'),
+  source: policySourceField,
   paths: z
     .array(z.string())
     .optional()
     .describe(
-      'Policy files or directories to analyse. Each must be inside an allowed root (OPA_MCP_ALLOWED_PATHS). Directories are walked recursively for *.rego files.',
+      'Policy files or folders, searched for *.rego. Give the libraries a policy imports too: what they read counts.',
     ),
   v0Compatible: v0CompatibleField,
 };
@@ -47,6 +45,10 @@ interface SchemaNode {
   properties?: Record<string, SchemaNode>;
   items?: SchemaNode;
   additionalProperties?: SchemaNode;
+  /** An element is read by its number, so an array at least some of the time. */
+  indexed?: true;
+  /** Values the policy also compares it with, though it reads into it: `input.x == null`. */
+  scalars?: ScalarType[];
 }
 
 export interface RegoInferInputSchemaOutput {
@@ -62,53 +64,85 @@ export interface RegoInferInputSchemaOutput {
   filesAnalyzed: number;
 }
 
+/** Open in both shapes, where the policy does not say if it is an array or an object. */
+function open(node: SchemaNode): SchemaNode {
+  const entry = node.items ?? node.additionalProperties ?? {};
+  node.items = entry;
+  node.additionalProperties = entry;
+  delete node.type;
+  return entry;
+}
+
 /** Insert one input path into the schema tree. */
-function mergePath(node: SchemaNode, path: InputPath, idx: number): SchemaNode | undefined {
+function mergePath(node: SchemaNode, path: InputPath, idx: number): SchemaNode {
   if (idx >= path.length) return node;
-  const part = path[idx];
-  if (part === null) {
-    node.type = 'array';
-    node.items ??= {};
-    return mergePath(node.items, path, idx + 1);
+  const part = path[idx]!;
+  if (part === ANY) return mergePath(open(node), path, idx + 1);
+  if (typeof part === 'string') {
+    // Iterated and read by name (`labels[_]` and `labels.app`): an object after all.
+    if (node.items !== undefined) open(node);
+    else node.type = 'object';
+    // Without a prototype: a policy may read a field called `constructor` or `__proto__`.
+    const properties = (node.properties ??= Object.create(null) as Record<string, SchemaNode>);
+    return mergePath((properties[part] ??= {}), path, idx + 1);
   }
-  if (part === ANY) {
-    // Any key or element: open in both shapes, since the policy does not say which.
-    node.items ??= node.additionalProperties ?? {};
-    node.additionalProperties = node.items;
-    return mergePath(node.items, path, idx + 1);
+  node.indexed = true;
+  if (node.properties !== undefined || node.additionalProperties !== undefined) {
+    return mergePath(open(node), path, idx + 1);
   }
-  node.properties ??= {};
-  if (node.type !== 'array') node.type = 'object';
-  node.properties[part!] ??= {};
-  return mergePath(node.properties[part!]!, path, idx + 1);
+  node.type = 'array';
+  return mergePath((node.items ??= {}), path, idx + 1);
+}
+
+/**
+ * The node as JSON Schema. One that may be an array or an object is written as
+ * either: given `items` and `additionalProperties` together, opa takes it for
+ * an array, and refuses a policy that uses its keys as strings.
+ */
+function written(node: SchemaNode): object {
+  const container = shapeOf(node);
+  if (!node.scalars?.length) return container;
+  return { anyOf: [container, ...node.scalars.map((type) => ({ type }))] };
+}
+
+function shapeOf(node: SchemaNode): object {
+  const { type, properties, items, additionalProperties } = node;
+  const fields = properties && {
+    properties: Object.fromEntries(Object.entries(properties).map(([k, n]) => [k, written(n)])),
+  };
+  if (items === undefined) return { ...(type === undefined ? {} : { type }), ...fields };
+  const entry = written(items);
+  if (additionalProperties === undefined) return { type: 'array', items: entry };
+  const asObject = { type: 'object', ...fields, additionalProperties: entry };
+  return fields && !node.indexed
+    ? asObject
+    : { anyOf: [asObject, { type: 'array', items: entry }] };
 }
 
 function buildSchema(paths: InputPath[], types: Map<string, Set<ScalarType>>): object {
-  const root: SchemaNode = { type: 'object', properties: {} };
+  // Objects, but for conftest's Dockerfile and multi-document inputs, which are arrays.
+  const root: SchemaNode = {};
   const nodes = new Map<string, SchemaNode>();
-  for (const path of paths) {
-    const node = mergePath(root, path, 0);
-    if (node) nodes.set(JSON.stringify(path), node);
-  }
-  // A scalar type only where the policy shows exactly one, and only on a node
-  // the policy does not also read into.
+  for (const path of paths) nodes.set(pathKey(['input', ...path]), mergePath(root, path, 0));
+  // A type only where the policy shows exactly one, and only on a node the
+  // policy does not also read into. `input.x == null` alone shows what the
+  // field may be, not what it holds.
   for (const [key, seen] of types) {
     const node = nodes.get(key);
-    if (!node || seen.size !== 1) continue;
-    const [type] = [...seen];
-    const structured = node.properties || node.items || node.additionalProperties;
-    if (!structured || type === 'object' || type === 'array') node.type = type;
+    const [type] = seen;
+    if (!node) continue;
+    if (node.properties || node.items) {
+      node.scalars = [...seen].filter((t) => t !== 'array' && t !== 'object');
+    } else if (seen.size === 1 && type !== 'null') node.type = type;
   }
-  return { $schema: 'http://json-schema.org/draft-07/schema#', ...root };
+  const shape = paths.length > 0 ? written(root) : { type: 'object', properties: {} };
+  return { $schema: 'http://json-schema.org/draft-07/schema#', ...shape };
 }
 
-function pathToString(path: InputPath): string {
-  let out = 'input';
-  for (const seg of path) {
-    out += seg === null ? '[]' : seg === ANY ? '[*]' : `.${seg}`;
-  }
-  return out;
-}
+/** Over the limit, the schema with as many of the paths it repeats as fit, or the paths alone. */
+const shrink: Shrink<RegoInferInputSchemaOutput> = (data, fits) =>
+  fitPrefix(data.inputPaths, (inputPaths) => ({ ...data, inputPaths }), fits) ??
+  fitPrefix(data.inputPaths, (inputPaths) => ({ ...data, schema: {}, inputPaths }), fits);
 
 export function registerRegoInferInputSchema(server: McpServer, config: Config): void {
   const opa = new OpaCli(config);
@@ -118,7 +152,7 @@ export function registerRegoInferInputSchema(server: McpServer, config: Config):
     {
       title: 'Infer input schema',
       description:
-        'Statically analyse one or more Rego policies and return a JSON Schema (draft-07) object describing every input.* field the policies read. It follows the ways a policy reads input: loop variables (`some c in input.containers` then `c.image`), rules whose value is an input path (`pod_spec := input.request.object.spec`), function parameters (`trusted(c)`) and `object.get` keys. A key the policy computes is left open, and a scalar type is set only where a comparison with a literal, an `is_*` check or a string built-in shows it. Uses opa parse -- no running OPA server required. A starting point for test inputs and for a schema to give rego_check_schema; review it first, since types the policy never shows are left out. Accepts inline source, individual files, or directories (walked recursively for *.rego files).',
+        'Work out which `input` fields one or more Rego policies read, without running them, and return them as `inputPaths` and as a JSON Schema (draft-07). Follows loop variables, `import input.x as y`, rules and functions of any file given, and `object.get`. A key the policy computes is left open, and a type is set only where the policy shows one. Use it to write test inputs, or as the schema for rego_check_schema.',
       inputSchema: z.strictObject(RegoInferInputSchemaInput),
       annotations: {
         readOnlyHint: true,
@@ -128,107 +162,32 @@ export function registerRegoInferInputSchema(server: McpServer, config: Config):
       },
     },
     async ({ source, paths, v0Compatible }, { mcpReq: { signal } }) => {
-      return withToolEnvelope<RegoInferInputSchemaOutput>(config, async () => {
-        if (source === undefined && (!paths || paths.length === 0)) {
-          return err(
-            'INVALID_INPUT',
-            'rego_infer_input_schema requires either source or at least one path.',
-          );
-        }
+      const infer = async (): Promise<ToolEnvelope<RegoInferInputSchemaOutput>> => {
+        const input = { source, paths, v0Compatible };
+        const result = await loadPolicyInput(opa, config, input, {}, signal);
+        if (!result.ok) return result.error;
+        const { modules, unparsed, warnings } = result.loaded;
 
-        const asts: unknown[] = [];
-        let filesAnalyzed = 0;
-        /** Files that did not parse, named relative to the path they were found under. */
-        const unparsed: string[] = [];
-        let firstParseError = '';
-
-        if (source !== undefined) {
-          const result = await opa.parse({ source, v0Compatible }, signal);
-          const failure = mapSubprocessFailure(result, 'opa');
-          if (failure) return failure;
-          if (result.exitCode !== 0) {
-            return err('INVALID_REGO', 'opa parse failed -- check the policy for syntax errors.', {
-              details: { stderr: result.stderr.trim() },
-            });
-          }
-          const ast = tryParseJson(result.stdout);
-          if (ast) asts.push(ast);
-          filesAnalyzed = 1;
-        } else {
-          const validation = validatePaths(paths!, config, { mustExist: true });
-          if (!validation.ok) return validation.error;
-
-          const filePaths: Array<{ filePath: string; label: string }> = [];
-          for (const p of validation.resolved) {
-            const s = await stat(p);
-            if (s.isDirectory()) {
-              for (const f of await findRegoFiles(p)) {
-                filePaths.push({ filePath: f, label: relative(p, f) });
-              }
-            } else {
-              filePaths.push({ filePath: p, label: basename(p) });
-            }
-          }
-
-          for (const { filePath, label } of filePaths) {
-            const result = await opa.run(
-              ['parse', '--format=json', ...(v0Compatible ? ['--v0-compatible'] : []), filePath],
-              undefined,
-              signal,
-            );
-            const failure = mapSubprocessFailure(result, 'opa');
-            if (failure) return failure;
-            // Skip files that fail to parse (e.g. test files with syntax issues)
-            // rather than aborting the entire analysis, but say so: a pre-1.0
-            // policy fails every file, and an empty schema would look like a
-            // policy that reads no input.
-            const ast = result.exitCode === 0 ? tryParseJson(result.stdout) : undefined;
-            if (ast) {
-              asts.push(ast);
-              filesAnalyzed++;
-            } else {
-              unparsed.push(label);
-              firstParseError ||= result.stderr.trim();
-            }
-          }
-        }
-
-        const preV1Hint = v0Compatible
-          ? ''
-          : ' If they are pre-1.0 Rego (rules without `if`), set `v0Compatible`.';
-        // With nothing parsed there is no schema to infer, and an empty one
-        // would read as a policy that takes no input.
-        if (filesAnalyzed === 0 && unparsed.length > 0) {
-          return err(
-            'INVALID_REGO',
-            `No policy file parsed, so there is nothing to infer a schema from: ${unparsed.join(', ')}.`,
-            {
-              hint: `Fix the syntax at the line opa names.${preV1Hint}`,
-              details: { stderr: firstParseError },
-            },
-          );
-        }
-
-        const shape = inputShape(asts);
+        const shape = policyShape(modules);
         const schema = buildSchema(shape.paths, shape.types);
-        const inputPaths = [...new Set(shape.paths.map(pathToString))].sort();
+        const inputPaths = [
+          ...new Set(shape.paths.map((p) => renderDocPath(['input', ...p]))),
+        ].sort();
 
-        const warnings: string[] = [];
-        if (unparsed.length > 0) {
-          warnings.push(
-            `${unparsed.length} file(s) did not parse and were left out: ${unparsed.join(', ')}.${preV1Hint}`,
-          );
-        }
         if (inputPaths.length === 0) {
           warnings.push(
             unparsed.length > 0
               ? 'No input.* references found in the files that parsed.'
-              : 'No input.* references found. The policy may not read from input at all, or may use dynamic keys (e.g. input[key]) that cannot be statically resolved.',
+              : 'No input.* references found: the policy reads nothing from input, or only under keys it computes.',
           );
         }
 
-        return ok<RegoInferInputSchemaOutput>({ schema, inputPaths, filesAnalyzed }, warnings);
-      });
+        return ok<RegoInferInputSchemaOutput>(
+          { schema, inputPaths, filesAnalyzed: modules.length },
+          warnings,
+        );
+      };
+      return withToolEnvelope(config, infer, { shrink });
     },
   );
 }

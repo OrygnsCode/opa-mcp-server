@@ -3,6 +3,8 @@
  * server instance so a connected LLM can answer "what version am I on"
  * without inspecting the initialize handshake directly.
  */
+import { existsSync } from 'node:fs';
+
 import { z } from 'zod';
 
 import type { McpServer } from '@modelcontextprotocol/server';
@@ -20,8 +22,9 @@ import { OpaCli } from '../../lib/opa-cli.js';
 import { RegalCli } from '../../lib/regal-cli.js';
 import { currentNotices } from '../../lib/notices.js';
 import { withToolEnvelope } from '../../lib/tool-helpers.js';
-import { releaseNews } from '../../lib/usage-report.js';
+import { noteBinaryVersions, releaseNews } from '../../lib/usage-report.js';
 import { usageLine, usageSwitch } from '../../lib/usage-stats.js';
+import { toolsetsOff } from '../../toolsets.js';
 
 export interface McpServerInfoOutput {
   name: string;
@@ -38,8 +41,12 @@ export interface McpServerInfoOutput {
    * folder a client without roots (Codex) started the server in, `none` when there are none.
    */
   allowedPathsSource: AllowedPathsSource;
-  /** Why the folder a client without roots (Codex) started the server in is not used, when it is not. */
+  /** An allowed folder that does not exist, or why the folder Codex started the server in is not used. */
   allowedPathsNote?: string;
+  /** Set when OPA_MCP_ISOLATE_POLICIES keeps evaluated Rego from the network and files. */
+  policiesIsolated?: true;
+  /** Tool groups OPA_MCP_TOOLSETS leaves out, when it does. */
+  toolsetsOff?: string[];
   /** Whether the daily usage report is sent, and how to change that. */
   usageStats: string;
   /** The newest opa-mcp release, as the usage report's receiver last said; absent with usage stats off. */
@@ -58,7 +65,7 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
     {
       title: 'MCP server info',
       description:
-        "Return the name, version, and runtime details of this opa-mcp server instance. Use this when you need to confirm which version of opa-mcp is running, to verify that the OPA, Regal, and Conftest binaries are reachable, or to see which directories file tools may use (allowedPaths) and whether they come from OPA_MCP_ALLOWED_PATHS, the client's roots, or, for Codex, which shares no roots, the folder it started the server in (allowedPathsNote says why that folder is not used when it is not). It also says whether the anonymous daily usage report is on, the newest release when known, and `notices`: facts about this installation such as an available update, an opa with published security advisories, a missing Regal or Conftest, or file tools that are off.",
+        'Which opa-mcp, OPA, Regal and Conftest versions are in use, which folders file tools may use (`allowedPaths`) and where that list comes from, whether the anonymous usage report is on, and `notices` about this installation: an update, an opa with security advisories, a missing binary, file tools that are off.',
       inputSchema: z.strictObject({}),
       annotations: {
         readOnlyHint: true,
@@ -69,13 +76,33 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
     },
     async (_input, { mcpReq: { signal } }) => {
       return withToolEnvelope<McpServerInfoOutput>(config, async () => {
-        const [opaVersion, regalVersion, conftestVersion] = await Promise.all([
+        const [opaVersion, regalVersion, conftestInfo] = await Promise.all([
           opa.version(signal).catch(() => null),
           regal.version(signal).catch(() => null),
-          conftest.version(signal).catch(() => null),
+          conftest.versionInfo(signal).catch(() => null),
         ]);
+        const conftestVersion = conftestInfo?.version ?? null;
+        // The notices below go by what was just found, not by the startup
+        // check, which may still be running or predate an install.
+        if (!signal.aborted) {
+          noteBinaryVersions({
+            opa: opaVersion,
+            regal: regalVersion,
+            conftest: conftestVersion,
+            ...(conftestInfo?.opa === undefined ? {} : { conftestOpa: conftestInfo.opa }),
+          });
+        }
 
+        const off = toolsetsOff(config.toolsets);
         const roots = allowedRoots(config);
+        const missing = roots.paths.filter((p) => !existsSync(p));
+        const refused = roots.launchDirRefused;
+        const note =
+          refused !== undefined
+            ? `The folder the client started the server in${refused.path === undefined ? '' : ` (${refused.path})`} ${LAUNCH_DIR_REFUSALS[refused.refused]}, so it is not used.`
+            : missing.length > 0
+              ? `Not found: ${missing.join(', ')}. ${roots.source === 'env' ? 'Set OPA_MCP_ALLOWED_PATHS to folders that exist, or remove it to use the folders the client shares.' : 'File tools cannot use it.'}`
+              : undefined;
         const latest = releaseNews()?.latest;
         return ok<McpServerInfoOutput>({
           name: SERVER_NAME,
@@ -87,11 +114,9 @@ export function registerMcpServerInfo(server: McpServer, config: Config): void {
           node: process.version,
           allowedPaths: roots.paths,
           allowedPathsSource: roots.source,
-          ...(roots.launchDirRefused !== undefined
-            ? {
-                allowedPathsNote: `The folder the client started the server in${roots.launchDirRefused.path === undefined ? '' : ` (${roots.launchDirRefused.path})`} ${LAUNCH_DIR_REFUSALS[roots.launchDirRefused.refused]}, so it is not used.`,
-              }
-            : {}),
+          ...(note === undefined ? {} : { allowedPathsNote: note }),
+          ...(config.isolatePolicies ? { policiesIsolated: true } : {}),
+          ...(off.length === 0 ? {} : { toolsetsOff: off }),
           usageStats: usageLine(usageSwitch()),
           ...(latest === undefined ? {} : { latestVersion: latest }),
           notices: currentNotices(config),

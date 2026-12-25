@@ -9,6 +9,7 @@ vi.mock('../../../src/lib/subprocess.js', () => ({
 import { runBinary } from '../../../src/lib/subprocess.js';
 
 import { SERVER_NAME, SERVER_VERSION } from '../../../src/constants.js';
+import { __testing as notices } from '../../../src/lib/notices.js';
 import { registerMetaTools } from '../../../src/tools/meta/index.js';
 
 const mockRun = vi.mocked(runBinary);
@@ -52,6 +53,28 @@ describe('mcp_server_info', () => {
     expect(env.data?.conftestVersion).toBe('0.68.2');
     expect(env.data?.transport).toBe('stdio');
     expect(env.data?.node).toMatch(/^v\d+\.\d+\.\d+/);
+  });
+
+  it('lists the notices for the binaries it just looked for', async () => {
+    notices.reset(undefined, true);
+    mockRun.mockResolvedValueOnce(spawnSuccess('Version: 1.23.3\n'));
+    mockRun.mockResolvedValueOnce(spawnUnreachable());
+    mockRun.mockResolvedValueOnce(spawnSuccess('Conftest: 0.60.0\nOPA: 0.70.0\n'));
+    const server = makeServer();
+    registerMetaTools(server, baseConfig);
+    const env = await callTool<{ notices: string[] }>(server, 'mcp_server_info', {});
+    notices.reset(undefined, false);
+    expect(env.data?.notices.join('\n')).toContain('Regal was not found');
+    expect(env.data?.notices.join('\n')).toContain('conftest 0.60.0');
+  });
+
+  it('names an allowed folder that does not exist', async () => {
+    mockRun.mockResolvedValue(spawnSuccess('Version: 1.23.3\n'));
+    const server = makeServer();
+    registerMetaTools(server, { ...baseConfig, allowedPaths: ['/path/to/your/policies'] });
+    const env = await callTool<{ allowedPathsNote?: string }>(server, 'mcp_server_info', {});
+    expect(env.data?.allowedPathsNote).toContain('Not found: /path/to/your/policies');
+    expect(env.data?.allowedPathsNote).toContain('remove it');
   });
 
   it('returns null for opaVersion when opa binary is unreachable', async () => {

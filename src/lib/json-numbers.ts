@@ -47,6 +47,61 @@ export function impreciseNumberLiterals(json: string): string[] {
 }
 
 /**
+ * A number a double does not hold, kept as the text OPA printed. It serialises
+ * and prints as that text, so a result carrying one leaves the server exact.
+ * To everything else it is an object: check `isExactNumber` before walking or
+ * comparing a parsed result.
+ */
+export class ExactNumber {
+  readonly #text: string;
+
+  constructor(text: string) {
+    this.#text = text;
+  }
+
+  toString(): string {
+    return this.#text;
+  }
+
+  toJSON(): unknown {
+    return rawJson === undefined ? Number(this.#text) : rawJson(this.#text);
+  }
+}
+
+export function isExactNumber(value: unknown): value is ExactNumber {
+  return value instanceof ExactNumber;
+}
+
+/** `JSON.rawJSON`, in V8 since Node 21 and not in the ES2022 library types. */
+const rawJson = (JSON as { rawJSON?: (text: string) => unknown }).rawJSON;
+
+/** Text with no number a double could fail to hold: 15 digits always survive. */
+const mayHoldInexact = (json: string): boolean => /[\d.]{16}|\d[eE]/.test(json);
+
+/**
+ * Parse what a policy computed. Numbers stay plain numbers wherever a double
+ * holds them and become `ExactNumber` where it does not, so
+ * 9007199254740993 or a nanosecond timestamp is returned as OPA printed it.
+ * Undefined for blank or invalid text, like `tryParseJson`.
+ */
+export function parseExactJson<T = unknown>(json: string): T | undefined {
+  if (json.trim() === '') return undefined;
+  const reviver: Reviver = (_key, value, context) => {
+    if (typeof value !== 'number' || context?.source === undefined) return value;
+    const text = String(value);
+    if (context.source === text || decimalKey(context.source) === decimalKey(text)) return value;
+    return new ExactNumber(context.source);
+  };
+  try {
+    return (
+      rawJson !== undefined && mayHoldInexact(json) ? JSON.parse(json, reviver) : JSON.parse(json)
+    ) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * `json` parsed for comparison: every number becomes a string holding its
  * exact value, so two documents compare equal only when OPA would say so.
  * Not for display. Undefined when the text is not JSON.

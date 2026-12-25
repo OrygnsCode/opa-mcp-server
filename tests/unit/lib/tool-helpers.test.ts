@@ -1,3 +1,4 @@
+import { parseExactJson } from '../../../src/lib/json-numbers.js';
 import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
 
@@ -113,6 +114,11 @@ describe('sanitizeInlinePathsDeep', () => {
   it('leaves real paths and non-string scalars untouched', () => {
     const input = { file: '/etc/policies/p.rego', n: 5, flag: true, nothing: null, list: ['a'] };
     expect(sanitizeInlinePathsDeep(input)).toEqual(input);
+  });
+
+  it('leaves a number kept as text whole', () => {
+    const json = '{"ids":[9007199254740993]}';
+    expect(JSON.stringify(sanitizeInlinePathsDeep(parseExactJson(json)))).toBe(json);
   });
 });
 

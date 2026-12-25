@@ -55,7 +55,7 @@ afterAll(async () => {
   await rm(workDir, { recursive: true, force: true });
 });
 
-describe('validatePath — input shape', () => {
+describe('validatePath - input shape', () => {
   it('rejects empty string', () => {
     const result = validatePath('', [allowedRoot]);
     expect(result.ok).toBe(false);
@@ -78,7 +78,7 @@ describe('validatePath — input shape', () => {
   });
 });
 
-describe('validatePath — happy paths', () => {
+describe('validatePath - happy paths', () => {
   it('accepts an absolute path inside an allowed root', () => {
     const result = validatePath(realFile, [allowedRoot]);
     expect(result.ok).toBe(true);
@@ -127,7 +127,7 @@ describe('validatePath - Git Bash, Cygwin and WSL drive spellings', () => {
   });
 });
 
-describe('validatePath — traversal and overlap protection', () => {
+describe('validatePath - traversal and overlap protection', () => {
   it('blocks `..` traversal that escapes the allowed root', () => {
     const escape = join(allowedRoot, '..', '..', 'etc', 'passwd');
     const result = validatePath(escape, [allowedRoot]);
@@ -136,7 +136,7 @@ describe('validatePath — traversal and overlap protection', () => {
   });
 
   it('does not treat a sibling that prefix-matches the root as inside it', () => {
-    // /tmp/xxx/policies vs /tmp/xxx/policies-evil — the second must NOT
+    // /tmp/xxx/policies vs /tmp/xxx/policies-evil - the second must NOT
     // be considered inside the first even though `startsWith` would
     // succeed without the path-separator boundary check.
     const sibling = `${allowedRoot}-evil`;
@@ -152,10 +152,8 @@ describe('validatePath — traversal and overlap protection', () => {
     expect(result.error?.error?.code).toBe('PATH_NOT_ALLOWED');
   });
 
-  it('resolves a relative path against process.cwd() before checking the allow-list', () => {
-    // A relative path resolves to <cwd>/relative — outside the
-    // tmp-based allow-list — so we expect a rejection.
-    const result = validatePath('relative.rego', [allowedRoot]);
+  it('blocks a relative path that climbs out of the allowed root', () => {
+    const result = validatePath('../../etc/passwd', [allowedRoot]);
     expect(result.ok).toBe(false);
     expect(result.error?.error?.code).toBe('PATH_NOT_ALLOWED');
   });
@@ -172,7 +170,7 @@ describe('validatePath — traversal and overlap protection', () => {
   });
 });
 
-describe('validatePath — mustExist option', () => {
+describe('validatePath - mustExist option', () => {
   it('returns PATH_NOT_FOUND when mustExist is true and the file is missing', () => {
     const missing = join(allowedRoot, 'nope.rego');
     const result = validatePath(missing, [allowedRoot], { mustExist: true });
@@ -223,7 +221,7 @@ describe('validatePath — mustExist option', () => {
   });
 });
 
-describe('validatePath — symlink traversal', () => {
+describe('validatePath - symlink traversal', () => {
   // Symlink creation requires elevated rights on Windows (no developer mode).
   // The fix is exercised on Linux/macOS where symlinks are unprivileged.
   it.skipIf(process.platform === 'win32')(
@@ -278,7 +276,7 @@ describe('validatePath — symlink traversal', () => {
   );
 });
 
-describe('validatePath — path normalization', () => {
+describe('validatePath - path normalization', () => {
   it('normalizes redundant separators and dot segments', () => {
     const messy = join(allowedRoot, '.', 'sub', '..', 'main.rego');
     const result = validatePath(messy, [allowedRoot]);
@@ -287,7 +285,7 @@ describe('validatePath — path normalization', () => {
   });
 
   it('blocks a path that normalizes outside the root via mid-path `..`', () => {
-    // <root>/../escape.rego — after normalization, escapes the root.
+    // <root>/../escape.rego - after normalization, escapes the root.
     const tricky = join(allowedRoot, '..', 'escape.rego');
     const result = validatePath(tricky, [allowedRoot]);
     expect(result.ok).toBe(false);
@@ -683,6 +681,20 @@ describe('validatePath - write targets git acts on, whatever their name', () => 
     expect(r.error?.error?.message).toMatch(/core\.hooksPath/);
     expect(write(join(repo, 'tools', 'other', 'x.rego')).ok).toBe(true);
     expect(read(join(repo, 'tools', 'git-hooks')).ok).toBe(true);
+  });
+
+  it('reads one on the line of its section, and from config.worktree', async () => {
+    for (const [name, file, text] of [
+      ['same-line', 'config', '[core] hooksPath = tools\n'],
+      ['own-config', 'config.worktree', '[core]\n\thooksPath = tools\n'],
+    ] as const) {
+      const repo = join(root, name);
+      await gitFolder(join(repo, '.git'));
+      await writeFile(join(repo, '.git', file), text);
+      await mkdir(join(repo, 'tools'), { recursive: true });
+      expect(write(join(repo, 'tools', 'pre-commit')).ok, name).toBe(false);
+      expect(write(join(repo, 'x.rego')).ok, name).toBe(true);
+    }
   });
 
   it('reads core.hooksPath from the common git folder of a worktree too', async () => {

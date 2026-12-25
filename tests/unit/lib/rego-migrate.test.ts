@@ -90,6 +90,15 @@ describe('planV0Migration', () => {
     expect(p.rewrites).toEqual([]);
   });
 
+  it('renames a rule whose head opa gives a place and no text, as OPA before 1.0 does', () => {
+    const bare = JSON.parse(JSON.stringify(ast)) as { rules: Array<{ head: { ref?: unknown[] } }> };
+    for (const rule of bare.rules) {
+      const name = rule.head.ref?.[0] as { location: { text?: string } } | undefined;
+      if (name) delete name.location.text;
+    }
+    expect(planV0Migration(source, bare)?.source).toBe(plan.source);
+  });
+
   it('refuses to guess when the text is not what opa located', () => {
     // Same length, different text: an edit here would corrupt the module.
     const shifted = source.replace('re_match(`:latest$`', 're_mat_h(`:latest$`');

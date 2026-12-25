@@ -7,6 +7,9 @@
 [mcp_servers.opa]
 command = "npx"
 args = ["-y", "@orygn/opa-mcp"]
+# The first start downloads the package, which can take longer than Codex's
+# default of 10 seconds.
+startup_timeout_sec = 60
 # Codex asks before every call to a tool not marked read-only. To stop it
 # asking for this server's tools, uncomment:
 # default_tools_approval_mode = "approve"

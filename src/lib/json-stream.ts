@@ -14,6 +14,7 @@
  * `JSON.parse` rejects that, and parsing line by line finds no complete value
  * on any line. Splitting into top-level values is the only way to read it.
  */
+import { parseExactJson } from './json-numbers.js';
 
 /**
  * Split `text` into its top-level JSON values, in order.
@@ -55,11 +56,9 @@ export function parseJsonValues<T = unknown>(text: string): T[] {
       if (depth === 0) continue; // stray closer; nothing is open
       depth--;
       if (depth === 0 && start !== -1) {
-        try {
-          values.push(JSON.parse(text.slice(start, i + 1)) as T);
-        } catch {
-          // A malformed value is skipped rather than discarding the rest.
-        }
+        // A malformed value is skipped rather than discarding the rest.
+        const value = parseExactJson<T>(text.slice(start, i + 1));
+        if (value !== undefined) values.push(value);
         start = -1;
       }
     }

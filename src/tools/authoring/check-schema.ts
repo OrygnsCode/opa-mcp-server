@@ -3,9 +3,10 @@
  * are consistent with a JSON Schema.
  *
  * Wraps `opa check --schema` to add schema-aware type checking on top of the
- * standard AST check: every `input.*` field the policy reads must exist in the
- * provided schema. Fields referenced in the policy but absent from the schema
- * surface as rego_type_error diagnostics with file/line locations.
+ * standard AST check: fields the policy reads from `input` that the schema does
+ * not have surface as rego_type_error diagnostics with file/line locations.
+ * opa follows a field through a local variable, but not into an `every`, a
+ * function argument or `object.get`.
  *
  * Accepts the schema inline (a JSON Schema object) or as a file path on disk.
  * Inline schemas are written to a temporary file via mkdtemp (atomic creation)
@@ -26,46 +27,38 @@ import type { Config } from '../../config.js';
 import type { ToolEnvelope } from '../../types.js';
 import { OpaCli } from '../../lib/opa-cli.js';
 import { err, ok } from '../../lib/errors.js';
+import { checkSchemaRefs, schemaRefHint, withoutRemoteRefs } from '../../lib/schema-refs.js';
 import {
   mapSubprocessFailure,
-  sanitizeInlinePath,
+  sanitizeInlinePathsDeep,
   tryParseJson,
   validatePaths,
   withToolEnvelope,
 } from '../../lib/tool-helpers.js';
-import { v0CompatibleField } from '../_rego-version.js';
+import { preV1Hint, v0CompatibleField } from '../_rego-version.js';
 
 const RegoCheckSchemaInput = {
-  source: z
-    .string()
-    .optional()
-    .describe(
-      'Inline Rego source to validate against the schema. Mutually exclusive with `paths`.',
-    ),
+  source: z.string().optional().describe('Policy text. Not with `paths`.'),
   paths: z
     .array(z.string())
     .optional()
-    .describe(
-      'Filesystem paths to policy files or directories to validate. Each path must be inside an allowed root (OPA_MCP_ALLOWED_PATHS). Mutually exclusive with `source`.',
-    ),
+    .describe('Policy files or folders. Inside an allowed root. Not with `source`.'),
   inlineSchema: z
     .record(z.string(), z.unknown())
     .optional()
     .describe(
-      'JSON Schema (draft-07) object describing the expected shape of the `input` document. Mutually exclusive with `schemaPath`. Accepts the `schema` field from `rego_infer_input_schema` output directly.',
+      'JSON Schema (draft-07) of `input`, such as the `schema` from rego_infer_input_schema. Not with `schemaPath`.',
     ),
   schemaPath: z
     .string()
     .optional()
     .describe(
-      'Path to a JSON Schema file on disk to use for `input` validation, or to a schema directory when the policy carries `# METADATA` / `schemas:` annotations naming files in it (opa reads a directory only through those). Must be inside an allowed root (OPA_MCP_ALLOWED_PATHS). Mutually exclusive with `inlineSchema`.',
+      'Schema file for `input`, or a folder of schemas for a policy whose `schemas:` annotations name files in it. Inside an allowed root.',
     ),
   strict: z
     .boolean()
     .optional()
-    .describe(
-      'Enable strict mode -- also fail on unused variables, deprecated builtins, and other non-fatal issues in addition to schema violations.',
-    ),
+    .describe('Also fail on unused variables, deprecated built-ins and other strict-mode errors.'),
   v0Compatible: v0CompatibleField,
 };
 
@@ -80,6 +73,8 @@ export interface RegoCheckSchemaOutput {
   valid: boolean;
   /** Structured diagnostics. Empty when `valid` is true. */
   errors: CheckErrorRecord[];
+  /** What to do next, when the errors say so. */
+  hint?: string;
 }
 
 /**
@@ -160,9 +155,10 @@ const PROBE = 'package q__probe\n\nimport rego.v1\n\np if input.q__no_such_field
 async function acceptsUnknownFields(
   opa: OpaCli,
   schemaFile: string,
+  capabilities: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  const probe = await opa.check({ source: PROBE, schemaDir: schemaFile }, signal);
+  const probe = await opa.check({ source: PROBE, schemaDir: schemaFile, capabilities }, signal);
   return mapSubprocessFailure(probe, 'opa') === undefined && probe.exitCode === 0;
 }
 
@@ -174,7 +170,7 @@ export function registerRegoCheckSchema(server: McpServer, config: Config): void
     {
       title: 'Check Rego against a JSON Schema',
       description:
-        "Validate that a Rego policy's input.* field references are consistent with a JSON Schema using `opa check --schema`. Every field the policy reads from `input` must exist in the schema; mismatches surface as rego_type_error diagnostics with file/line locations. Returns `{ valid: true, errors: [] }` when all references match the schema, or `{ valid: false, errors: [...] }` with structured diagnostics when they do not. Accepts the schema inline (pass the `schema` output of `rego_infer_input_schema` directly as `inlineSchema`) or as a path to a JSON Schema file on disk, or to a schema directory when the policy declares `schemas:` annotations (`schemaPath`). Provide `source` for inline Rego or `paths` for file/directory checking.",
+        'Check that the `input` fields a policy reads exist in a JSON Schema, with the right type (`opa check --schema`). Returns `valid` and `errors` with file and line. Not seen by opa: fields read inside `every`, through a function argument, or with `object.get`. rego_infer_input_schema gives a schema to start from.',
       inputSchema: z.strictObject(RegoCheckSchemaInput),
       annotations: {
         readOnlyHint: true,
@@ -262,62 +258,80 @@ export function registerRegoCheckSchema(server: McpServer, config: Config): void
             resolvedSchemaFile = schemaFile;
           }
 
-          // ── Run opa check ─────────────────────────────────────────────
-          const result = await opa.check(
+          // ── Follow the schema's refs before opa does ──────────────────
+          const refs = await checkSchemaRefs(
+            opa,
+            config,
             {
               source,
               paths: resolvedPaths,
-              strict,
-              schemaDir: resolvedSchemaFile,
               v0Compatible,
+              ...(inlineSchema !== undefined
+                ? { schema: inlineSchema }
+                : { schemaPath: resolvedSchemaFile }),
             },
             signal,
           );
-
-          const subprocessFailure = mapSubprocessFailure(result, 'opa');
-          if (subprocessFailure) return subprocessFailure;
-
-          if (result.exitCode === 0) {
-            // A directory is read through annotations, each naming its own file.
-            const schemaIsFile =
-              resolvedSchemaFile !== undefined && !(await stat(resolvedSchemaFile)).isDirectory();
-            return ok<RegoCheckSchemaOutput>(
-              { valid: true, errors: [] },
-              schemaIsFile && (await acceptsUnknownFields(opa, resolvedSchemaFile!, signal))
-                ? [
-                    'The schema lets through `input` fields it does not name, so a reference to one that does not exist, such as a misspelling, passes. A schema from rego_infer_input_schema is like this when it could not read the policy.',
-                  ]
-                : undefined,
-            );
+          if ('ok' in refs) return refs;
+          if (resolvedPaths !== undefined && refs.modules === 0) {
+            return err('INVALID_INPUT', 'Nothing was checked: `paths` holds no .rego file.');
           }
 
-          // `opa check --format=json` writes diagnostics to stderr.
-          const parsed = tryParseJson<{ errors?: CheckErrorRecord[] }>(result.stderr);
-          if (!parsed) {
-            return err(
-              'INVALID_REGO',
-              'opa check exited non-zero but produced no parseable diagnostics.',
-              { details: { stderr: result.stderr.trim(), stdout: result.stdout.trim() } },
+          // ── Run opa check ─────────────────────────────────────────────
+          const run = async (
+            capabilities?: string,
+          ): Promise<ToolEnvelope<RegoCheckSchemaOutput>> => {
+            const result = await opa.check(
+              {
+                source,
+                paths: resolvedPaths,
+                strict,
+                schemaDir: resolvedSchemaFile,
+                capabilities,
+                v0Compatible,
+              },
+              signal,
             );
-          }
 
-          const rawErrors = parsed.errors ?? [];
-          // When source was provided inline, OPA references a temp .rego path in
-          // error locations. Replace those paths with the sentinel <inline> so
-          // callers see a stable, meaningful location instead of an ephemeral path.
-          const errors =
-            source !== undefined
-              ? rawErrors.map((e) =>
-                  e.location?.file
-                    ? {
-                        ...e,
-                        location: { ...e.location, file: sanitizeInlinePath(e.location.file) },
-                      }
-                    : e,
-                )
-              : rawErrors;
+            const subprocessFailure = mapSubprocessFailure(result, 'opa');
+            if (subprocessFailure) return subprocessFailure;
 
-          return ok<RegoCheckSchemaOutput>({ valid: false, errors });
+            if (result.exitCode === 0) {
+              // A directory is read through annotations, each naming its own file.
+              const schemaIsFile =
+                resolvedSchemaFile !== undefined && !(await stat(resolvedSchemaFile)).isDirectory();
+              return ok<RegoCheckSchemaOutput>(
+                { valid: true, errors: [] },
+                schemaIsFile &&
+                  (await acceptsUnknownFields(opa, resolvedSchemaFile!, capabilities, signal))
+                  ? [
+                      'The schema lets through `input` fields it does not name, so a reference to one that does not exist, such as a misspelling, passes. A schema from rego_infer_input_schema is like this when it could not read the policy.',
+                    ]
+                  : undefined,
+              );
+            }
+
+            // `opa check --format=json` writes diagnostics to stderr.
+            const parsed = tryParseJson<{ errors?: CheckErrorRecord[] }>(result.stderr);
+            if (!parsed) {
+              return err(
+                'INVALID_REGO',
+                'opa check exited non-zero but produced no parseable diagnostics.',
+                { details: { stderr: result.stderr.trim(), stdout: result.stdout.trim() } },
+              );
+            }
+            const errors = parsed.errors ?? [];
+            return ok<RegoCheckSchemaOutput>({
+              valid: false,
+              // Inline source is checked from a temp file, which the errors name.
+              errors: sanitizeInlinePathsDeep(errors) as CheckErrorRecord[],
+              ...schemaRefHint(errors),
+              ...preV1Hint(v0Compatible, errors),
+            });
+          };
+          return refs.remote.length > 0
+            ? await withoutRemoteRefs(opa, undefined, signal, run)
+            : await run();
         } finally {
           if (tempDir !== undefined) {
             await rm(tempDir, { recursive: true, force: true });

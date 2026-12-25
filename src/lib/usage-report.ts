@@ -226,6 +226,8 @@ export const SETTINGS: ReadonlyArray<readonly [string, string?]> = [
   ['OPA_MCP_ALLOWED_PATHS'],
   ['OPA_MCP_NO_CLIENT_ROOTS'],
   ['OPA_MCP_NO_NOTICES'],
+  ['OPA_MCP_TOOLSETS'],
+  ['OPA_MCP_ISOLATE_POLICIES'],
   ['OPA_MCP_TIMEOUT_MS', '30000'],
   ['OPA_MCP_HTTP_TIMEOUT_MS', '15000'],
   ['OPA_MCP_MAX_RESPONSE_BYTES', '100000'],

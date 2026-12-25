@@ -6,11 +6,8 @@
         "run",
         "--rm",
         "-i",
-        "--network=host",
         "-v",
         "/path/to/your/policies:/policies:ro",
-        "-e",
-        "OPA_URL=http://localhost:8181",
         "-e",
         "OPA_MCP_ALLOWED_PATHS=/policies",
         "orygn/opa-mcp:latest"

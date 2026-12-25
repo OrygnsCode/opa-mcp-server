@@ -1,5 +1,5 @@
 /**
- * Coverage config — runs every test (unit + integration) so the
+ * Coverage config - runs every test (unit + integration) so the
  * report reflects everything that actually exercises the code under
  * `src/`. The fast unit-only `npm test` config and the slower
  * `npm run test:integration` config remain separate; this one is

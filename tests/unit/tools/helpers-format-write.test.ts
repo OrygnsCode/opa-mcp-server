@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,6 +9,7 @@ import {
   callTool,
   fixturePath,
   makeServer,
+  spawnFailure,
   spawnSuccess,
   spawnUnreachable,
 } from './_helpers.js';
@@ -105,22 +106,54 @@ describe('rego_format_write tool', () => {
     expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
-  it('calls fmtWrite and returns formattedFiles on success', async () => {
-    const changedPath = fixturePath('policies', 'valid', 'rbac.rego');
-    // fmtList returns one file
-    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: changedPath + '\n' });
-    // fmtWrite succeeds
-    mockRun.mockResolvedValueOnce({ ...okSpawn });
-    const server = makeServer();
-    registerRegoFormatWrite(server, baseConfig);
-    const env = await callTool<RegoFormatWriteOutput>(server, 'rego_format_write', {
-      paths: [fixturePath('policies', 'valid')],
+  /** Two unformatted files in a folder of their own, and an `opa` that formats them so. */
+  async function project(format: (source: string) => string): Promise<{ root: string; a: string }> {
+    const root = await mkdtemp(join(tmpdir(), 'orygn-fmt-'));
+    const [a, b] = [join(root, 'a.rego'), join(root, 'b.rego')];
+    await writeFile(a, 'package  a\n');
+    await writeFile(b, 'package  b\n');
+    mockRun.mockImplementation(async (_binary, { args }) => {
+      if (args.includes('--list')) return spawnSuccess(`${a}\n${b}\n`);
+      const text = await readFile(args.at(-1)!, 'utf8').catch(() => '');
+      if (args[0] === 'fmt') return spawnSuccess(format(text));
+      const name = /package\s+(\w+)/.exec(text)?.[1];
+      return spawnSuccess(JSON.stringify({ package: { path: [{ value: name }] } }));
     });
-    expect(env.ok).toBe(true);
-    expect(env.data?.formattedCount).toBe(1);
-    expect(env.data?.formattedFiles[0]).toBe(changedPath);
-    expect(env.data?.dryRun).toBe(false);
-    expect(mockRun).toHaveBeenCalledTimes(2);
+    return { root, a };
+  }
+  const write = (root: string) => {
+    const server = makeServer();
+    registerRegoFormatWrite(server, { ...baseConfig, allowedPaths: [root] });
+    return callTool<RegoFormatWriteOutput>(server, 'rego_format_write', { paths: [root] });
+  };
+
+  it('writes each file as opa formats it', async () => {
+    const { root, a } = await project((source) => source.replace('  ', ' '));
+    try {
+      const env = await write(root);
+      expect(env.data).toMatchObject({ formattedCount: 2, dryRun: false });
+      expect(env.data?.formattedFiles).toContain(a);
+      expect(await readFile(a, 'utf8')).toBe('package a\n');
+      expect(await readFile(join(root, 'b.rego'), 'utf8')).toBe('package b\n');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['another policy', 'package c\n'],
+    ['nothing', ''],
+  ])('writes no file when opa gives %s for one', async (_, given) => {
+    const { root, a } = await project((source) =>
+      source.includes('b') ? given : source.replace('  ', ' '),
+    );
+    try {
+      const env = await write(root);
+      expect(env.error?.message).toContain(`would change what ${join(root, 'b.rego')} says`);
+      expect(await readFile(a, 'utf8')).toBe('package  a\n');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('echoes dryRun: true and does NOT call fmtWrite', async () => {
@@ -156,24 +189,20 @@ describe('rego_format_write tool', () => {
     expect(mockRun).toHaveBeenCalledTimes(1);
   });
 
-  it('returns PATH_NOT_WRITABLE, not INVALID_REGO, when the folder is read-only', async () => {
-    const changedPath = fixturePath('policies', 'valid', 'rbac.rego');
-    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: changedPath + '\n' });
-    // What opa fmt --write printed in a folder Docker's MCP gateway mounted read-only.
-    mockRun.mockResolvedValueOnce({
-      ...okSpawn,
-      exitCode: 2,
-      stderr: `failed to open file for writing: open ${changedPath}: read-only file system`,
-    });
-    const server = makeServer();
-    registerRegoFormatWrite(server, baseConfig);
-    const env = await callTool(server, 'rego_format_write', {
-      paths: [fixturePath('policies', 'valid')],
-    });
-    expect(env.ok).toBe(false);
-    const error = (env as { error: { code: string; details: { error: string } } }).error;
-    expect(error.code).toBe('PATH_NOT_WRITABLE');
-    expect(error.details.error).toContain('read-only file system');
+  it('writes no file when one cannot be written, and says which', async () => {
+    const { root, a } = await project((source) => source.replace('  ', ' '));
+    try {
+      await chmod(join(root, 'b.rego'), 0o444);
+      const env = await write(root);
+      // An administrator may write it all the same.
+      if (env.ok) return;
+      expect(env.error?.code).toBe('PATH_NOT_WRITABLE');
+      expect(env.error?.message).toContain('b.rego');
+      expect(await readFile(a, 'utf8')).toBe('package  a\n');
+    } finally {
+      await chmod(join(root, 'b.rego'), 0o644);
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('returns OPA_NOT_FOUND when the binary is unreachable', async () => {
@@ -234,19 +263,70 @@ describe('rego_format_write tool', () => {
     expect(mockRun).not.toHaveBeenCalled();
   });
 
-  it('surfaces formattedFiles from multiple changed files', async () => {
-    const a = fixturePath('policies', 'valid', 'rbac.rego');
-    const b = fixturePath('policies', 'valid', 'authz.rego');
-    mockRun.mockResolvedValueOnce({ ...okSpawn, stdout: `${a}\n${b}\n` });
-    mockRun.mockResolvedValueOnce({ ...okSpawn });
+  // What opa 1.23 prints for each, abridged.
+  const READ_AS_V0 =
+    'failed to format Rego source file: p.rego:3: rego_parse_error: var cannot be used for rule name (hint: `import future.keywords.if` for `p if { ... }` rules)';
+  const READ_AS_V1 =
+    'failed to format Rego source file: p.rego:3: rego_parse_error: `if` keyword is required before rule body';
+
+  it.each([
+    [{ regoV1: true }, READ_AS_V0, /`v1Compatible: true` with it/],
+    [{ v0Compatible: true }, READ_AS_V0, /Leave out `v0Compatible`/],
+    [{}, READ_AS_V1, /v0Compatible: true/],
+    [{ regoV1: true, v1Compatible: true }, READ_AS_V1, /v0Compatible: true/],
+    [{ regoV1: true }, 'p.rego:3: rego_parse_error: unexpected eof token', undefined],
+    [{}, 'p.rego:3: rego_parse_error: unexpected eof token', undefined],
+  ])('says which flag to change when %j does not parse', async (flags, stderr, hint) => {
+    mockRun.mockResolvedValueOnce(spawnFailure(2, stderr));
     const server = makeServer();
     registerRegoFormatWrite(server, baseConfig);
-    const env = await callTool<RegoFormatWriteOutput>(server, 'rego_format_write', {
+    const env = await callTool(server, 'rego_format_write', {
       paths: [fixturePath('policies', 'valid')],
+      ...flags,
     });
-    expect(env.ok).toBe(true);
-    expect(env.data?.formattedCount).toBe(2);
-    expect(env.data?.formattedFiles).toContain(a);
-    expect(env.data?.formattedFiles).toContain(b);
+    expect(env.error?.code).toBe('INVALID_REGO');
+    if (hint) expect(env.error?.hint).toMatch(hint);
+    else expect(env.error?.hint).toBeUndefined();
+  });
+
+  it('stops before a file it may not write, in a folder it may', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orygn-fmt-held-'));
+    try {
+      const held = join(root, '.claude', 'skills', 's.rego');
+      await mkdir(join(root, '.claude', 'skills'), { recursive: true });
+      await writeFile(held, 'package  s\n');
+      await writeFile(join(root, 'p.rego'), 'package  p\n');
+      const server = makeServer();
+      registerRegoFormatWrite(server, { ...baseConfig, allowedPaths: [root] });
+      mockRun.mockResolvedValue(spawnSuccess(`${join(root, 'p.rego')}\n${held}\n`));
+      const env = await callTool(server, 'rego_format_write', { paths: [root] });
+      expect(env.error?.message).toContain('.claude');
+      expect(mockRun).toHaveBeenCalledTimes(1);
+      // One that is formatted already does not stand in the way.
+      mockRun.mockReset();
+      mockRun.mockImplementation((_binary, { args }) =>
+        Promise.resolve(
+          spawnSuccess(args.includes('--list') ? `${join(root, 'p.rego')}\n` : 'package p\n'),
+        ),
+      );
+      expect((await callTool(server, 'rego_format_write', { paths: [root] })).ok).toBe(true);
+      expect(await readFile(join(root, 'p.rego'), 'utf8')).toBe('package p\n');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('says so when there was nothing to format', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orygn-fmt-none-'));
+    try {
+      await writeFile(join(root, 'policy.txt'), 'package x\n');
+      mockRun.mockResolvedValue(spawnSuccess(''));
+      const server = makeServer();
+      registerRegoFormatWrite(server, { ...baseConfig, allowedPaths: [root] });
+      const env = await callTool(server, 'rego_format_write', { paths: [root], dryRun: true });
+      expect(env.warnings?.[0]).toMatch(/no \.rego file/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

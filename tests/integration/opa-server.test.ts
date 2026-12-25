@@ -6,15 +6,16 @@
  * `tests/unit/tools/server-management.test.ts` leaves open (it mocks
  * fetch; this drives real HTTP traffic to a real OPA process).
  *
- * The server runs on port 18181 (chosen to avoid colliding with a
- * developer's local OPA on the default 8181). Each test isolates its
+ * The servers listen on free ports the system picks. Each test isolates its
  * state by using unique policy IDs and data paths.
  *
  * Skipped automatically if `opa` is not on PATH or `OPA_BINARY` is
  * unset - CI installs OPA before running this suite.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, request, type RequestListener, type Server } from 'node:http';
+import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -27,8 +28,6 @@ import { McpServer, InMemoryTransport } from '@modelcontextprotocol/server';
 import { registerServerManagementTools } from '../../src/tools/server-management/index.js';
 
 const OPA_BINARY = process.env['OPA_BINARY'] ?? 'opa';
-const OPA_TEST_PORT = 18181;
-const OPA_TEST_URL = `http://127.0.0.1:${OPA_TEST_PORT}`;
 
 /** The version of the opa under test, such as "1.23.3". */
 function opaVersion(): string {
@@ -36,8 +35,31 @@ function opaVersion(): string {
   return /^Version: (\S+)/m.exec(out)?.[1] ?? '0.0.0';
 }
 
-let opaProcess: ChildProcess | undefined;
+/** Whether the opa under test is at least this version. */
+function opaAtLeast(major: number, minor: number): boolean {
+  const [a = 0, b = 0] = opaVersion().split('.').map(Number);
+  return a > major || (a === major && b >= minor);
+}
+
+interface RunningOpa {
+  process: ChildProcess;
+  url: string;
+}
+
+let main: RunningOpa | undefined;
 let workDir: string;
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  const { port } = await listen(probe);
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+async function listen(server: Server): Promise<AddressInfo> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return server.address() as AddressInfo;
+}
 
 // A freshly downloaded binary on a cold Windows runner can take well over ten
 // seconds to start serving, so the wait is generous; it returns as soon as
@@ -46,8 +68,9 @@ async function waitForReady(url: string, timeoutMs = 30_000): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
-      const r = await fetch(`${url}/health`);
-      if (r.ok) return;
+      // An answer of any kind: a server with authorization refuses this one.
+      await fetch(`${url}/health`);
+      return;
     } catch {
       /* not ready yet */
     }
@@ -72,76 +95,65 @@ async function startOpa(): Promise<void> {
   // letter, resolved against whatever drive the process is on. A runner that
   // keeps its temp directory on one drive and its workspace on another never
   // found the seed, and the server exited before it could answer.
-  opaProcess = spawn(
+  main = await launchOpa(['seed.rego'], workDir);
+}
+
+/** Start `opa run --server` on a free port and wait until it answers. */
+async function launchOpa(args: string[], cwd: string): Promise<RunningOpa> {
+  const port = await freePort();
+  const child = spawn(
     OPA_BINARY,
-    [
-      'run',
-      '--server',
-      '--addr',
-      `127.0.0.1:${OPA_TEST_PORT}`,
-      '--log-level',
-      'error',
-      'seed.rego',
-    ],
-    {
-      cwd: workDir,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    },
+    ['run', '--server', '--addr', `127.0.0.1:${port}`, '--log-level', 'error', ...args],
+    { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
   );
 
   // Capture both streams so a failure to start says why. A spawn error is
   // its own event: without a listener it is swallowed, and a binary that
   // could not be launched looks identical to one that is merely slow.
-  let stderrBuf = '';
-  opaProcess.stdout?.on('data', (chunk: Buffer) => {
-    stderrBuf += chunk.toString('utf8');
+  let output = '';
+  child.stdout.on('data', (chunk: Buffer) => {
+    output += chunk.toString('utf8');
   });
-  opaProcess.stderr?.on('data', (chunk: Buffer) => {
-    stderrBuf += chunk.toString('utf8');
+  child.stderr.on('data', (chunk: Buffer) => {
+    output += chunk.toString('utf8');
   });
-  opaProcess.on('error', (e: Error) => {
-    stderrBuf += `spawn error: ${e.message}
-`;
+  child.on('error', (e: Error) => {
+    output += `spawn error: ${e.message}\n`;
   });
-
-  opaProcess.on('exit', (code) => {
+  child.on('exit', (code) => {
     if (code !== 0 && code !== null) {
-      console.error(`OPA test server exited with code ${code}: ${stderrBuf}`);
+      console.error(`OPA test server exited with code ${code}: ${output}`);
     }
   });
 
-  await waitForReady(OPA_TEST_URL).catch((e: unknown) => {
+  const url = `http://127.0.0.1:${port}`;
+  await waitForReady(url).catch((e: unknown) => {
     const state =
-      opaProcess?.exitCode !== null
-        ? `exited with ${opaProcess?.exitCode}`
-        : opaProcess?.pid
-          ? `still running as pid ${opaProcess.pid}`
+      child.exitCode !== null
+        ? `exited with ${child.exitCode}`
+        : child.pid
+          ? `still running as pid ${child.pid}`
           : 'never started';
-    console.error(`OPA never came up (${OPA_BINARY}, ${state}). output:`, stderrBuf || '(none)');
-    opaProcess?.kill('SIGKILL');
+    console.error(`OPA never came up (${OPA_BINARY}, ${state}). output:`, output || '(none)');
+    child.kill('SIGKILL');
     throw e;
   });
+  return { process: child, url };
 }
 
-async function stopOpa(): Promise<void> {
-  if (!opaProcess) return;
-  opaProcess.kill('SIGTERM');
+async function stopOpa({ process: child }: RunningOpa): Promise<void> {
+  if (child.exitCode !== null) return;
+  child.kill('SIGTERM');
   await new Promise<void>((resolve) => {
-    if (!opaProcess || opaProcess.exitCode !== null) {
-      resolve();
-      return;
-    }
     const timer = setTimeout(() => {
-      opaProcess?.kill('SIGKILL');
+      child.kill('SIGKILL');
       resolve();
     }, 3000);
-    opaProcess.on('exit', () => {
+    child.on('exit', () => {
       clearTimeout(timer);
       resolve();
     });
   });
-  if (workDir) await rm(workDir, { recursive: true, force: true });
 }
 
 beforeAll(async () => {
@@ -149,11 +161,12 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  await stopOpa();
+  if (main) await stopOpa(main);
+  if (workDir) await rm(workDir, { recursive: true, force: true });
 });
 
 const buildConfig = (overrides: Partial<Config> = {}): Config => ({
-  opaUrl: OPA_TEST_URL,
+  opaUrl: main!.url,
   opaBinary: OPA_BINARY,
   regalBinary: 'regal',
   conftestBinary: 'conftest',
@@ -283,17 +296,21 @@ describe('policy lifecycle (list / get / put / delete)', () => {
     expect(delEnv.ok).toBe(true);
   });
 
-  it('refuses a policy the server cannot compile as INVALID_REGO, storing nothing', async () => {
-    const { call } = await setup();
-    const id = `it_v0_${Date.now()}.rego`;
-    const env = await call('opa_put_policy', {
-      id,
-      source: 'package itv0\n\nallow {\n\tinput.x == 1\n}\n',
-    });
-    expect(env.error?.code).toBe('INVALID_REGO');
-    expect(env.error?.hint).toMatch(/rego_migrate_v1/);
-    expect((await call('opa_get_policy', { id })).ok).toBe(false);
-  });
+  // An OPA before 1.0 reads the policy below without complaint.
+  it.runIf(opaAtLeast(1, 0))(
+    'refuses a policy the server cannot compile as INVALID_REGO, storing nothing',
+    async () => {
+      const { call } = await setup();
+      const id = `it_v0_${Date.now()}.rego`;
+      const env = await call('opa_put_policy', {
+        id,
+        source: 'package itv0\n\nallow {\n\tinput.x == 1\n}\n',
+      });
+      expect(env.error?.code).toBe('INVALID_REGO');
+      expect(env.error?.hint).toMatch(/rego_migrate_v1/);
+      expect((await call('opa_get_policy', { id })).ok).toBe(false);
+    },
+  );
 
   it('keeps a policy in package system off the server', async () => {
     const { call } = await setup();
@@ -437,63 +454,66 @@ describe('decision queries', () => {
     expect(env.data?.result).toBeDefined();
   });
 
-  it('opa_compile_query translates a filter rule, and names what a target cannot translate', async () => {
-    const { call } = await setup();
-    const id = `it_filters_${Date.now()}`;
-    const source = [
-      '# METADATA',
-      '# scope: package',
-      '# compile:',
-      '#   unknowns: [input.fruits]',
-      'package it_filters',
-      '',
-      'include if input.fruits.colour == input.colour',
-      '',
-      'nested if count(input.fruits.tags) > 2',
-      '',
-    ].join('\n');
-    expect((await call('opa_put_policy', { id, source })).ok).toBe(true);
-    try {
-      const sql = await call<{ result: { query: string } }>('opa_compile_query', {
-        target: 'sql.postgresql',
-        path: 'it_filters/include',
-        input: { colour: 'green' },
-      });
-      expect(sql.ok, JSON.stringify(sql.error)).toBe(true);
-      expect(sql.data?.result.query).toBe("WHERE fruits.colour = E'green'");
+  it.runIf(opaAtLeast(1, 9))(
+    'opa_compile_query translates a filter rule, and names what a target cannot translate',
+    async () => {
+      const { call } = await setup();
+      const id = `it_filters_${Date.now()}`;
+      const source = [
+        '# METADATA',
+        '# scope: package',
+        '# compile:',
+        '#   unknowns: [input.fruits]',
+        'package it_filters',
+        '',
+        'include if input.fruits.colour == input.colour',
+        '',
+        'nested if count(input.fruits.tags) > 2',
+        '',
+      ].join('\n');
+      expect((await call('opa_put_policy', { id, source })).ok).toBe(true);
+      try {
+        const sql = await call<{ result: { query: string } }>('opa_compile_query', {
+          target: 'sql.postgresql',
+          path: 'it_filters/include',
+          input: { colour: 'green' },
+        });
+        expect(sql.ok, JSON.stringify(sql.error)).toBe(true);
+        expect(sql.data?.result.query).toBe("WHERE fruits.colour = E'green'");
 
-      const ucast = await call<{ result: { query: { field: string } } }>('opa_compile_query', {
-        target: 'ucast.all',
-        path: 'it_filters.include',
-        input: { colour: 'green' },
-      });
-      expect(ucast.data?.result.query.field).toBe('fruits.colour');
+        const ucast = await call<{ result: { query: { field: string } } }>('opa_compile_query', {
+          target: 'ucast.all',
+          path: 'it_filters.include',
+          input: { colour: 'green' },
+        });
+        expect(ucast.data?.result.query.field).toBe('fruits.colour');
 
-      const nothing = await call('opa_compile_query', {
-        target: 'sql.sqlite',
-        path: 'it_filters/missing',
-      });
-      expect(nothing.data).toEqual({ target: 'sql.sqlite', matchesNothing: true });
+        const nothing = await call('opa_compile_query', {
+          target: 'sql.sqlite',
+          path: 'it_filters/missing',
+        });
+        expect(nothing.data).toEqual({ target: 'sql.sqlite', matchesNothing: true });
 
-      const nested = await call('opa_compile_query', {
-        target: 'sql.mysql',
-        path: 'it_filters/nested',
-      });
-      expect(nested.error?.code).toBe('EVAL_ERROR');
-      expect(JSON.stringify(nested.error?.details)).toContain('pe_fragment_error');
+        const nested = await call('opa_compile_query', {
+          target: 'sql.mysql',
+          path: 'it_filters/nested',
+        });
+        expect(nested.error?.code).toBe('EVAL_ERROR');
+        expect(JSON.stringify(nested.error?.details)).toContain('pe_fragment_error');
 
-      // Lucene is new in OPA 1.23; an earlier server says it has no such target.
-      const lucene = await call<{ result: { query: string } }>('opa_compile_query', {
-        target: 'lucene.solr',
-        path: 'it_filters/include',
-        input: { colour: 'green' },
-      });
-      if (lucene.ok) expect(lucene.data?.result.query).toBe('colour:"green"');
-      else expect(lucene.error?.code).toBe('OPA_VERSION_UNSUPPORTED');
-    } finally {
-      await call('opa_delete_policy', { id });
-    }
-  });
+        // Lucene is new in OPA 1.23; an earlier server says it has no such target.
+        const lucene = await call<{ result: { query: string } }>('opa_compile_query', {
+          target: 'lucene.solr',
+          path: 'it_filters/include',
+          input: { colour: 'green' },
+        });
+        if (lucene.ok) expect(lucene.data?.result.query).toBe('colour:"green"');
+        else expect(lucene.error?.code).toBe('OPA_VERSION_UNSUPPORTED');
+      } finally {
+        await call('opa_delete_policy', { id });
+      }
+    },
+  );
 });
 
 // ─── End-to-end policy upload + decision ──────────────────────────────────
@@ -767,5 +787,432 @@ describe('opa_config redaction', () => {
     const env = await call<{ config: { labels?: { version?: string } } }>('opa_config', {});
     expect(env.ok, JSON.stringify(env.error)).toBe(true);
     expect(env.data?.config.labels?.version).toBeTruthy();
+  });
+});
+
+// ─── Paths, undefined answers and array elements ──────────────────────────
+
+describe('what is at a path', () => {
+  it('reads one document under every spelling people use for it', async () => {
+    const { call } = await setup();
+    await call('opa_put_data', { path: 'spell', value: { 'a.b': [10, { x: 1 }] } });
+    for (const path of ['spell["a.b"][1].x', 'data.spell["a.b"][1].x', '/v1/data/spell/a.b/1/x']) {
+      const env = await call<{ result: unknown }>('opa_get_data', { path });
+      expect(env.data?.result, path).toBe(1);
+    }
+    const lost = await call('opa_put_data', { path: 'spell["a.b"', value: 1 });
+    expect(lost.error?.code).toBe('INVALID_INPUT');
+  });
+
+  it('replaces an array element however often it is written', async () => {
+    const { call } = await setup();
+    await call('opa_put_data', { path: 'elements', value: [1, 2, 3] });
+    for (let i = 0; i < 2; i++) {
+      expect((await call('opa_put_data', { path: 'elements[1]', value: 99 })).ok).toBe(true);
+    }
+    const env = await call<{ result: unknown }>('opa_get_data', { path: 'elements' });
+    expect(env.data?.result).toEqual([1, 99, 3]);
+
+    const past = await call('opa_put_data', { path: 'elements/7', value: 1 });
+    expect(past.error?.code).toBe('INVALID_INPUT');
+    expect(past.error?.hint).toContain('"/-"');
+    // An object may have such keys as well.
+    await call('opa_put_data', { path: 'numbered/42', value: 'a' });
+    await call('opa_put_data', { path: 'numbered/42', value: 'b' });
+    expect(
+      (await call<{ result: unknown }>('opa_get_data', { path: 'numbered' })).data?.result,
+    ).toEqual({ '42': 'b' });
+  });
+
+  it('says how far a missing path goes', async () => {
+    const { call } = await setup();
+    await call('opa_put_data', { path: 'reach', value: { list: [1], flag: false, name: null } });
+    const cases: Array<[string, RegExp]> = [
+      ['reach/zed', /^data\.reach exists but has no "zed"\./],
+      ['reach/list/3', /^data\.reach\.list is an array and has no element 3\./],
+      ['reach/flag/x/y', /^data\.reach\.flag is a boolean/],
+      ['reach/name/x', /^data\.reach\.name is null, so/],
+      ['nowhere/x', /^Nothing is at data\.nowhere\./],
+    ];
+    for (const [path, reason] of cases) {
+      const env = await call<{ defined: boolean; reason: string }>('opa_get_data', { path });
+      expect(env.data?.defined, path).toBe(false);
+      expect(env.data?.reason, path).toMatch(reason);
+    }
+  });
+
+  it('lists the names at the root', async () => {
+    const { call } = await setup();
+    await call('opa_put_data', { path: 'rootname', value: false });
+    const env = await call<{ keys: string[] }>('opa_get_data', { path: 'data' });
+    expect(env.data?.keys).toEqual(expect.arrayContaining(['rootname', 'seed']));
+  });
+
+  it('tells a mistyped decision from a rule that did not match', async () => {
+    const { call } = await setup();
+    const id = 'reasons';
+    const source =
+      'package reasons.api\nimport rego.v1\n\nallow if input.role == "admin"\n\nusers[name].ok if some name in input.names\n';
+    expect((await call('opa_put_policy', { id, source })).ok).toBe(true);
+    const reasonOf = async (path: string) =>
+      (await call<{ reason?: string }>('opa_query_decision', { path, input: {} })).data?.reason;
+    expect(await reasonOf('reasonz/api/allow')).toMatch(/^No policy .* data\.reasonz\. .*reasons/);
+    expect(await reasonOf('reasons.api.alow')).toBe(
+      'No policy the server lists defines data.reasons.api.alow. data.reasons.api has: allow, users.',
+    );
+    expect(await reasonOf('reasons.api.allow')).toMatch(
+      /is a rule on the server, but it has no value/,
+    );
+    expect(await reasonOf('reasons.api.users.bob')).toMatch(
+      /no value at data\.reasons\.api\.users\.bob/,
+    );
+    await call('opa_delete_policy', { id });
+  });
+});
+
+describe('decision options', () => {
+  const id = 'options';
+  const source = `package options
+import rego.v1
+
+# METADATA
+# labels:
+#   control: AC-6
+allow if input.role == "admin"
+
+dated if time.parse_rfc3339_ns(input.when) > 0
+
+evens contains n * 2 if some n in numbers.range(1, 200)
+`;
+
+  it('names a failed built-in, and labels where the server has them', async () => {
+    const { call } = await setup();
+    expect((await call('opa_put_policy', { id, source })).ok).toBe(true);
+    const args = { path: 'options/dated', input: { when: 'soon' } };
+    expect((await call<{ defined: boolean }>('opa_query_decision', args)).data?.defined).toBe(
+      false,
+    );
+    const strict = await call('opa_query_decision', { ...args, strictBuiltinErrors: true });
+    expect(strict.error?.code).toBe('EVAL_ERROR');
+    expect(strict.error?.message).toContain('time.parse_rfc3339_ns');
+
+    const labelled = await call<{ ruleLabels?: unknown }>('opa_query_decision', {
+      path: 'options/allow',
+      input: { role: 'admin' },
+      ruleLabels: true,
+    });
+    if (opaAtLeast(1, 21)) expect(labelled.data?.ruleLabels).toEqual([{ control: 'AC-6' }]);
+    else expect(labelled.warnings?.[0]).toMatch(/older than OPA 1\.21/);
+  });
+
+  it('returns a readable trace, cut before the result', async () => {
+    const { call } = await setup({ maxResponseBytes: 20_000 });
+    const env = await call<{ result: number[]; explanation: string[] }>('opa_query_decision', {
+      path: 'options/evens',
+      input: {},
+      explain: 'full',
+    });
+    expect(env.truncated).toBe(true);
+    expect(env.data?.result).toHaveLength(200);
+    expect(env.data?.explanation[0]).toMatch(/Enter data\.options\.evens/);
+    expect(env.data).toHaveProperty('explanationTruncated');
+    await call('opa_delete_policy', { id });
+  });
+});
+
+describe.runIf(opaAtLeast(1, 9))('data filters that say more than the rule', () => {
+  const id = 'fail_closed';
+  const source = `package fail_closed
+import rego.v1
+
+include if input.fruits.owner == input.user
+include if input.role == "admin"
+
+verdict := {"allow": false}
+
+masks.fruits.supplier.replace.value := "***"
+`;
+  const args = { target: 'sql.postgresql', unknowns: ['input.fruits'], input: { user: 'u' } };
+
+  it('returns every row only for a rule that is true', async () => {
+    const { call } = await setup();
+    expect((await call('opa_put_policy', { id, source })).ok).toBe(true);
+    const admin = await call<{ result: unknown }>('opa_compile_query', {
+      ...args,
+      path: 'fail_closed/include',
+      input: { role: 'admin' },
+    });
+    expect(admin.data?.result).toEqual({ query: '' });
+    const verdict = await call('opa_compile_query', { ...args, path: 'fail_closed/verdict' });
+    expect(verdict.error?.code).toBe('EVAL_ERROR');
+    expect(verdict.error?.message).toContain('{"allow":false}');
+  });
+
+  it('finds the mask rule under each spelling, and says when there is none', async () => {
+    const { call } = await setup();
+    const path = 'fail_closed/include';
+    for (const maskRule of [
+      'data.fail_closed.masks',
+      'fail_closed.masks',
+      'data["fail_closed"]["masks"]',
+      'masks',
+    ]) {
+      const env = await call<{ result: { masks?: unknown } }>('opa_compile_query', {
+        ...args,
+        path,
+        maskRule,
+      });
+      expect(env.data?.result.masks, maskRule).toEqual({
+        fruits: { supplier: { replace: { value: '***' } } },
+      });
+      expect(env.warnings, maskRule).toBeUndefined();
+    }
+    const typo = await call('opa_compile_query', {
+      ...args,
+      path,
+      maskRule: 'data.fail_closed.mask',
+    });
+    expect(typo.warnings?.[0]).toMatch(/no column is masked: .* is in no policy the server lists/);
+  });
+
+  it('says why nothing matches', async () => {
+    const { call } = await setup();
+    const typo = await call('opa_compile_query', { ...args, path: 'fail_closed/incude' });
+    expect(typo.warnings?.[0]).toMatch(/defines data\.fail_closed\.incude/);
+    const bare = await call('opa_compile_query', {
+      target: 'sql.postgresql',
+      path: 'fail_closed/include',
+      input: { user: 'u' },
+    });
+    expect(bare.warnings?.[0]).toMatch(/No `unknowns` were given and the policy declares none/);
+    await call('opa_delete_policy', { id });
+  });
+});
+
+describe('stored policies', () => {
+  it('reads one by the line, and one whose id climbs folders', async () => {
+    const { call } = await setup();
+    const id = '../policies/climb.rego';
+    const source = 'package climb\n\na := 1\n\nb := 2\n';
+    expect((await call('opa_put_policy', { id, source })).ok).toBe(true);
+    const env = await call('opa_get_policy', { id, startLine: 3, endLine: 5 });
+    expect(env.data).toEqual({
+      policy: { id, raw: 'a := 1\n\nb := 2' },
+      lines: { from: 3, to: 5, total: 5 },
+    });
+    expect((await call('opa_delete_policy', { id })).ok).toBe(true);
+  });
+});
+
+// ─── In front of OPA ──────────────────────────────────────────────────────
+
+describe('something in front of OPA', () => {
+  const inFront = async <T>(handler: RequestListener, body: (url: string) => Promise<T>) => {
+    const server = createServer(handler);
+    const { port } = await listen(server);
+    try {
+      return await body(`http://127.0.0.1:${port}`);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  };
+
+  it('does not follow a redirect that would drop the input of a decision', async () => {
+    const direct = await setup();
+    const id = 'suspended';
+    // Without an input this one is true.
+    const source =
+      'package suspended\nimport rego.v1\n\ndefault allow := false\n\nallow if not input.suspended\n';
+    await direct.call('opa_put_policy', { id, source });
+    const args = { path: 'suspended/allow', input: { suspended: true } };
+    expect((await direct.call<{ result: unknown }>('opa_query_decision', args)).data?.result).toBe(
+      false,
+    );
+    await inFront(
+      (req, res) => {
+        req.resume();
+        res.writeHead(301, { Location: `${main!.url}${req.url}` }).end();
+      },
+      async (opaUrl) => {
+        const { call } = await setup({ opaUrl });
+        const env = await call('opa_query_decision', args);
+        expect(env.error?.code).toBe('OPA_URL_INVALID');
+        expect(env.error?.hint).toContain(`Set OPA_URL to ${main!.url}`);
+      },
+    );
+    await direct.call('opa_delete_policy', { id });
+  });
+
+  it('works behind a path prefix, with a gateway that drops the content type', async () => {
+    await inFront(
+      (req, res) => {
+        if (!req.url?.startsWith('/opa/')) {
+          req.resume();
+          res.writeHead(404, { 'Content-Type': 'text/html' }).end('<h1>404</h1>');
+          return;
+        }
+        const on = request(
+          `${main!.url}${req.url.slice('/opa'.length)}`,
+          { method: req.method, headers: req.headers },
+          (answer) => {
+            const { 'content-type': _type, ...headers } = answer.headers;
+            res.writeHead(answer.statusCode!, headers);
+            answer.pipe(res);
+          },
+        );
+        req.pipe(on);
+      },
+      async (url) => {
+        const { call } = await setup({ opaUrl: `${url}/opa/` });
+        expect((await call('opa_health', {})).data).toEqual({ healthy: true });
+        expect((await call('opa_put_data', { path: 'proxied', value: 1 })).ok).toBe(true);
+        expect((await call('opa_get_data', { path: 'proxied' })).data).toEqual({
+          defined: true,
+          result: 1,
+        });
+        expect((await call('opa_delete_data', { path: 'proxied' })).ok).toBe(true);
+        expect((await call('opa_get_policy', { id: 'nope' })).error?.code).toBe('POLICY_NOT_FOUND');
+
+        const outside = await setup({ opaUrl: url });
+        const env = await outside.call('opa_get_policy', { id: 'nope' });
+        expect(env.error?.code).toBe('OPA_URL_INVALID');
+      },
+    );
+  });
+
+  it('sees the API path in OPA_URL', async () => {
+    const { call } = await setup({ opaUrl: `${main!.url}/v1` });
+    const env = await call('opa_list_policies', {});
+    expect(env.error?.code).toBe('OPA_URL_INVALID');
+    expect(env.error?.hint).toContain(`set it to ${main!.url}.`);
+  });
+});
+
+// ─── A server with authorization and bundles ──────────────────────────────
+
+describe('a server with authorization, bundles and decision logs', () => {
+  let operated: RunningOpa | undefined;
+  let dir: string;
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'orygn-opa-it-ops-'));
+    await mkdir(join(dir, 'src', 'app'), { recursive: true });
+    await writeFile(join(dir, 'src', '.manifest'), '{"roots": ["app"], "revision": "rev-42"}');
+    await writeFile(
+      join(dir, 'src', 'app', 'app.rego'),
+      'package app\nimport rego.v1\n\nallow if input.x == 1\n',
+    );
+    await writeFile(
+      join(dir, 'authz.rego'),
+      `package system.authz
+import rego.v1
+
+default allow := {"allowed": false, "reason": "token not known"}
+
+allow := {"allowed": true} if input.identity == "writer-token"
+
+allow := {"allowed": true} if {
+	input.identity == "reader-token"
+	input.method in ["GET", "POST"]
+	input.path != ["v1", "config"]
+}
+
+allow := {"allowed": false, "reason": "reader may not do that; ask the platform team"} if {
+	input.identity == "reader-token"
+	not readable
+}
+
+readable if {
+	input.method in ["GET", "POST"]
+	input.path != ["v1", "config"]
+}
+`,
+    );
+    const built = spawnSync(OPA_BINARY, ['build', '-b', 'src', '-o', 'good.tar.gz'], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    if (built.status !== 0) throw new Error(`opa build failed: ${built.stderr}`);
+    const good = await readFile(join(dir, 'good.tar.gz'));
+    await writeFile(join(dir, 'bad.tar.gz'), good.subarray(0, good.length - 60));
+    const resource = (name: string) => `file://${join(dir, name).replaceAll('\\', '/')}`;
+    operated = await launchOpa(
+      [
+        '--authentication=token',
+        '--authorization=basic',
+        '--set=status.console=true',
+        '--set=decision_logs.console=true',
+        `--set=bundles.good.resource=${resource('good.tar.gz')}`,
+        `--set=bundles.bad.resource=${resource('bad.tar.gz')}`,
+        'authz.rego',
+      ],
+      dir,
+    );
+    const { call } = await as('writer-token');
+    for (let i = 0; i < 100; i++) {
+      const env = await call<{ bundles?: { good?: { activeRevision?: string } } }>(
+        'opa_status',
+        {},
+      );
+      if (env.data?.bundles?.good?.activeRevision) return;
+      await sleep(100);
+    }
+    throw new Error('the good bundle never became active');
+  }, 60_000);
+
+  afterAll(async () => {
+    if (operated) await stopOpa(operated);
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  const as = (opaToken?: string) => setup({ opaUrl: operated!.url, opaToken });
+
+  it('shows which bundle is active and why the other is not', async () => {
+    for (const token of ['writer-token', 'reader-token']) {
+      const { call } = await as(token);
+      const env = await call('opa_status', {});
+      expect(env.data).toMatchObject({
+        plugins: { bundle: 'NOT_READY' },
+        bundles: {
+          good: { activeRevision: 'rev-42' },
+          bad: {
+            lastActivation: 'never',
+            error: expect.stringMatching(/^bundle_error: /) as string,
+          },
+        },
+      });
+    }
+  });
+
+  it('says which revision decided, under which decision id', async () => {
+    const { call } = await as('reader-token');
+    const env = await call<{ decisionId: string }>('opa_query_decision', {
+      path: 'app/allow',
+      input: { x: 1 },
+      provenance: true,
+    });
+    expect(env.data).toMatchObject({ result: true, provenance: { bundles: { good: 'rev-42' } } });
+    expect(env.data?.decisionId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('says that a bundle owns what a write would change', async () => {
+    const { call } = await as('writer-token');
+    const data = await call('opa_put_data', { path: 'app/extra', value: 1 });
+    expect(data.error?.code).toBe('INVALID_INPUT');
+    expect(data.error?.message).toContain('owned by bundle "good"');
+    const policy = await call('opa_put_policy', { id: 'p', source: 'package app.sub\n\nx := 1\n' });
+    expect(policy.error?.message).toContain('owned by bundle "good"');
+  });
+
+  it("passes on the server's reason for refusing a token", async () => {
+    const reader = await as('reader-token');
+    const env = await reader.call('opa_put_policy', { id: 'p', source: 'package p\n' });
+    expect(env.error?.code).toBe('OPA_AUTH_FAILED');
+    expect(env.error?.message).toContain('reader may not do that; ask the platform team');
+    const nobody = await as();
+    const none = await nobody.call('opa_health', {});
+    expect(none.error?.message).toContain('token not known');
+    expect(none.error?.hint).toMatch(/Set OPA_TOKEN/);
   });
 });
