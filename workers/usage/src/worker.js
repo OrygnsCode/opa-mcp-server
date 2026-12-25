@@ -34,7 +34,10 @@ const VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,32})?$/;
 // opa-mcp's own security advisories, each with the first version that fixes
 // it, and `from`, the first it affects, when that is not the start. A new one
 // goes here when it is published.
-const ADVISORIES = [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }];
+const ADVISORIES = [
+  { id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' },
+  { id: 'GHSA-6q4h-jhf9-v7q5', fixed: '0.15.0' },
+];
 // The latest release as npm has it, and the release the plugin pins as its
 // marketplace serves it, each kept for an hour at the edge and ten minutes
 // in the isolate.

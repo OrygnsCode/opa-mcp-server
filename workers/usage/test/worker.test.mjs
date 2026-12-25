@@ -123,7 +123,10 @@ try {
       JSON.stringify({
         latest: '0.14.0',
         plugin: '0.13.0',
-        security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }],
+        security: [
+          { id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' },
+          { id: 'GHSA-6q4h-jhf9-v7q5', fixed: '0.15.0' },
+        ],
       }) &&
       asked.includes('https://registry.npmjs.org/-/package/@orygn/opa-mcp/dist-tags') &&
       asked.includes(
@@ -644,7 +647,10 @@ try {
       JSON.stringify({
         latest: '0.14.0',
         plugin: '0.13.0',
-        security: [{ id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' }],
+        security: [
+          { id: 'GHSA-xvjf-xh3r-g38r', fixed: '0.12.0' },
+          { id: 'GHSA-6q4h-jhf9-v7q5', fixed: '0.15.0' },
+        ],
       }),
     "and the client reads the receiver's answer",
   );
