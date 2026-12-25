@@ -19,12 +19,17 @@ export function withV2Import(text: string): { text: string; edit: ImportEdit } {
   const v1 = /^([ \t]*import[ \t]+rego\.)v1(?=[ \t]*(?:#.*)?\r?$)/m;
   if (v1.test(text)) return { text: text.replace(v1, '$1v2'), edit: 'replaced' };
   // Only blank lines and comments can come before the package.
-  const pkg = /^(?:[ \t]*(?:#[^\n]*)?\r?\n)*[ \t]*package[ \t][^\r\n]*/.exec(text);
-  if (pkg === null) return { text, edit: 'present' };
+  const lines = text.split('\n');
+  const at = lines.findIndex((line) => !/^[ \t\r]*(?:#|$)/.test(line));
+  if (at === -1 || !/^[ \t]*package[ \t]/.test(lines[at]!)) return { text, edit: 'present' };
+  const head = lines
+    .slice(0, at + 1)
+    .join('\n')
+    .replace(/\r$/, '');
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const rest = text.slice(pkg[0].length).replace(/^(?:[ \t]*\r?\n)+/, '');
+  const rest = text.slice(head.length).replace(/^(?:[ \t]*\r?\n)+/, '');
   return {
-    text: `${pkg[0]}${eol}${eol}import rego.v2${eol}${rest === '' ? '' : eol + rest}`,
+    text: `${head}${eol}${eol}import rego.v2${eol}${rest === '' ? '' : eol + rest}`,
     edit: 'added',
   };
 }

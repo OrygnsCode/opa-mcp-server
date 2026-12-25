@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { OpaCli } from '../../src/lib/opa-cli.js';
 import {
   registerRegoGenerateTestSkeleton,
   type RegoGenerateTestSkeletonOutput,
@@ -20,6 +21,9 @@ const OPA = process.env['OPA_BINARY'] ?? 'opa';
 let workDir: string;
 beforeAll(async () => {
   workDir = await mkdtemp(join(tmpdir(), 'orygn-skeleton-'));
+  // The server asks at startup: an opa known to be current takes policies on one
+  // drive and temp files on another.
+  await new OpaCli({ ...baseConfig, opaBinary: OPA }).version();
 });
 afterAll(async () => {
   await rm(workDir, { recursive: true, force: true });

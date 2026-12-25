@@ -7,7 +7,7 @@
  * With `.regal.yaml` and absolute paths a pattern such as `policy/gen/**`
  * matches nothing. So Regal runs in the root, on paths relative to it.
  */
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -110,7 +110,7 @@ export function groupByProject(paths: readonly string[]): string[][] {
 
 /** A `--ignore-files` pattern for exactly one file, given the folder Regal's paths start from. */
 export function ignorePatternFor(file: string, base: string | undefined): string {
-  const literal = (p: string) => p.replace(/[*?[\]{}]/g, '\\$&');
+  const literal = (p: string) => p.replace(/[\\*?[\]{}]/g, '\\$&');
   // A leading slash anchors the pattern at the root; without one, a bare file
   // name matches in every folder.
   const name = literal(ignoreName(file, base));
@@ -194,9 +194,10 @@ export async function regalIgnores(
   let config = '';
   if (configFile !== undefined) {
     try {
-      if ((await stat(configFile)).isFile()) config = await readFile(configFile, 'utf8');
-    } catch {
-      return undefined;
+      config = await readFile(configFile, 'utf8');
+    } catch (e) {
+      // A folder by that name configures nothing.
+      if ((e as NodeJS.ErrnoException).code !== 'EISDIR') return undefined;
     }
   }
   if (config.trim() === '' && (extra.length === 0 || files.length === 0)) {

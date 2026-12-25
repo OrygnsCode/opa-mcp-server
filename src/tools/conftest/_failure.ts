@@ -125,7 +125,7 @@ function parserHint(parser: string, detail: string, context: FailureContext): st
     return `This conftest has no ${parser} parser${parser === 'codeowners' ? '; it needs conftest 0.71 or later' : ''}. mcp_server_info shows which conftest the server runs.`;
   }
   const file = fileOf(detail) ?? '';
-  if (/^(?:tfstate|tfplan)$/.test(parser) || /tfplan|\.plan$/.test(file)) {
+  if (/^(?:tfstate|tfplan)$/.test(parser) || file.includes('tfplan') || file.endsWith('.plan')) {
     return parser === 'tfstate'
       ? 'conftest goes by the extension and has no parser for .tfstate files. They are JSON: set `parser` to json.'
       : 'A saved Terraform plan is binary. Convert it with `terraform show -json tfplan > plan.json` and test that.';

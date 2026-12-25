@@ -890,7 +890,7 @@ export function auditModules(
     .filter((p) => !p.path.at(-1)?.endsWith('_test'))
     .flatMap((p) => {
       const name = p.path.join('.');
-      const used = new RegExp(`(?<![\\w.])${name.replace(/[.$]/g, '\\$&')}(?![\\w])`);
+      const used = new RegExp(`(?<![\\w.])${name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}(?![\\w])`);
       const usedByVerifier = verifiers.some((v) => v.pkg !== name && used.test(v.source));
       return new PackageAudit(p, verifiedElsewhere, usedByVerifier).run();
     });

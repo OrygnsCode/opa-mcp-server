@@ -110,13 +110,10 @@ describe('rego-z3', () => {
     const queued = withZ3Lock(() => Promise.resolve('after'));
     await expect(stuck).rejects.toThrow(/Z3 became unusable during the solve \(no answer after/);
     await expect(queued).resolves.toBe('after');
-    // One that answers in time is left alone.
-    const left = z3RecoveriesLeft();
+    // One that answers in time is left alone: its timer would end the next.
     await expect(withZ3Lock(() => Promise.resolve(1), 30)).resolves.toBe(1);
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    await getZ3();
-    await getZ3();
-    expect(z3RecoveriesLeft()).toBeGreaterThanOrEqual(left - 1);
+    const next = withZ3Lock(() => new Promise((resolve) => setTimeout(() => resolve(2), 60)));
+    await expect(next).resolves.toBe(2);
   });
 
   it('brings up a fresh module after a fault, up to a limit, then refuses', async () => {

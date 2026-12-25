@@ -27,6 +27,14 @@ describe('withV2Import', () => {
     );
   });
 
+  it('reads past a long comment that no package follows', () => {
+    const text = `${'# licence\r\n'.repeat(5000)}x := 1`;
+    expect(withV2Import(text)).toEqual({ text, edit: 'present' });
+    expect(withV2Import(`${'#\r\n'.repeat(3)}package a\r\n`).text).toBe(
+      '#\r\n#\r\n#\r\npackage a\r\n\r\nimport rego.v2\r\n',
+    );
+  });
+
   it('leaves a module that has it, and is not taken in by comments or strings', () => {
     const has = 'package a\n\nimport rego.v2\n';
     expect(withV2Import(has)).toEqual({ text: has, edit: 'present' });

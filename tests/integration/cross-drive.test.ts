@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Config } from '../../src/config.js';
+import { OpaCli } from '../../src/lib/opa-cli.js';
 import { registerAuthoringTools } from '../../src/tools/authoring/index.js';
 import { registerConftestTools } from '../../src/tools/conftest/index.js';
 import { registerEvaluationTools } from '../../src/tools/evaluation/index.js';
@@ -113,6 +114,26 @@ describe('a module on a drive other than the working directory', () => {
       const value = (env.data?.result as Array<{ expressions: Array<{ value: unknown }> }>)?.[0]
         ?.expressions?.[0]?.value;
       expect(value).toBe(true);
+    },
+    60_000,
+  );
+});
+
+describe('a policy on one drive and inline tests on another', () => {
+  it.runIf(WINDOWS)(
+    'run together',
+    async (ctx) => {
+      if (!mapped || letter === undefined) ctx.skip('no free drive letter to substitute');
+      // The server asks at startup, and an opa from before 1.20 cannot do this.
+      await new OpaCli(config).version();
+      const server = makeServer();
+      registerEvaluationTools(server, config);
+      const env = await callTool<{ allPassed: boolean; passed: number }>(server, 'rego_test', {
+        paths: [`${letter}:\\p.rego`],
+        tests: 'package p_test\n\nimport data.p\n\ntest_allow if p.allow\n',
+      });
+      expect(env.ok, JSON.stringify(env.error)).toBe(true);
+      expect(env.data).toMatchObject({ allPassed: true, passed: 1 });
     },
     60_000,
   );

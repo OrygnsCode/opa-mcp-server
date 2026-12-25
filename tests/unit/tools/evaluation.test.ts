@@ -1362,11 +1362,20 @@ describe('rego_test', () => {
 
   it('runs inline modules, alone or with paths', async () => {
     mockRun.mockResolvedValue(spawnSuccess(JSON.stringify([{ name: 'test_a', duration: 1 }])));
+    // The mocked opa has no version, and one from before 1.20 loads from a single
+    // drive: the policy goes beside the temp files, wherever the repository is.
+    const dir = await mkdtemp(join(tmpdir(), 'orygn-tests-'));
     const server = makeServer();
-    registerEvaluationTools(server, baseConfig);
+    registerEvaluationTools(server, { ...baseConfig, allowedPaths: [dir] });
     const run = (args: Record<string, unknown>) => callTool(server, 'rego_test', args);
     expect((await run({ source: 'package a', tests: 'package a_test' })).ok).toBe(true);
-    expect((await run({ paths: [validRegoPath()], tests: 'package a_test' })).ok).toBe(true);
+    try {
+      await writeFile(join(dir, 'rbac.rego'), 'package rbac\n');
+      const beside = { paths: [join(dir, 'rbac.rego')], tests: 'package a_test' };
+      expect((await run(beside)).ok).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
     const files = mockRun.mock.calls.map(([, { args }]) => args.slice(2).map((a) => basename(a)));
     expect(files).toEqual([
       ['source.rego', 'tests.rego'],

@@ -59,7 +59,7 @@ let z3Generation = 0;
 /** Finalizers that arrived while a solve was running, to run once it is not. */
 let deferredFinalizers: Array<() => void> = [];
 /** Fresh modules a process may bring up after a fault. */
-const MAX_RECOVERIES = 10;
+const MAX_RECOVERIES = 3;
 let recoveriesLeft = MAX_RECOVERIES;
 /**
  * The registry class this process started with, and the identity of each
@@ -176,9 +176,9 @@ export async function getZ3(): Promise<Z3Context> {
     // Every init() is a new WASM instance with its own memory and worker
     // (measured: two live side by side, independent, ~100 ms each), so
     // nothing is shared with the one that faulted; its finalizers were
-    // dropped by generation when it was given up on. The faulted instance
-    // may be retained, about 30 MB each, which is why the number of
-    // recoveries is bounded for the life of the process.
+    // dropped by generation when it was given up on. The faulted instance is
+    // kept: 30 MB in use, but on Windows 2 GB of the commit limit, which is
+    // why there are few recoveries in the life of a process.
     recoveriesLeft--;
     z3Unusable = undefined;
     z3InitPromise = null;
@@ -194,6 +194,11 @@ export async function getZ3(): Promise<Z3Context> {
       return api.Context('main');
     });
     z3InitPromise = started;
+    // One that failed, for want of memory for example, is not kept as the
+    // answer to every later call.
+    started.catch(() => {
+      if (z3InitPromise === started) z3InitPromise = null;
+    });
   }
   return z3InitPromise as Promise<Z3Context>;
 }
