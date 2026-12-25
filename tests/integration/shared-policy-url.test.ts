@@ -42,8 +42,16 @@ const run = (bin: string, args: string[]): Promise<{ code: number | null; output
     child.on('close', (code) => done({ code, output }));
   });
 
-it('conftest pull fetches the policy from its raw URL', async () => {
-  const pulled = await run(process.env['CONFTEST_BINARY'] ?? 'conftest', ['pull', url]);
+it('conftest pull fetches the policy from its raw URL', async (ctx) => {
+  const conftest = process.env['CONFTEST_BINARY'] ?? 'conftest';
+  if (
+    await run(conftest, ['--version'])
+      .catch(() => undefined)
+      .then((r) => r === undefined)
+  ) {
+    ctx.skip('conftest is not installed');
+  }
+  const pulled = await run(conftest, ['pull', url]);
   expect(pulled.code, pulled.output).toBe(0);
   expect(await readFile(join(workDir, 'policy', 'policy.rego'), 'utf8')).toBe(POLICY);
 });
